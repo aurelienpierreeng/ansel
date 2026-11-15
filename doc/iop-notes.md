@@ -117,17 +117,24 @@ undo/DB churn. History is written only at the real commit. Crop/ashift use `resy
 two must NOT be mixed — routing crop's geometry through `_sync_focused_in_place` (partial)
 mishandles the warm cropped→uncropped geometry change.
 
-## negadoctor: the pickers solve against the coefficients `process()` applies
+## negadoctor: the shadows color cast scales the bias in v1; v2 has one black point per channel
 
-*Found on top of `6a9005ef9c`, 2026-11-13.*
+*Found on top of `6a9005ef9c`, 2026-11-13; v2's black points on top of the same commit, 2026-11-14; the black point picker's pixel on top of `8e77b45cff`, 2026-11-14; what the black points and the illuminant gain do to each tone on top of `8e77b45cff`, 2026-11-15; v2's saturation, the layer contrast pickers and the split of the black points' color and level on top of `b13472e7f4`, 2026-11-16; the labels by the neutral and black point pickers, and the pair setting the gains alone, on top of `218e6d865f`, 2026-11-17.*
 
 `process()` prints `exposure · (1 + black) − exposure · 10^(wb_high[c] · (B[c] − D[c] / D_max))`,
 `D[c]` being the density above the film base. The density printed at the paper black
-(`exposure · black`) is therefore `B[c] · D_max` in each channel, `B[c]` being
-`offset · wb_low[c]`.
+(`exposure · black`) is therefore `B[c] · D_max` in each channel, `B[c]` being `_black_point()`:
+`offset · wb_low[c]` in v1, `black_point[c]` in v2. The `version` param selects it.
+
+`D_max` is a scale, not a measurement. The density `D[c] = log10(Dmin[c] / pixel)` is read from the linear
+raw without it, and it only divides the layer contrast: `wb_high[c] / D_max` is the gain on the density
+(2026-11-29, on top of `fcb42e62cf`). Fixing it at 1 and letting the layer contrasts and the paper gamma absorb it
+gives the same image, so a measured `D_max` (2.01 on the blue channel of a trichrome merge, 2.046 by default,
+the Cineon range) only moves the values of the sliders. The black points are in true densities only where
+`wb_high[c] / D_max = 1`. The tooltip says so in two lines.
 
 The pickers solve against the coefficients `process()` applies: `_data_from_params()` derives them
-from the params, `commit_params()` and the six pickers that read the film's densities call it, and the
+from the params, `commit_params()` and the seven pickers that read the film's densities call it, and the
 paper black and print exposure pickers evaluate the density through `_corrected_density()`, the same
 expression as `process()`. A picker that rebuilds the formula from the params by itself drifts from
 the render. The exposure picker used to leave `wb_high` out of the black point term, an error of
@@ -140,7 +147,7 @@ black and white pick with `Dmin` stored as (1, 0.45, 0.25): with the D max picke
 params, the densest pick landed at 1.25 × D max instead of 1; with the exposure picker built the same
 way, its print reached 1.012 instead of the 0.96 target.
 
-A shadows offset moves the black point by `(wb_low[c] − 1) · offset`: nothing at zero bias, and
+In v1 a shadows offset moves the black point by `(wb_low[c] − 1) · offset`: nothing at zero bias, and
 the other way with a negative bias, such as −0.05 (−0.10 D), the bias default of params v1 and v2.
 The default is now 0, Cineon's reference black: code value 95 is the film base, 0.000 D above D-min
 in Kodak's recorder aims (H-387). The bias corrects how the film was exposed when shooting, not the scan:
@@ -150,9 +157,164 @@ picked on the same scan (measured on 20250921_0007: +1 EV gives the same render)
 exposure picked once per bias and then kept: a red shadows offset of 1.2 changes the red output at
 0.4 D above the base by −0.62 EV at bias +0.134 D, 0 at bias 0 and +0.41 EV at −0.102 D.
 
+In v2 the bias and the cast are one parameter, `black_point[c]`, the density of the blacks above the
+film base in each channel, so the cast is a difference between channels rather than a multiplier
+that needs a bias. v2 first kept the bias and added a dye density per channel,
+`B[c] = offset − shadows_density[c]`: dye in the layer channel c mostly sees, as a color filter in the
+enlarger, which the same replay showed to match 0.027 D really added to the film's red density, to
+7e-20. A black point slider acts the other way from such a dye: raising it darkens that channel of
+the print, so the blacks get the complementary color.
+
+A black point moves the shadows and hardly the rest, so it does not correct the tint of the image: the
+print curve `(1 + black − E)^grade` turns a density offset into a large change near the blacks only.
+Measured by replaying `process()` in Python (D max 2.05, paper black 0.0755, grade 4, gloss 0.75), a black
+point lowered by 0.05 D in one channel raises that channel of the print by 1.93 EV at 0.05 D above the
+blacks, 0.59 EV at 0.30 D, 0.21 EV at 0.75 D (Cineon's mid grey) and 0.03 EV at 2.05 D. Under an enlarger
+the same filter moves the mid-tones as well, the paper's curve being an S in log exposure.
+
+The illuminant gain `wb_high[c]` is neither a paper tint nor a preflash: it multiplies the slope of the
+paper's log exposure against the film's density in one channel, about the black point, so it is a contrast
+per layer, which corrects crossed curves and which an enlarger has no control for. Measured by replaying
+`process()` in Python (D max 2.05, paper black 0.0755, grade 4, gloss 0.75), gain 1.46 against 1: the print
+is the same at the black point and at the paper white (10 D above the blacks), and 2.71, 2.18 and 1.27 times
+higher at 0.30, 0.75 and 2.05 D. A tint would scale every value alike, white included; a preflash, a uniform
+exposure, is in this model a paper black per channel.
+
+So the gain belongs to the film, its development and the scan, and the light of the scene to the black
+points: a cast multiplies the exposure of a layer, which on the straight part of the film's curve adds the same
+density to every tone of that channel, and `wb_high[c] · (B[c] − (D[c] + ΔD) / D_max)` is exactly the image of
+a black point lowered by `ΔD / D_max`. The gain sliders ("red layer contrast", …) are on the film properties page, under "layer
+calibration". In v2 two pickers, "darker neutral" and "lighter neutral", measure them between two neutrals
+of different tones: `wb_high[c] ∝ 1 / (D_dense[c] − D_clear[c])`, the two sorted by density whichever picker took
+them, normalized so that the smallest is 1, in which a cast cancels. The pair fits a straight line through two
+points of each layer's curve, and the line that keeps a whole range closest to a curved one goes through two points
+inside it, not through its ends; the tooltips ask for two greys well apart, clear of the black and the white, as
+the measurement below found. They set the gains and nothing
+else: the gains pivot on the black points, so the frame then shows the cast of its light, which the "white
+balance" picker of the corrections page takes out. They first set, in the same gesture, the black points that
+print both neutral, `black_point[c] = D_clear[c] / D_max + K / wb_high[c]` with `K` the mean corrected density
+of the clearer neutral: the same black points as the white balance picker on it, but it put a property of the frame
+into the calibration of the film and did twice what the corrections page does. The first pick is
+kept in the GUI data until the second, and forgotten by `gui_update()`. A line under the two pickers says which
+one is still to pick, then how far apart the two are in each channel; under 0.05 D in one channel the pair
+measures no slope, the parameters stay, and the line names that channel instead. v1 keeps the picker that neutralizes
+one area against the black points, `wb_high[c] ∝ 1 / (D[c] − B[c] · D_max)`; it is the same measurement with
+the black point as the lower neutral, right only when the black points come from a neutral of the same frame.
+
+Replayed in Python on a synthetic film (layer slopes 0.55 / 0.62 / 0.70, D75 against D55, D max 2.05, paper
+black 0.0755, grade 4), on top of `b13472e7f4`, 2026-11-16: on a straight-line film, grey at 18 % and white
+at 90 % give gains 1.2727 / 1.129 / 1, the slopes' ratios to four digits, and every neutral from 1 % to 90 %
+prints neutral. With a toe (a softplus 0.4 log exposure wide), the gains are off by 0.3 % and the neutrals
+from 9 % up within 0.006 EV, the 3 % one 0.08 EV off; the v1 picker, with the black points on the 1 % neutral
+in the toe, gives 1.2961 / 1.1437 / 1 and a grey 0.03 EV blue, because the toe takes less of the cast.
+
+In v2 the black points hold two things, which two pickers on the corrections page set apart, each keeping
+what the other and the pair of neutrals set, the pair keeping the black points in turn: their color (two degrees of freedom, the cast of the light) and
+their level (one). The "white balance" picker sets the color from one neutral area, any tone, with the gains kept:
+`black_point[c] = D[c] / D_max + K / wb_high[c]`, `K` the mean over the channels of the
+corrected density the area printed with. Every black point moves by `δ[c]`, every pixel's corrected density
+in channel c by `wb_high[c] · δ[c]`, whose mean over the channels is 0, so the mean corrected density of every
+pixel, the level of the blacks, stays. The black point picker sets the level: all three black points move by
+`−K / wb_high[c]`, the same corrected density in every channel, so a neutral stays neutral, `K` being the mean
+over the channels of the corrected density of the pixel the print makes dark in all three channels
+(`DT_COLOR_PICKER_EXTREMES_MAX_OF_MIN` on the corrected density, see [`color-picker.md`](color-picker.md)),
+which then prints at the paper black in the mean of its channels; the label after it gives that pixel's
+densities above the film base, in the unit of the black points, from the film base current when it is drawn.
+Taking the mean rather than its darkest
+channel is what makes the two commute; the paper black picker keeps that channel above the paper.
+
+The black point picker used to give the pixel's three densities to the three black points, so that it
+printed neutral at the paper black: the color and the level at once, from a black. Picked after the pair of
+neutrals, it undid their color. Measured on top of `b13472e7f4`, 2026-11-16, by replaying `process()` on the
+grey ramp of a SpyderCheckr on Portra 400 (image 20261113_0007, D max 1.545, module input exported by
+`ansel-cli` with negadoctor off): the pair on the 4th grey and the white gave black points 0.160 / 0.018 /
+−0.006 D and the ramp neutral within 0.012 EV between them; the black point picker then set 0.034 / 0.036 /
+0.016 D, and the ramp printed red, R/G +0.20 EV on the white, +0.46 on the 4th grey, +0.90 on the black.
+A black lies in the toe, where the red layer is flatter than the line through the two neutrals predicts.
+With the split, on the same ramp, the black point picker after the pair keeps the white and the 4th grey
+neutral to 0.000 EV, and "white balance" then black point gives the same black points as the reverse order to
+1e-6 D. With the pair's gains on default black points, "white balance" on the 4th grey gives back the
+result of the pair when it set the black points too, which is why it no longer does, and on the black patch +0.08 to +0.19 EV of red over the ramp: a mid grey is the safer neutral.
+
+Which pair calibrates matters on a real film, because its curve is not straight below the mid tones.
+Measured on top of `218e6d865f`, 2026-11-17, on the same chart in the GUI (D max 2.046, paper black +22 %,
+grade 7.49), the black point picker on the room's shadows (0.021 / 0.035 / 0.017 D), then the print replayed
+in Python on the right-hand grey ramp, saturation left out. Gains between the 4th grey and the white,
+1.10 / 1.12 / 1, with the white balance on the 4th grey: white to 4th grey within 0.03 EV, then the 5th grey
+R/G −0.28 and B/G −0.21 EV, the black −0.91 / −0.77 EV, green; with the white balance on the 5th grey
+instead, the error moves into the light tones, +0.10 to +0.19 EV magenta, the black still −0.43 / −0.41 EV.
+Gains between the 5th and the 2nd grey, 1.07 / 1.17 / 1 (the GUI line read 0.531 / 0.484 / 0.567 D apart,
+the replay 0.531 / 0.484 / 0.568), with the white balance on the 5th grey: the whole ramp from the white
+to the 5th grey within 0.09 EV, the black −0.16 / −0.26 EV, and the room's shadows still at the paper black
+(mean corrected density −0.0015 D), the pair having left the black points alone. Two neutrals inside the ramp, both clear of its
+ends, make the safer pair.
+
+It first took the clearest pixel of the clearest channel, the channel the bias picker keeps, which is
+wrong on a saturated color: a red object is clear on the film in blue and green but dense in red.
+Measured on top of `8e77b45cff`, 2026-11-14, by dumping the module input of image 51159 (Agfa HDC 200,
+D max 2.050) on a box holding a red glass and replaying both rules in Python: the old one took a pixel
+of the glass, black points 0.811 / 0.190 / −0.031 D, with 94.8 % of the box printing below the red black
+point; the pixel clear in all channels gives 0.016 / 0.033 / 0.033 D, 0.56 % of the box below it in
+blue at most. On 20250921_0007 (D max 1.429), on a box of blacks, both rules land within 3 px of each
+other and within 0.01 D (0.198 / 0.211 / 0.220 D against 0.192 / 0.207 / 0.228 D). Keeping the rule
+but choosing among the three per-channel clearest pixels the one clear in all channels is not enough:
+on 300 random boxes of 51159 it differed from the scan of every pixel by more than 0.05 D in 34, by
+0.26 D at most.
+
+The paper black picker has the same flaw and the same fix. It takes `black` as the highest, over the
+channels, of `0.1 − (1 − 10^corrected density)`; it used to evaluate it on each channel's clearest value,
+so a saturated color lifted the blacks to keep its darkest channel above the paper. It now takes the
+pixel the print makes dark in all three channels, `DT_COLOR_PICKER_EXTREMES_MAX_OF_MIN` on the corrected
+density `_corrected_density()` gives, and evaluates the three channels of that pixel. Measured on top of
+`8e77b45cff`, 2026-11-14, on 300 random boxes of the module input of 51159 with the black points picked
+as above (`wb_high` 1.461 / 1.085 / 1): the old rule set `black` higher by 0.013 in median, 0.092 at the
+95th percentile and 0.214 at most. The black point picker's scale was then `1 / Dmin` alone, not the print's:
+`wb_high` and the black points differ between channels, and that pixel's `black` was off from the exact
+one by 0.037 at the 95th percentile and 0.136 at most. Both pickers now look on the print's scale, and ask
+negadoctor for it
+(`_picker_channel_scale()`) at each sample. The helper's C finds the same pixel as the exact rule in
+float64 Python on all 1,200 boxes tried (300 per picker, on 51159 and 20250921_0007).
+
+`legacy_params()` maps params v1 and v2 to `DT_NEGADOCTOR_V1`, so older edits render as before, and
+fills `black_point[c] = offset · wb_low[c]`; new instances and the built-in presets are v2. Switching
+in the GUI converts with the same product one way, which keeps the image. The other way takes the
+black point farthest from the base as the bias and divides the others by it, which keeps the image
+except where v1 cannot hold it: black points of opposite signs, all at zero but one, or ratios outside
+`wb_low`'s 0.05–2. v1 keeps its own sliders, swatch, normalize and shadows picker, hidden in v2.
+
+The paper grade raises the colors with the contrast: `process()` used to raise each channel of the print to
+`gamma`, so the ratios between channels, the saturation, grew as fast as the tones. Replayed on the module
+input of 20261114_0007_01 (51150, the Agfa HDC 200 tree, with its own input profile) with the wall kept at
+the same print value, the 95th percentile of the reds' chroma went from 103 to 110 and 121 at grades 4.5, 6
+and 8.47, and the reds outside sRGB from 30 % to 42 % and 56 %. v2 prints `Y^gamma · (RGB / Y)^color_gamma`
+instead, `Y` being the luminance of the print in the working RGB (`_working_luminance()`), and
+`color_gamma = gamma · (1 + saturation)`. A neutral has `RGB = Y` and prints as before at any saturation; at
+0 the expression is each channel raised to `gamma`, and `process()` takes that path, so that a v2 edit at 0
+renders bit for bit as before (measured with `ansel-cli` on 51150, both builds). At grade 8.47 with the colors
+kept at grade 4.5 (saturation −47 %), the replay gave a chroma of 55 and 31 % of the reds outside sRGB, and
+the same tones as grade 8.47 (L 0 / 72 at the 10th and 90th percentiles). A saturation of −100 % is not a
+neutral rendering of the scene but a grey print: at an exponent of 1, the reds fell to a chroma of 9, since
+the grade is what gives the negative its colors.
+
+The saturation is stored in `offset`, which v2 does not use: params keep their size, and v2 edits, all at
+`offset` 0 when this was written (24 of them in the library this was measured on), keep their render. The
+field keeps its name and description, so whatever shows params by their introspection names shows a change of
+the v2 saturation as one of "film exposure bias". Switching from v1 to v2 sets it to 0 after building the
+black points from it; switching back rebuilds it from the black points. Its slider is a second
+`dt_bauhaus_slider_from_params()` on the same field, relabelled and shown in v2 only.
+
 Units: a density is the log10 of a transmission ratio, so 1 D = 10 dB = 3.32 EV; D max and the bias
-used to be labelled " dB", ten times off. `offset` is stored as a fraction of
-D max and shown as a density through the bauhaus factor, which is not a param: whatever sets D max
+used to be labelled " dB", ten times off. `offset` and `black_point` are stored as fractions of
+D max and shown as densities through the bauhaus factor, in D or in printer points (0.025 log exposure, so
+40 to the density unit), as `plugins/darkroom/negadoctor/density_unit` says. Both are true units of what the
+sliders hold: `process()` takes `10^corrected = (10^(B[c] · D_max) · 10^(−D[c]))^(wb_high[c] / D_max)`, so the
+black point multiplies the light through the negative as a printer's lamp does, and in D it is that
+printing log exposure. CC (Kodak color compensating filters, 0.01 D) was offered too and was removed: it
+counts the density of a colored filter, whereas the bias is the same in all channels (a neutral filter is
+counted in D, as ND) and a black point reads with the sign opposite to the filter it stands for, raising it
+being removing filtration. The channels are those of the working RGB, which negadoctor processes in after
+the input profile, not Kodak printing density: a value in points is a lab printer's only as far as these
+channels are the print stock's sensitivities. Neither the factor nor the unit is a param: whatever sets D max
 without its slider callback (its picker, under `dt_gui_freeze_begin()`) calls
 `_density_sliders_update()` itself.
 
