@@ -43,8 +43,8 @@ them.
   the pixel dark on the print in all channels (see [`iop-notes.md`](iop-notes.md)). A log per channel
   and pixel is paid only by a picker that declared it.
 - `dt_iop_color_picker_measure_max_of_min()` locates the same pixel in the area of a picker that is
-  not on, for a module that sets several values at once, each from its own picker's area.
-  It reads the module input from
+  not on, for a module that sets several values at once, each from its own picker's area: negadoctor's
+  wand of print properties reads the paper black there before the grade. It reads the module input from
   the preview pipe's cache on the GUI thread, retained with the lookup and read-locked for the pass like
   the active picker's input, in the area that picker last had or, until it had one, the one it starts
   with, computed on a copy of the picker so that the picker keeps none. It stores nothing in

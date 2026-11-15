@@ -119,7 +119,7 @@ mishandles the warm cropped→uncropped geometry change.
 
 ## negadoctor: the shadows color cast scales the bias in v1; v2 has one black point per channel
 
-*Found on top of `6a9005ef9c`, 2026-11-13; v2's black points on top of the same commit, 2026-11-14; the black point picker's pixel on top of `8e77b45cff`, 2026-11-14; what the black points and the illuminant gain do to each tone on top of `8e77b45cff`, 2026-11-15; v2's saturation, the layer contrast pickers and the split of the black points' color and level on top of `b13472e7f4`, 2026-11-16; the labels by the neutral and black point pickers, and the pair setting the gains alone, on top of `218e6d865f`, 2026-11-17.*
+*Found on top of `6a9005ef9c`, 2026-11-13; v2's black points on top of the same commit, 2026-11-14; the black point picker's pixel on top of `8e77b45cff`, 2026-11-14; what the black points and the illuminant gain do to each tone on top of `8e77b45cff`, 2026-11-15; v2's saturation, the layer contrast pickers and the split of the black points' color and level on top of `b13472e7f4`, 2026-11-16; the labels by the neutral and black point pickers, and the pair setting the gains alone, on top of `218e6d865f`, 2026-11-17; the wand on a white, on top of `cdfa91b84f`, 2026-11-18; the saturation from the gloss alone on top of `44bb51da9f`, 2026-11-18; the wand's paper black on top of `ca95c58d7e`, 2026-11-18.*
 
 `process()` prints `exposure · (1 + black) − exposure · 10^(wb_high[c] · (B[c] − D[c] / D_max))`,
 `D[c]` being the density above the film base. The density printed at the paper black
@@ -303,6 +303,22 @@ the v2 saturation as one of "film exposure bias". Switching from v1 to v2 sets i
 black points from it; switching back rebuilds it from the black points. Its slider is a second
 `dt_bauhaus_slider_from_params()` on the same field, relabelled and shown in v2 only.
 
+In v2 the wand sets the saturation too, from the same aims: the colors keep the scene's ratio between
+grey and white, 0.90 / 0.18, one to one, as the tones do, so `color_gamma = log(0.90 / 0.18) / (print_white −
+print_grey)`, the grade the wand would take without the paper gloss. Since the wand's grade is
+`log(unglossed 0.90 / unglossed 0.18) / (print_white − print_grey)`, the saturation, their quotient less one, depends
+on the gloss alone (`_saturation_without_gloss()`): −4.97 % at 0.75, −18.75 % at 0.5, −34.34 % at 0, 0 from
+0.9 up, where the gloss leaves 90 % alone. The wand button at the right of the saturation slider sets it alone,
+for the gloss as it stands, so after a grade set by hand; the wand of the grade calls the same function, and
+when it clamps the grade, the saturation keeps the gloss's rule rather than the clamped grade's. Grade 4, the module's default, comes with
+no source and was not used. The aims say nothing about the colors themselves, so the rule
+is an extension of them, not a quote: what it takes away is only the gloss's share of the grade. With the
+gloss at 0.75 that is about −5 %; on 51150 with the gloss at 0 and the paper black at 0.1017, the wand's grade
+is 12.92 and the saturation −34 %, replayed in Python on top of `b13472e7f4`, 2026-11-16. It does not remove
+what makes saturated reds stand out on 51150: their green and blue sit 0.26 and 0.15 D above the blacks, where
+the print curve's log slope times the grade is 8.8 and 14.4 per D, against 2.3 at Cineon's absolute grey (0.75 D) and 2.4 for
+their red. That is the shape of the print curve in the shadows, which no single exponent corrects.
+
 Units: a density is the log10 of a transmission ratio, so 1 D = 10 dB = 3.32 EV; D max and the bias
 used to be labelled " dB", ten times off. `offset` and `black_point` are stored as fractions of
 D max and shown as densities through the bauhaus factor, in D or in printer points (0.025 log exposure, so
@@ -317,6 +333,47 @@ the input profile, not Kodak printing density: a value in points is a lab printe
 channels are the print stock's sensitivities. Neither the factor nor the unit is a param: whatever sets D max
 without its slider callback (its picker, under `dt_gui_freeze_begin()`) calls
 `_density_sliders_update()` itself.
+
+The wand of print properties is an area picker ("Auto tune print"). It first sets the paper black as the paper
+black picker would, in that picker's area, the one it last had or the image less a 64 px border until it had
+one, which is not shown (`dt_iop_color_picker_measure_max_of_min()`, see
+[`color-picker.md`](color-picker.md)); if that area cannot be read, the black stays as it is. The black comes
+first because the white and the grey print on it, and it does not depend on what the wand sets next, so a
+second pick of a white finds the same black. Measured in the GUI on top of `ca95c58d7e`, 2026-11-18, with
+`-d dev`: once the paper black picker had sampled a 7 × 8 px area of the preview, maximum 0.402525 / 0.16448 /
+0.205041, each of the wand's next three picks found that same pixel there; before that picker had an area,
+every pick took the default box and found one same pixel. Then it sets print exposure and grade from the film
+settings and that black: the brightest point of the area, a white that keeps its detail, prints at 90 %, and a
+density 0.43 D clearer at 18 %, Cineon's diffuse white (code 685) and mid grey (code 470) 215 codes of 0.002 D
+apart: two equations linear in grade and `log(exposure)`. The brightest point is each channel's densest value
+on the film, `DT_COLOR_PICKER_EXTREMES_MIN`, as the print exposure picker takes it, so the area must hold no
+light source, specular reflection or dust. The channel that prints it lightest sets both aims, so that no
+channel of the white passes 90 %, and the darkroom marks it with the +; a geometric mean over RGB, which the
+wand used before, put the lightest channel above 90 %. When the grade is clamped, the white keeps its aim and
+the grey misses it. A paper black low enough to print the grey at zero or below in that channel leaves its log
+infinite or NaN, and the wand then keeps exposure and grade. Like every area picker, it starts on the whole
+image less a 64 px border (`_picker_initialize_geometry_raw()` in `gui/color_picker_proxy.c`), so its first
+result takes the image's brightest point, which is right when that point is a white with detail and not a
+light source or a reflection.
+
+It used to anchor the grey and white at Cineon's absolute densities, 0.75 and 1.18 D above the blacks, and
+printed underexposed frames dark. Measured on two Agfa HDC 200 frames, 51150 and 51154, replayed in Python
+from `ansel-cli` float exports with negadoctor off: their integrated densities are 0.41 and 0.26 D and their
+diffuse white (a white dog) about 0.6 D, while the roll's fogged leader reads 1.96 D above the base on the
+D max picker, against 1.86 D for Cineon's code 1023: the film fills Cineon's scale, so the frames sit 0.35
+to 0.6 D under a normal exposure. The absolute aims gave grades 8.99 and 9.86, the dog at L* 45 and 32 and
+12 % and 36 % of black pixels; with the grey on the frame's integrated density instead, which the wand did
+before it took a white, they give 4.31 and 3.58, the dog at L* 87 and 93 with the shadows open. In the GUI on
+51150, with D max 1.99 and the paper black at 0.10, that picker gave grade 4.29 and +0.39 EV, the dog at L* 90
+on the screenshot. Anchoring the grey on D max instead (D max − 1.106 D, Cineon's
+1023 − 470) puts it at 0.85 D with the leader's value, grades 11.3 and 12.2, the dog at L* 32 and 20: a roll
+constant cannot follow the exposure of each frame, which is what the printer's exposure is for. Measured on
+top of `b13472e7f4`, 2026-11-16.
+
+The aims crush the shadows wherever they sit: the print curve, `log(output)` against density, is concave
+whatever its parameters, so no grade, exposure and black fit grey, white and a shadow point of Cineon's
+line together. With the absolute aims, 0.30 D above the blacks printed at 0.001 to 0.003 against 0.033 on
+that line.
 
 ## retouch: what a shape costs per frame is its geometry, and most of it is ROI planning
 

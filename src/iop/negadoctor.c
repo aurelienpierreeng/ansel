@@ -117,7 +117,7 @@ typedef struct dt_iop_negadoctor_params_t
   float black;                              /* display black level
                                                $MIN: -0.5 $MAX: 0.5 $DEFAULT: 0.0755 $DESCRIPTION: "paper black (density correction)" */
   float gamma;                              /* display gamma
-                                               $MIN: 1.0 $MAX: 8.0 $DEFAULT: 4.0 $DESCRIPTION: "paper grade (gamma)" */
+                                               $MIN: 1.0 $MAX: 20.0 $DEFAULT: 4.0 $DESCRIPTION: "paper grade (gamma)" */
   float soft_clip;                          /* highlights roll-off
                                                $MIN: 0.0001 $MAX: 1.0 $DEFAULT: 0.75 $DESCRIPTION: "paper gloss (specular highlights)" */
   float exposure;                           /* extra exposure
@@ -170,6 +170,8 @@ typedef struct dt_iop_negadoctor_gui_data_t
   GtkWidget *saturation;
   GtkWidget *soft_clip;
   GtkWidget *exposure;
+  GtkWidget *auto_print;
+  GtkWidget *auto_print_label;
   GtkWidget *Dmin_picker;
   GtkWidget *Dmin_sampler;
   GtkWidget *WB_high_picker;
@@ -1137,8 +1139,16 @@ static void apply_auto_neutrals(dt_iop_module_t *self, const int which)
   dt_dev_add_history_item(self->dev, self, TRUE, TRUE);
 }
 
-// from Dmax, offset and both white balances, compute the print black adjustment
-// such that the printed values range from 0 to + infinity
+// The print black adjustment, from Dmax, offset and both white balances, such that the printed values of
+// `pixel` range from 0 to + infinity
+static inline float _paper_black(const dt_iop_negadoctor_data_t *const d, const dt_aligned_pixel_t pixel)
+{
+  dt_aligned_pixel_t RGB;
+  // actually, remap between -3.32 EV and infinity for safety because gamma comes later
+  for(int c = 0; c < 3; c++) RGB[c] = 0.1f - (1.0f - fast_exp10f(_corrected_density(d, c, pixel[c])));
+  return v_maxf(RGB);
+}
+
 static void apply_auto_black(dt_iop_module_t *self)
 {
   if(dt_gui_widgets_suppressed()) return;
@@ -1153,14 +1163,7 @@ static void apply_auto_black(dt_iop_module_t *self)
   dt_aligned_pixel_t pixel;
   if(dt_iop_color_picker_get_extreme_pixel(self, DT_COLOR_PICKER_EXTREMES_MAX_OF_MIN, 0, pixel))
     for(int c = 0; c < 4; c++) pixel[c] = self->picked_color_max[c];
-
-  dt_aligned_pixel_t RGB;
-  for(int c = 0; c < 3; c++)
-  {
-    // actually, remap between -3.32 EV and infinity for safety because gamma comes later
-    RGB[c] = 0.1f - (1.0f - fast_exp10f(_corrected_density(&d, c, pixel[c])));
-  }
-  p->black = v_maxf(RGB);
+  p->black = _paper_black(&d, pixel);
 
   dt_gui_freeze_begin();
   dt_bauhaus_slider_set(g->black, p->black);
@@ -1197,6 +1200,113 @@ static void apply_auto_exposure(dt_iop_module_t *self)
   dt_dev_add_history_item(self->dev, self, TRUE, TRUE);
 }
 
+// Kodak's Cineon aims: mid grey at code 470 prints at 18 % reflectance, diffuse white at code 685 at 90 %,
+// 215 codes of 0.002 D above it.
+#define NEGADOCTOR_GREY_PRINT 0.18f
+#define NEGADOCTOR_WHITE_PRINT 0.90f
+#define NEGADOCTOR_WHITE_ABOVE_GREY 0.43f
+
+// The print value before the paper gloss that the gloss turns into `print`, which must be below 1.
+static inline float _unglossed(const float print, const float soft_clip)
+{
+  return (print > soft_clip) ? soft_clip - (1.0f - soft_clip) * logf(1.0f - (print - soft_clip) / (1.0f - soft_clip))
+                             : print;
+}
+
+// The saturation that takes out of the grade the share that makes up for the paper gloss, so that the colors keep
+// the scene's ratio between grey and white, 0.90 / 0.18, one to one, as the tones do. The wand's grade is
+// log(unglossed white / unglossed grey) over the print's log span between them, and its colors' power the same
+// with the glossless ratio: their quotient, which this is plus one, depends on the gloss alone.
+static inline float _saturation_without_gloss(const dt_iop_negadoctor_params_t *const p)
+{
+  const float tones = logf(_unglossed(NEGADOCTOR_WHITE_PRINT, p->soft_clip) / _unglossed(NEGADOCTOR_GREY_PRINT, p->soft_clip));
+  return logf(NEGADOCTOR_WHITE_PRINT / NEGADOCTOR_GREY_PRINT) / tones - 1.0f;
+}
+
+// log(1 + black - 10^corrected) in channel c for the film transmittance `value`, made `denser` D denser: the log
+// of the print before exposure and grade.
+static inline float _log_print(const dt_iop_negadoctor_params_t *const p, const dt_iop_negadoctor_data_t *const d,
+                               const float value, const int c, const float denser)
+{
+  return logf(1.0f + p->black - fast_exp10f(_corrected_density(d, c, value) - d->wb_high[c] * denser));
+}
+
+// Set the paper black as its own picker would in that picker's area, then print exposure and paper grade from the
+// film settings and that black, so that the brightest point of the picked area, a white that keeps its detail,
+// prints as diffuse white and a density 0.43 D clearer than it as mid grey, at their Cineon reflectances, in the
+// channel closest to white; in v2, set the saturation so that the colors keep the scene's ratio between them too.
+// The brightest point is each channel's densest value on the film, as the print exposure picker takes it, and
+// the channel that prints it lightest sets both aims, so that no channel of the white passes 90 %. The white is
+// the frame's own: Cineon's aims sit at fixed densities, which only a normally exposed negative reaches, so an
+// underexposed frame printed from them comes out dark.
+static void apply_auto_print(dt_iop_module_t *self)
+{
+  if(dt_gui_widgets_suppressed()) return;
+  dt_iop_negadoctor_gui_data_t *g = (dt_iop_negadoctor_gui_data_t *)dt_iop_gui_data(self);
+  dt_iop_negadoctor_params_t *p = (dt_iop_negadoctor_params_t *)self->params;
+  dt_iop_negadoctor_data_t d;
+  _data_from_params(p, &d);
+
+  // The white and the grey print on the paper black: it comes first. Its area is that picker's, which is not
+  // shown: the one it last had or, until it had one, the one it starts with. If it cannot be read, the black stays.
+  dt_aligned_pixel_t darkest;
+  if(!dt_iop_color_picker_measure_max_of_min(g->black, darkest)) p->black = _paper_black(&d, darkest);
+
+  // (exposure · print)^grade = aim at grey and white: two equations, linear in grade and log(exposure).
+  const float log_grey = logf(_unglossed(NEGADOCTOR_GREY_PRINT, p->soft_clip));
+  const float log_white = logf(_unglossed(NEGADOCTOR_WHITE_PRINT, p->soft_clip));
+  dt_aligned_pixel_t white = { 0.0f };
+  for(int c = 0; c < 3; c++) white[c] = _log_print(p, &d, self->picked_color_min[c], c, 0.0f);
+  const int closest = _channel_of_max(white);
+  dt_iop_color_picker_set_deciding_channel(self, closest);
+  const float print_white = white[closest];
+  const float print_grey = _log_print(p, &d, self->picked_color_min[closest], closest, -NEGADOCTOR_WHITE_ABOVE_GREY);
+
+  // A paper black so low that the grey prints at zero or below (it prints darker than the white, so it reaches
+  // zero first) has no solution: keep exposure and grade.
+  if(isfinite(print_grey) && print_white > print_grey)
+  {
+    p->gamma = CLAMPF((log_white - log_grey) / (print_white - print_grey), dt_bauhaus_slider_get_hard_min(g->gamma),
+                      dt_bauhaus_slider_get_hard_max(g->gamma));
+    // Once the grade is clamped, the grey misses its aim and the white, which was picked, keeps it.
+    p->exposure = CLAMPF(expf(log_white / p->gamma - print_white), powf(2.0f, dt_bauhaus_slider_get_hard_min(g->exposure)),
+                         powf(2.0f, dt_bauhaus_slider_get_hard_max(g->exposure)));
+
+    if(p->version == DT_NEGADOCTOR_V2)
+      p->offset = CLAMPF(_saturation_without_gloss(p), dt_bauhaus_slider_get_hard_min(g->saturation),
+                         dt_bauhaus_slider_get_hard_max(g->saturation));
+  }
+
+  dt_gui_freeze_begin();
+  dt_bauhaus_slider_set(g->black, p->black);
+  dt_bauhaus_slider_set(g->exposure, log2f(p->exposure));
+  dt_bauhaus_slider_set(g->gamma, p->gamma);
+  dt_bauhaus_slider_set(g->saturation, p->offset);
+  dt_gui_freeze_end();
+
+  dt_control_queue_redraw_widget(self->gui->widget);
+  dt_dev_add_history_item(self->dev, self, TRUE, TRUE);
+}
+
+
+// The button of the saturation slider: the wand's saturation, which depends on the gloss alone, for
+// the gloss as it stands
+static void _auto_saturation_callback(GtkWidget *quad __attribute__((unused)), dt_iop_module_t *self)
+{
+  if(dt_gui_widgets_suppressed()) return;
+  dt_iop_negadoctor_gui_data_t *g = (dt_iop_negadoctor_gui_data_t *)dt_iop_gui_data(self);
+  dt_iop_negadoctor_params_t *p = (dt_iop_negadoctor_params_t *)self->params;
+
+  p->offset = CLAMPF(_saturation_without_gloss(p), dt_bauhaus_slider_get_hard_min(g->saturation),
+                     dt_bauhaus_slider_get_hard_max(g->saturation));
+
+  dt_gui_freeze_begin();
+  dt_bauhaus_slider_set(g->saturation, p->offset);
+  dt_gui_freeze_end();
+
+  dt_dev_add_history_item(self->dev, self, TRUE, TRUE);
+}
+
 void color_picker_apply(dt_iop_module_t *self, GtkWidget *picker, dt_dev_pixelpipe_t *pipe, dt_dev_pixelpipe_iop_t *piece)
 {
   (void)pipe;
@@ -1226,6 +1336,8 @@ void color_picker_apply(dt_iop_module_t *self, GtkWidget *picker, dt_dev_pixelpi
     apply_auto_exposure(self);
   else if(picker == g->black)
     apply_auto_black(self);
+  else if(picker == g->auto_print)
+    apply_auto_print(self);
   else
     fprintf(stderr, "[negadoctor] unknown color picker\n");
 }
@@ -1507,43 +1619,19 @@ void gui_init(dt_iop_module_t *self)
   // Page PRINT PROPERTIES
   GtkWidget *page3 = self->gui->widget = dt_ui_notebook_page(g->notebook, N_("print properties"), NULL);
 
-  // print corrections
-  gtk_box_pack_start(GTK_BOX(page3), dt_ui_section_label_new(_("virtual paper properties")), FALSE, FALSE, 0);
+  // the wand sets the paper black, then the grade of the paper and the exposure of the print, above all three
+  GtkWidget *auto_print_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, DT_GUI_BOX_SPACING);
+  g->auto_print_label = gtk_label_new(_("Auto tune print"));
+  gtk_label_set_xalign(GTK_LABEL(g->auto_print_label), 0.0f);
+  gtk_label_set_ellipsize(GTK_LABEL(g->auto_print_label), PANGO_ELLIPSIZE_END);
+  gtk_box_pack_start(GTK_BOX(auto_print_row), g->auto_print_label, TRUE, TRUE, 0);
+  g->auto_print = dt_color_picker_new(self, DT_COLOR_PICKER_AREA, auto_print_row);
+  dt_color_picker_set_extremes(g->auto_print, DT_COLOR_PICKER_EXTREMES_MIN);
+  dtgtk_togglebutton_set_paint(DTGTK_TOGGLEBUTTON(g->auto_print), dtgtk_cairo_paint_wand, 0, NULL);
+  // its tooltip depends on the version, and is set with the widgets the version shows
+  gtk_box_pack_start(GTK_BOX(page3), auto_print_row, FALSE, FALSE, 0);
 
-  g->black = dt_color_picker_new(self, DT_COLOR_PICKER_AREA, dt_bauhaus_slider_from_params(self, "black"));
-  dt_color_picker_set_extremes(g->black, DT_COLOR_PICKER_EXTREMES_MAX_OF_MIN);
-  dt_color_picker_set_channel_scale(g->black, _picker_channel_scale);
-  dt_bauhaus_slider_set_digits(g->black, 4);
-  dt_bauhaus_slider_set_factor(g->black, 100);
-  dt_bauhaus_slider_set_format(g->black, "%");
-  gtk_widget_set_tooltip_text(g->black, _("Correct the density of black after the inversion,\n"
-                                          "to adjust the global contrast while avoiding clipping shadows."));
-
-  g->gamma = dt_bauhaus_slider_from_params(self, "gamma");
-  dt_bauhaus_widget_set_label(g->gamma, N_("paper grade (gamma)"));
-  gtk_widget_set_tooltip_text(g->gamma, _("Select the grade of the virtual paper, which is actually\n"
-                                          "equivalent to applying a gamma. It compensates the film D max\n"
-                                          "and recovers the contrast. Use a high grade for high D max."));
-
-  // v2: the saturation, kept in the field v1 uses for the bias
-  g->saturation = dt_bauhaus_slider_from_params(self, "offset");
-  dt_bauhaus_widget_set_label(g->saturation, N_("paper saturation"));
-  dt_bauhaus_slider_set_factor(g->saturation, 100.0f);
-  dt_bauhaus_slider_set_digits(g->saturation, 1);
-  dt_bauhaus_slider_set_format(g->saturation, "%");
-  gtk_widget_set_tooltip_text(g->saturation, _("The paper grade raises the colors with the contrast.\n"
-                                               "At 0 %, they follow the grade, as in v1.\n"
-                                               "Lower it to raise the grade without saturating the colors,\n"
-                                               "-100 % prints in grey. The neutrals do not change."));
-
-  g->soft_clip = dt_bauhaus_slider_from_params(self, "soft_clip");
-  dt_bauhaus_slider_set_factor(g->soft_clip, 100);
-  dt_bauhaus_slider_set_digits(g->soft_clip, 4);
-  dt_bauhaus_slider_set_format(g->soft_clip, "%");
-  gtk_widget_set_tooltip_text(g->soft_clip, _("Gradually compress specular highlights past this value\n"
-                                              "to avoid clipping while pushing the exposure for mid-tones.\n"
-                                              "This somewhat reproduces the behaviour of matte paper."));
-
+  // the light through the negative onto the paper, which process() applies first
   gtk_box_pack_start(GTK_BOX(page3), dt_ui_section_label_new(_("virtual print emulation")), FALSE, FALSE, 0);
 
   g->exposure = dt_color_picker_new(self, DT_COLOR_PICKER_AREA, dt_bauhaus_slider_from_params(self, "exposure"));
@@ -1557,6 +1645,50 @@ void gui_init(dt_iop_module_t *self)
                                              "The picker brings the brightest point of the area just below white:\n"
                                              "pick a very bright part that should keep its detail,\n"
                                              "not a light source, a specular reflection or dust."));
+
+  // the paper's response to that light, in the order process() applies it
+  gtk_box_pack_start(GTK_BOX(page3), dt_ui_section_label_new(_("virtual paper properties")), FALSE, FALSE, 0);
+
+  g->black = dt_color_picker_new(self, DT_COLOR_PICKER_AREA, dt_bauhaus_slider_from_params(self, "black"));
+  dt_color_picker_set_extremes(g->black, DT_COLOR_PICKER_EXTREMES_MAX_OF_MIN);
+  dt_color_picker_set_channel_scale(g->black, _picker_channel_scale);
+  dt_bauhaus_slider_set_digits(g->black, 4);
+  dt_bauhaus_slider_set_factor(g->black, 100);
+  dt_bauhaus_slider_set_format(g->black, "%");
+  gtk_widget_set_tooltip_text(g->black, _("Correct the density of black after the inversion,\n"
+                                          "to adjust the global contrast while avoiding clipping shadows."));
+
+  g->gamma = dt_bauhaus_slider_from_params(self, "gamma");
+  dt_bauhaus_slider_set_soft_range(g->gamma, 1.0f, 10.0f);
+  dt_bauhaus_widget_set_label(g->gamma, N_("paper grade (gamma)"));
+  gtk_widget_set_tooltip_text(g->gamma, _("Select the grade of the virtual paper, which is actually\n"
+                                          "equivalent to applying a gamma. It compensates the film D max\n"
+                                          "and recovers the contrast. Use a high grade for high D max."));
+
+  // v2: the saturation, kept in the field v1 uses for the bias, with the button that sets it in the
+  // slider's own icon space, where the pickers of the sliders above sit
+  g->saturation = dt_bauhaus_slider_from_params(self, "offset");
+  dt_bauhaus_widget_set_label(g->saturation, N_("paper saturation"));
+  dt_bauhaus_slider_set_factor(g->saturation, 100.0f);
+  dt_bauhaus_slider_set_digits(g->saturation, 1);
+  dt_bauhaus_slider_set_format(g->saturation, "%");
+  gtk_widget_set_tooltip_text(g->saturation, _("The paper grade raises the colors with the contrast.\n"
+                                               "At 0 %, they follow the grade, as in v1.\n"
+                                               "Lower it to raise the grade without saturating the colors,\n"
+                                               "-100 % prints in grey. The neutrals do not change.\n"
+                                               "The wand sets it as the wand of the grade does: the colors keep\n"
+                                               "the same ratio to the scene as grey and white, without the gloss."));
+  dt_bauhaus_widget_set_quad_paint(g->saturation, dtgtk_cairo_paint_wand, 0, NULL);
+  dt_bauhaus_widget_set_quad_toggle(g->saturation, FALSE);
+  g_signal_connect(G_OBJECT(g->saturation), "quad-pressed", G_CALLBACK(_auto_saturation_callback), self);
+
+  g->soft_clip = dt_bauhaus_slider_from_params(self, "soft_clip");
+  dt_bauhaus_slider_set_factor(g->soft_clip, 100);
+  dt_bauhaus_slider_set_digits(g->soft_clip, 4);
+  dt_bauhaus_slider_set_format(g->soft_clip, "%");
+  gtk_widget_set_tooltip_text(g->soft_clip, _("Gradually compress specular highlights past this value\n"
+                                              "to avoid clipping while pushing the exposure for mid-tones.\n"
+                                              "This somewhat reproduces the behaviour of matte paper."));
 
   // start building top level widget
   self->gui->widget = gtk_box_new(GTK_ORIENTATION_VERTICAL, DT_GUI_BOX_SPACING);
@@ -1584,6 +1716,27 @@ void gui_cleanup(struct dt_iop_module_t *self)
   if(!IS_NULL_PTR(g) && GTK_IS_NOTEBOOK(g->notebook))
     dt_conf_set_int("plugins/darkroom/negadoctor/gui_page", gtk_notebook_get_current_page(g->notebook));
   IOP_GUI_FREE;
+}
+
+// The wand's tooltip, which tells about the paper saturation only while its slider shows
+static void _auto_print_tooltip_update(dt_iop_negadoctor_gui_data_t *const g, const gboolean saturation_shown)
+{
+  const char *const tones = _("Set the paper black, then the grade and print exposure from the film settings:\n"
+                              "the paper black as its own picker sets it, in that picker's area,\n"
+                              "the whole image if it was never used;\n"
+                              "then pick a white that should keep its detail, as for the print exposure:\n"
+                              "the brightest point of the area prints as a white at 90 %\n"
+                              "and a density 0.43 D clearer than it as a mid grey at 18 %, as in the Cineon aims.\n"
+                              "Not a light source, a specular reflection or dust.");
+  gchar *text = saturation_shown
+                    ? g_strconcat(tones, "\n",
+                                  _("It also sets the paper saturation so that the colors keep\n"
+                                    "the same ratio to the scene as grey and white, without the gloss."),
+                                  NULL)
+                    : g_strdup(tones);
+  gtk_widget_set_tooltip_text(g->auto_print, text);
+  gtk_widget_set_tooltip_text(g->auto_print_label, text);
+  dt_free(text);
 }
 
 void gui_changed(dt_iop_module_t *self, GtkWidget *w, void *previous)
@@ -1648,6 +1801,7 @@ void gui_changed(dt_iop_module_t *self, GtkWidget *w, void *previous)
     for(int k = 0; k < 7; k++) gtk_widget_set_visible(v1_widgets[k], v1);
     for(int k = 0; k < 8; k++) gtk_widget_set_visible(v2_widgets[k], !v1);
     _neutrals_status_show(g);
+    _auto_print_tooltip_update(g, !v1);
   }
 
   // a film base picked or typed since moves the densities of the pixel the black point picker took
