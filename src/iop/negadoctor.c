@@ -12,7 +12,7 @@
     Copyright (C) 2022 Hanno Schwalm.
     Copyright (C) 2022 Martin Bařinka.
     Copyright (C) 2022 Philipp Lutz.
-    Copyright (C) 2023, 2025 Guillaume Stutin.
+    Copyright (C) 2023, 2025-2026 Guillaume Stutin.
     Copyright (C) 2023 Luca Zulberti.
     
     Ansel is free software: you can redistribute it and/or modify
@@ -101,7 +101,7 @@ typedef struct dt_iop_negadoctor_params_t
   float D_max;                              /* max density of film
                                                $MIN: 0.1 $MAX: 6 $DEFAULT: 2.046 */
   float offset;                             /* inversion offset
-                                               $MIN: -1.0 $MAX: 1.0 $DEFAULT: -0.05 $DESCRIPTION: "scan exposure bias" */
+                                               $MIN: -1.0 $MAX: 1.0 $DEFAULT: 0.0 $DESCRIPTION: "film exposure bias" */
   float black;                              /* display black level
                                                $MIN: -0.5 $MAX: 0.5 $DEFAULT: 0.0755 $DESCRIPTION: "paper black (density correction)" */
   float gamma;                              /* display gamma
@@ -237,12 +237,10 @@ int legacy_params(dt_iop_module_t *self, const void *const old_params, const int
   return 1;
 }
 
-void commit_params(dt_iop_module_t *self, dt_iop_params_t *p1, dt_dev_pixelpipe_t *pipe,
-                   dt_dev_pixelpipe_iop_t *piece)
+// The coefficients process() applies. The pickers solve against these same ones, so what they set is what
+// the image shows.
+static void _data_from_params(const dt_iop_negadoctor_params_t *const p, dt_iop_negadoctor_data_t *const d)
 {
-  const dt_iop_negadoctor_params_t *const p = (dt_iop_negadoctor_params_t *)p1;
-  dt_iop_negadoctor_data_t *const d = (dt_iop_negadoctor_data_t *)piece->data;
-
   // keep WB_high even in B&W mode to apply sepia or warm tone look
   // but premultiply it aheard with Dmax to spare one div per pixel
   for(size_t c = 0; c < 4; c++) d->wb_high[c] = p->wb_high[c] / p->D_max;
@@ -250,10 +248,11 @@ void commit_params(dt_iop_module_t *self, dt_iop_params_t *p1, dt_dev_pixelpipe_
   for(size_t c = 0; c < 4; c++) d->offset[c] = p->wb_high[c] * p->offset * p->wb_low[c];
 
   // ensure we use a monochrome Dmin for B&W film
-  if(p->film_stock == DT_FILMSTOCK_COLOR)
-    for(size_t c = 0; c < 4; c++) d->Dmin[c] = p->Dmin[c];
-  else if(p->film_stock == DT_FILMSTOCK_NB)
-    for(size_t c = 0; c < 4; c++) d->Dmin[c] = p->Dmin[0];
+  for(size_t c = 0; c < 4; c++)
+  {
+    const size_t mono = (p->film_stock == DT_FILMSTOCK_NB) ? 0 : c;
+    d->Dmin[c] = p->Dmin[mono];
+  }
 
   // arithmetic trick allowing to rewrite the pixel inversion as FMA
   d->black = -p->exposure * (1.0f + p->black);
@@ -265,6 +264,18 @@ void commit_params(dt_iop_module_t *self, dt_iop_params_t *p1, dt_dev_pixelpipe_
   // copy
   d->exposure = p->exposure;
   d->gamma = p->gamma;
+}
+
+// The corrected density process() gives value v in channel c
+static inline float _corrected_density(const dt_iop_negadoctor_data_t *const d, const int c, const float v)
+{
+  return d->wb_high[c] * -log10f(d->Dmin[c] / fmaxf(v, THRESHOLD)) + d->offset[c];
+}
+
+void commit_params(dt_iop_module_t *self, dt_iop_params_t *p1, dt_dev_pixelpipe_t *pipe,
+                   dt_dev_pixelpipe_iop_t *piece)
+{
+  _data_from_params((const dt_iop_negadoctor_params_t *)p1, (dt_iop_negadoctor_data_t *)piece->data);
 }
 
 
@@ -369,7 +380,7 @@ void init_presets(dt_iop_module_so_t *self)
                                                                  .wb_high = { 1.0f, 1.0f, 1.0f, 0.0f },
                                                                  .wb_low = { 1.0f, 1.0f, 1.0f, 0.0f },
                                                                  .D_max = 1.6f,
-                                                                 .offset = -0.05f,
+                                                                 .offset = 0.0f,
                                                                  .gamma = 4.0f,
                                                                  .soft_clip = 0.75f,
                                                                  .exposure = 0.9245f,
@@ -384,7 +395,7 @@ void init_presets(dt_iop_module_so_t *self)
                                                                  .wb_high = { 1.0f, 1.0f, 1.0f, 0.0f },
                                                                  .wb_low = { 1.0f, 1.0f, 1.0f, 0.0f },
                                                                  .D_max = 2.2f,
-                                                                 .offset = -0.05f,
+                                                                 .offset = 0.0f,
                                                                  .gamma = 5.0f,
                                                                  .soft_clip = 0.75f,
                                                                  .exposure = 1.f,
@@ -505,6 +516,13 @@ static void Dmin_picker_callback(GtkColorButton *widget, dt_iop_module_t *self)
   Dmin_picker_update(self);
   dt_iop_color_picker_reset(self, TRUE);
   dt_dev_add_history_item(self->dev, self, TRUE, TRUE);
+}
+
+// The bias is stored as a fraction of D max, and its slider shows a density
+static void _density_sliders_update(dt_iop_negadoctor_gui_data_t *const g, const dt_iop_negadoctor_params_t *const p)
+{
+  dt_bauhaus_slider_set_factor(g->offset, p->D_max);
+  gtk_widget_queue_draw(g->offset);
 }
 
 static void WB_low_picker_update(dt_iop_module_t *self)
@@ -670,26 +688,44 @@ static void apply_auto_Dmin(dt_iop_module_t *self)
   dt_dev_add_history_item(self->dev, self, TRUE, TRUE);
 }
 
+// The channel v_maxf() / v_minf() return, which the darkroom marks as the one that decided.
+static inline int _channel_of_max(const dt_aligned_pixel_t RGB)
+{
+  if(RGB[0] >= RGB[1] && RGB[0] >= RGB[2]) return 0;
+  return (RGB[1] >= RGB[2]) ? 1 : 2;
+}
+
+static inline int _channel_of_min(const dt_aligned_pixel_t RGB)
+{
+  if(RGB[0] <= RGB[1] && RGB[0] <= RGB[2]) return 0;
+  return (RGB[1] <= RGB[2]) ? 1 : 2;
+}
+
 // from Dmin, find out the range of density values of the film and compute Dmax
 static void apply_auto_Dmax(dt_iop_module_t *self)
 {
   if(dt_gui_widgets_suppressed()) return;
   dt_iop_negadoctor_gui_data_t *g = (dt_iop_negadoctor_gui_data_t *)dt_iop_gui_data(self);
   dt_iop_negadoctor_params_t *p = (dt_iop_negadoctor_params_t *)self->params;
+  dt_iop_negadoctor_data_t d;
+  _data_from_params(p, &d);
 
   dt_aligned_pixel_t RGB;
   for(int c = 0; c < 3; c++)
   {
-    RGB[c] = log10f(p->Dmin[c] / fmaxf(self->picked_color_min[c], THRESHOLD));
+    RGB[c] = log10f(d.Dmin[c] / fmaxf(self->picked_color_min[c], THRESHOLD));
   }
 
   // Take the max(RGB) for safety. Big values unclip whites
   p->D_max = v_maxf(RGB);
+  dt_iop_color_picker_set_deciding_channel(self, _channel_of_max(RGB));
 
   dt_gui_freeze_begin();
   dt_bauhaus_slider_set(g->D_max, p->D_max);
   dt_gui_freeze_end();
 
+  _density_sliders_update(g, p);
+  WB_low_picker_update(self);
   dt_control_queue_redraw_widget(self->gui->widget);
   dt_dev_add_history_item(self->dev, self, TRUE, TRUE);
 }
@@ -700,13 +736,16 @@ static void apply_auto_offset(dt_iop_module_t *self)
   if(dt_gui_widgets_suppressed()) return;
   dt_iop_negadoctor_gui_data_t *g = (dt_iop_negadoctor_gui_data_t *)dt_iop_gui_data(self);
   dt_iop_negadoctor_params_t *p = (dt_iop_negadoctor_params_t *)self->params;
+  dt_iop_negadoctor_data_t d;
+  _data_from_params(p, &d);
 
   dt_aligned_pixel_t RGB;
   for(int c = 0; c < 3; c++)
-    RGB[c] = log10f(p->Dmin[c] / fmaxf(self->picked_color_max[c], THRESHOLD)) / p->D_max;
+    RGB[c] = log10f(d.Dmin[c] / fmaxf(self->picked_color_max[c], THRESHOLD)) / p->D_max;
 
   // Take the min(RGB) for safety. Negative values unclip blacks
   p->offset = v_minf(RGB);
+  dt_iop_color_picker_set_deciding_channel(self, _channel_of_min(RGB));
 
   dt_gui_freeze_begin();
   dt_bauhaus_slider_set(g->offset, p->offset);
@@ -723,10 +762,12 @@ static void apply_auto_WB_low(dt_iop_module_t *self)
   if(dt_gui_widgets_suppressed()) return;
   dt_iop_negadoctor_gui_data_t *g = (dt_iop_negadoctor_gui_data_t *)dt_iop_gui_data(self);
   dt_iop_negadoctor_params_t *p = (dt_iop_negadoctor_params_t *)self->params;
+  dt_iop_negadoctor_data_t d;
+  _data_from_params(p, &d);
 
   dt_aligned_pixel_t RGB_min;
   for(int c = 0; c < 3; c++)
-    RGB_min[c] = log10f(p->Dmin[c] / fmaxf(self->picked_color[c], THRESHOLD)) / p->D_max;
+    RGB_min[c] = log10f(d.Dmin[c] / fmaxf(self->picked_color[c], THRESHOLD)) / p->D_max;
 
   const float RGB_v_min = v_minf(RGB_min); // warning: can be negative
   for(int c = 0; c < 3; c++) p->wb_low[c] =  RGB_v_min / RGB_min[c];
@@ -749,10 +790,12 @@ static void apply_auto_WB_high(dt_iop_module_t *self)
   if(dt_gui_widgets_suppressed()) return;
   dt_iop_negadoctor_gui_data_t *g = (dt_iop_negadoctor_gui_data_t *)dt_iop_gui_data(self);
   dt_iop_negadoctor_params_t *p = (dt_iop_negadoctor_params_t *)self->params;
+  dt_iop_negadoctor_data_t d;
+  _data_from_params(p, &d);
 
   dt_aligned_pixel_t RGB_min;
   for(int c = 0; c < 3; c++)
-    RGB_min[c] = fabsf(-1.0f / (p->offset * p->wb_low[c] - log10f(p->Dmin[c] / fmaxf(self->picked_color[c], THRESHOLD)) / p->D_max));
+    RGB_min[c] = fabsf(-1.0f / (p->offset * p->wb_low[c] - log10f(d.Dmin[c] / fmaxf(self->picked_color[c], THRESHOLD)) / p->D_max));
 
   const float RGB_v_min = v_minf(RGB_min); // warning : must be positive
   for(int c = 0; c < 3; c++) p->wb_high[c] = RGB_min[c] / RGB_v_min;
@@ -775,14 +818,14 @@ static void apply_auto_black(dt_iop_module_t *self)
   if(dt_gui_widgets_suppressed()) return;
   dt_iop_negadoctor_gui_data_t *g = (dt_iop_negadoctor_gui_data_t *)dt_iop_gui_data(self);
   dt_iop_negadoctor_params_t *p = (dt_iop_negadoctor_params_t *)self->params;
+  dt_iop_negadoctor_data_t d;
+  _data_from_params(p, &d);
 
   dt_aligned_pixel_t RGB;
   for(int c = 0; c < 3; c++)
   {
-    RGB[c] = -log10f(p->Dmin[c] / fmaxf(self->picked_color_max[c], THRESHOLD));
-    RGB[c] *= p->wb_high[c] / p->D_max;
-    RGB[c] += p->wb_low[c] * p->offset * p->wb_high[c];
-    RGB[c] = 0.1f - (1.0f - fast_exp10f(RGB[c])); // actually, remap between -3.32 EV and infinity for safety because gamma comes later
+    // actually, remap between -3.32 EV and infinity for safety because gamma comes later
+    RGB[c] = 0.1f - (1.0f - fast_exp10f(_corrected_density(&d, c, self->picked_color_max[c])));
   }
   p->black = v_maxf(RGB);
 
@@ -801,16 +844,17 @@ static void apply_auto_exposure(dt_iop_module_t *self)
   if(dt_gui_widgets_suppressed()) return;
   dt_iop_negadoctor_gui_data_t *g = (dt_iop_negadoctor_gui_data_t *)dt_iop_gui_data(self);
   dt_iop_negadoctor_params_t *p = (dt_iop_negadoctor_params_t *)self->params;
+  dt_iop_negadoctor_data_t d;
+  _data_from_params(p, &d);
 
   dt_aligned_pixel_t RGB;
   for(int c = 0; c < 3; c++)
   {
-    RGB[c] = -log10f(p->Dmin[c] / fmaxf(self->picked_color_min[c], THRESHOLD));
-    RGB[c] *= p->wb_high[c] / p->D_max;
-    RGB[c] += p->wb_low[c] * p->offset;
-    RGB[c] = 0.96f / (1.0f - fast_exp10f(RGB[c]) + p->black); // actually, remap in [0; 0.96] for safety
+    // actually, remap in [0; 0.96] for safety
+    RGB[c] = 0.96f / (1.0f - fast_exp10f(_corrected_density(&d, c, self->picked_color_min[c])) + p->black);
   }
   p->exposure = v_minf(RGB);
+  dt_iop_color_picker_set_deciding_channel(self, _channel_of_min(RGB));
 
   dt_gui_freeze_begin();
   dt_bauhaus_slider_set(g->exposure, log2f(p->exposure));
@@ -872,7 +916,7 @@ void gui_init(dt_iop_module_t *self)
   g_signal_connect(G_OBJECT(g->Dmin_picker), "color-set", G_CALLBACK(Dmin_picker_callback), self);
 
   g->Dmin_sampler = dt_color_picker_new(self, DT_COLOR_PICKER_AREA, row1);
-  gtk_widget_set_tooltip_text(g->Dmin_sampler , _("pick color of film material from image"));
+  gtk_widget_set_tooltip_text(g->Dmin_sampler , _("Pick color of film material from image"));
 
   gtk_box_pack_start(GTK_BOX(page1), GTK_WIDGET(row1), FALSE, FALSE, 0);
 
@@ -881,8 +925,8 @@ void gui_init(dt_iop_module_t *self)
   dt_bauhaus_slider_set_format(g->Dmin_R, "%");
   dt_bauhaus_slider_set_factor(g->Dmin_R, 100);
   dt_bauhaus_widget_set_label(g->Dmin_R, N_("D min red component"));
-  gtk_widget_set_tooltip_text(g->Dmin_R, _("adjust the color and shade of the film transparent base.\n"
-                                           "this value depends on the film material, \n"
+  gtk_widget_set_tooltip_text(g->Dmin_R, _("Adjust the color and shade of the film transparent base.\n"
+                                           "This value depends on the film material, \n"
                                            "the chemical fog produced while developing the film,\n"
                                            "and the scanner white balance."));
 
@@ -891,8 +935,8 @@ void gui_init(dt_iop_module_t *self)
   dt_bauhaus_slider_set_format(g->Dmin_G, "%");
   dt_bauhaus_slider_set_factor(g->Dmin_G, 100);
   dt_bauhaus_widget_set_label(g->Dmin_G, N_("D min green component"));
-  gtk_widget_set_tooltip_text(g->Dmin_G, _("adjust the color and shade of the film transparent base.\n"
-                                           "this value depends on the film material, \n"
+  gtk_widget_set_tooltip_text(g->Dmin_G, _("Adjust the color and shade of the film transparent base.\n"
+                                           "This value depends on the film material, \n"
                                            "the chemical fog produced while developing the film,\n"
                                            "and the scanner white balance."));
 
@@ -901,30 +945,37 @@ void gui_init(dt_iop_module_t *self)
   dt_bauhaus_slider_set_format(g->Dmin_B, "%");
   dt_bauhaus_slider_set_factor(g->Dmin_B, 100);
   dt_bauhaus_widget_set_label(g->Dmin_B, N_("D min blue component"));
-  gtk_widget_set_tooltip_text(g->Dmin_B, _("adjust the color and shade of the film transparent base.\n"
-                                           "this value depends on the film material, \n"
+  gtk_widget_set_tooltip_text(g->Dmin_B, _("Adjust the color and shade of the film transparent base.\n"
+                                           "This value depends on the film material, \n"
                                            "the chemical fog produced while developing the film,\n"
                                            "and the scanner white balance."));
 
-  // D max and scanner bias
+  // D max
 
   gtk_box_pack_start(GTK_BOX(page1), dt_ui_section_label_new(_("dynamic range of the film")), FALSE, FALSE, 0);
 
   g->D_max = dt_color_picker_new(self, DT_COLOR_PICKER_AREA, dt_bauhaus_slider_from_params(self, "D_max"));
-  dt_bauhaus_slider_set_format(g->D_max, " dB");
-  gtk_widget_set_tooltip_text(g->D_max, _("maximum density of the film, corresponding to white after inversion.\n"
-                                          "this value depends on the film specifications, the developing process,\n"
+  dt_color_picker_set_extremes(g->D_max, DT_COLOR_PICKER_EXTREMES_MIN);
+  dt_bauhaus_slider_set_format(g->D_max, " D");
+  gtk_widget_set_tooltip_text(g->D_max, _("Maximum density of the film, corresponding to white after inversion.\n"
+                                          "This value depends on the film specifications, the developing process,\n"
                                           "the dynamic range of the scene and the scanner exposure settings."));
-
-  gtk_box_pack_start(GTK_BOX(page1), dt_ui_section_label_new(_("scanner exposure settings")), FALSE, FALSE, 0);
-
-  g->offset = dt_color_picker_new(self, DT_COLOR_PICKER_AREA, dt_bauhaus_slider_from_params(self, "offset"));
-  dt_bauhaus_slider_set_format(g->offset, " dB");
-  gtk_widget_set_tooltip_text(g->offset, _("correct the exposure of the scanner, for all RGB channels,\n"
-                                           "before the inversion, so blacks are neither clipped or too pale."));
 
   // Page CORRECTIONS
   GtkWidget *page2 = self->gui->widget = dt_ui_notebook_page(g->notebook, N_("corrections"), NULL);
+
+  // the black point, which the shadows color cast then corrects
+  gtk_box_pack_start(GTK_BOX(page2), dt_ui_section_label_new(_("exposure of the film")), FALSE, FALSE, 0);
+
+  g->offset = dt_color_picker_new(self, DT_COLOR_PICKER_AREA, dt_bauhaus_slider_from_params(self, "offset"));
+  dt_color_picker_set_extremes(g->offset, DT_COLOR_PICKER_EXTREMES_MAX);
+  dt_bauhaus_slider_set_format(g->offset, " D");
+  gtk_widget_set_tooltip_text(g->offset, _("This is the density of the blacks above the film base,\n"
+                                           "which is printed at the paper black.\n"
+                                           "Correct the exposure error of the image on the film, made when shooting,\n"
+                                           "for all RGB channels, before the inversion, so blacks are neither clipped or too pale.\n"
+                                           "The exposure of the scanner is cancelled by the film base color,\n"
+                                           "once it is picked on the same scan."));
 
   // WB shadows
   gtk_box_pack_start(GTK_BOX(page2), dt_ui_section_label_new(_("shadows color cast")), FALSE, FALSE, 0);
@@ -941,27 +992,27 @@ void gui_init(dt_iop_module_t *self)
   gtk_box_pack_start(GTK_BOX(row3), GTK_WIDGET(g->WB_low_norm), FALSE, FALSE, 0);
 
   g->WB_low_sampler = dt_color_picker_new(self, DT_COLOR_PICKER_AREA, row3);
-  gtk_widget_set_tooltip_text(g->WB_low_sampler, _("pick shadows color from image"));
+  gtk_widget_set_tooltip_text(g->WB_low_sampler, _("Pick shadows color from image"));
 
   gtk_box_pack_start(GTK_BOX(page2), GTK_WIDGET(row3), FALSE, FALSE, 0);
 
   g->wb_low_R = dt_bauhaus_slider_from_params(self, "wb_low[0]");
   dt_bauhaus_widget_set_label(g->wb_low_R, N_("shadows red offset"));
-  gtk_widget_set_tooltip_text(g->wb_low_R, _("correct the color cast in shadows so blacks are\n"
+  gtk_widget_set_tooltip_text(g->wb_low_R, _("Correct the color cast in shadows so blacks are\n"
                                              "truly achromatic. Setting this value before\n"
                                              "the highlights illuminant white balance will help\n"
                                              "recovering the global white balance in difficult cases."));
 
   g->wb_low_G = dt_bauhaus_slider_from_params(self, "wb_low[1]");
   dt_bauhaus_widget_set_label(g->wb_low_G, N_("shadows green offset"));
-  gtk_widget_set_tooltip_text(g->wb_low_G, _("correct the color cast in shadows so blacks are\n"
+  gtk_widget_set_tooltip_text(g->wb_low_G, _("Correct the color cast in shadows so blacks are\n"
                                              "truly achromatic. Setting this value before\n"
                                              "the highlights illuminant white balance will help\n"
                                              "recovering the global white balance in difficult cases."));
 
   g->wb_low_B = dt_bauhaus_slider_from_params(self, "wb_low[2]");
   dt_bauhaus_widget_set_label(g->wb_low_B, N_("shadows blue offset"));
-  gtk_widget_set_tooltip_text(g->wb_low_B, _("correct the color cast in shadows so blacks are\n"
+  gtk_widget_set_tooltip_text(g->wb_low_B, _("Correct the color cast in shadows so blacks are\n"
                                              "truly achromatic. Setting this value before\n"
                                              "the highlights illuminant white balance will help\n"
                                              "recovering the global white balance in difficult cases."));
@@ -981,27 +1032,27 @@ void gui_init(dt_iop_module_t *self)
   gtk_box_pack_start(GTK_BOX(row2), GTK_WIDGET(g->WB_high_norm), FALSE, FALSE, 0);
 
   g->WB_high_sampler = dt_color_picker_new(self, DT_COLOR_PICKER_AREA, row2);
-  gtk_widget_set_tooltip_text(g->WB_high_sampler , _("pick illuminant color from image"));
+  gtk_widget_set_tooltip_text(g->WB_high_sampler , _("Pick illuminant color from image"));
 
   gtk_box_pack_start(GTK_BOX(page2), GTK_WIDGET(row2), FALSE, FALSE, 0);
 
   g->wb_high_R = dt_bauhaus_slider_from_params(self, "wb_high[0]");
   dt_bauhaus_widget_set_label(g->wb_high_R, N_("illuminant red gain"));
-  gtk_widget_set_tooltip_text(g->wb_high_R, _("correct the color of the illuminant so whites are\n"
+  gtk_widget_set_tooltip_text(g->wb_high_R, _("Correct the color of the illuminant so whites are\n"
                                               "truly achromatic. Setting this value after\n"
                                               "the shadows color cast will help\n"
                                               "recovering the global white balance in difficult cases."));
 
   g->wb_high_G = dt_bauhaus_slider_from_params(self, "wb_high[1]");
   dt_bauhaus_widget_set_label(g->wb_high_G, N_("illuminant green gain"));
-  gtk_widget_set_tooltip_text(g->wb_high_G, _("correct the color of the illuminant so whites are\n"
+  gtk_widget_set_tooltip_text(g->wb_high_G, _("Correct the color of the illuminant so whites are\n"
                                               "truly achromatic. Setting this value after\n"
                                               "the shadows color cast will help\n"
                                               "recovering the global white balance in difficult cases."));
 
   g->wb_high_B = dt_bauhaus_slider_from_params(self, "wb_high[2]");
   dt_bauhaus_widget_set_label(g->wb_high_B, N_("illuminant blue gain"));
-  gtk_widget_set_tooltip_text(g->wb_high_B, _("correct the color of the illuminant so whites are\n"
+  gtk_widget_set_tooltip_text(g->wb_high_B, _("Correct the color of the illuminant so whites are\n"
                                               "truly achromatic. Setting this value after\n"
                                               "the shadows color cast will help\n"
                                               "recovering the global white balance in difficult cases."));
@@ -1016,31 +1067,32 @@ void gui_init(dt_iop_module_t *self)
   dt_bauhaus_slider_set_digits(g->black, 4);
   dt_bauhaus_slider_set_factor(g->black, 100);
   dt_bauhaus_slider_set_format(g->black, "%");
-  gtk_widget_set_tooltip_text(g->black, _("correct the density of black after the inversion,\n"
+  gtk_widget_set_tooltip_text(g->black, _("Correct the density of black after the inversion,\n"
                                           "to adjust the global contrast while avoiding clipping shadows."));
 
   g->gamma = dt_bauhaus_slider_from_params(self, "gamma");
   dt_bauhaus_widget_set_label(g->gamma, N_("paper grade (gamma)"));
-  gtk_widget_set_tooltip_text(g->gamma, _("select the grade of the virtual paper, which is actually\n"
-                                          "equivalent to applying a gamma. it compensates the film D max\n"
-                                          "and recovers the contrast. use a high grade for high D max."));
+  gtk_widget_set_tooltip_text(g->gamma, _("Select the grade of the virtual paper, which is actually\n"
+                                          "equivalent to applying a gamma. It compensates the film D max\n"
+                                          "and recovers the contrast. Use a high grade for high D max."));
 
   g->soft_clip = dt_bauhaus_slider_from_params(self, "soft_clip");
   dt_bauhaus_slider_set_factor(g->soft_clip, 100);
   dt_bauhaus_slider_set_digits(g->soft_clip, 4);
   dt_bauhaus_slider_set_format(g->soft_clip, "%");
-  gtk_widget_set_tooltip_text(g->soft_clip, _("gradually compress specular highlights past this value\n"
+  gtk_widget_set_tooltip_text(g->soft_clip, _("Gradually compress specular highlights past this value\n"
                                               "to avoid clipping while pushing the exposure for mid-tones.\n"
-                                              "this somewhat reproduces the behaviour of matte paper."));
+                                              "This somewhat reproduces the behaviour of matte paper."));
 
   gtk_box_pack_start(GTK_BOX(page3), dt_ui_section_label_new(_("virtual print emulation")), FALSE, FALSE, 0);
 
   g->exposure = dt_color_picker_new(self, DT_COLOR_PICKER_AREA, dt_bauhaus_slider_from_params(self, "exposure"));
+  dt_color_picker_set_extremes(g->exposure, DT_COLOR_PICKER_EXTREMES_MIN);
   dt_bauhaus_slider_set_soft_min(g->exposure, -1.0);
   dt_bauhaus_slider_set_soft_max(g->exposure, 1.0);
   dt_bauhaus_slider_set_default(g->exposure, 0.0);
   dt_bauhaus_slider_set_format(g->exposure, _(" EV"));
-  gtk_widget_set_tooltip_text(g->exposure, _("correct the printing exposure after inversion to adjust\n"
+  gtk_widget_set_tooltip_text(g->exposure, _("Correct the printing exposure after inversion to adjust\n"
                                              "the global contrast and avoid clipping highlights."));
 
   // start building top level widget
@@ -1048,7 +1100,7 @@ void gui_init(dt_iop_module_t *self)
 
   // Film emulsion
   g->film_stock = dt_bauhaus_combobox_from_params(self, "film_stock");
-  gtk_widget_set_tooltip_text(g->film_stock, _("toggle on or off the color controls"));
+  gtk_widget_set_tooltip_text(g->film_stock, _("Toggle on or off the color controls"));
 
   gtk_box_pack_start(GTK_BOX(self->gui->widget), GTK_WIDGET(g->notebook), FALSE, FALSE, 0);
   const int active_page = dt_conf_get_int("plugins/darkroom/negadoctor/gui_page");
@@ -1092,6 +1144,8 @@ void gui_changed(dt_iop_module_t *self, GtkWidget *w, void *previous)
   {
     WB_high_picker_update(self);
   }
+
+  if(IS_NULL_PTR(w) || w == g->D_max) _density_sliders_update(g, p);
 
   if(IS_NULL_PTR(w) || w == g->wb_low_R || w == g->wb_low_G || w == g->wb_low_B)
   {
