@@ -6,6 +6,7 @@
     Copyright (C) 2012, 2019-2022 Pascal Obry.
     Copyright (C) 2018 Edgardo Hoszowski.
     Copyright (C) 2025-2026 Aurélien PIERRE.
+    Copyright (C) 2026 Guillaume Stutin.
 
     darktable is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -28,6 +29,7 @@
 #include "database/history_repository.h"
 #include "database/database.h"
 #include "database/sql_debug.h"
+#include "history/presets.h"
 #include "system/dtpthread.h"
 #include "system/macros.h"
 #include "system/mem_alloc.h"
@@ -351,12 +353,15 @@ void dt_history_repository_foreach_auto_preset_row(const int32_t imgid, const dt
       "          AND ?8 BETWEEN exposure_min AND exposure_max"
       "          AND ?9 BETWEEN aperture_min AND aperture_max"
       "          AND ?10 BETWEEN focal_length_min AND focal_length_max"
-      "          AND (format = 0 OR (format & ?11 != 0 AND ~format & ?12 != 0)))"
+      "          AND (format = 0 OR (format & ?11 != 0 AND ~format & ?12 != 0"
+      // An unchecked "HDR" box means the preset is not for HDR images, even though such an
+      // image is also a raw: float data is already normalised, black/white levels would crush it.
+      "               AND (?11 & %d = 0 OR format & %d != 0))))"
       "        OR (name = ?13))"
       "   AND operation NOT IN"
       "        ('ioporder', 'metadata', 'modulegroups', 'export', 'tagging', 'collect', 'basecurve')"
       " ORDER BY writeprotect DESC, LENGTH(model), LENGTH(maker), LENGTH(lens)",
-      table);
+      table, (int)FOR_HDR, (int)FOR_HDR);
     // clang-format on
 
     DT_DEBUG_SQLITE3_PREPARE_V2(dt_database_get_sqlite3_global(), query, -1, stmt_ptr, NULL);
