@@ -126,6 +126,13 @@ mishandles the warm cropped→uncropped geometry change.
 (`exposure · black`) is therefore `B[c] · D_max` in each channel, `B[c]` being `_black_point()`:
 `offset · wb_low[c]` in v1, `black_point[c]` in v2. The `version` param selects it.
 
+`D_max` is a scale, not a measurement. The density `D[c] = log10(Dmin[c] / pixel)` is read from the linear
+raw without it, and it only divides the layer contrast: `wb_high[c] / D_max` is the gain on the density
+(2026-11-29, on top of `fcb42e62cf`). Fixing it at 1 and letting the layer contrasts and the paper gamma absorb it
+gives the same image, so a measured `D_max` (2.01 on the blue channel of a trichrome merge, 2.046 by default,
+the Cineon range) only moves the values of the sliders. The black points are in true densities only where
+`wb_high[c] / D_max = 1`. The tooltip says so in two lines.
+
 The pickers solve against the coefficients `process()` applies: `_data_from_params()` derives them
 from the params, `commit_params()` and the seven pickers that read the film's densities call it, and the
 paper black and print exposure pickers evaluate the density through `_corrected_density()`, the same

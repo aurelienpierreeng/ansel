@@ -1421,9 +1421,9 @@ void gui_init(dt_iop_module_t *self)
   g->D_max = dt_color_picker_new(self, DT_COLOR_PICKER_AREA, dt_bauhaus_slider_from_params(self, "D_max"));
   dt_color_picker_set_extremes(g->D_max, DT_COLOR_PICKER_EXTREMES_MIN);
   dt_bauhaus_slider_set_format(g->D_max, " D");
-  gtk_widget_set_tooltip_text(g->D_max, _("Maximum density of the film, corresponding to white after inversion.\n"
-                                          "This value depends on the film specifications, the developing process,\n"
-                                          "the dynamic range of the scene and the scanner exposure settings."));
+  gtk_widget_set_tooltip_text(g->D_max, _("Scale of the density range. It only sets the contrast;\n"
+                                          "it does not change the density read in the image.\n"
+                                          "Default 2.046 D (Cineon). The picker sets it to the densest value it finds."));
   // The calibration of the layers, their contrast: a property of the film, its development and the scan, not of the
   // scene. Set once for a roll, it folds away, and the sliders made from params below go into it.
   dt_gui_new_collapsible_section(&g->layers, "plugins/darkroom/negadoctor/expand_layers", _("layer calibration"),
