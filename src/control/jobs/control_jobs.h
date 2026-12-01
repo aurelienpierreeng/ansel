@@ -108,6 +108,24 @@ void dt_control_merge_hdr();
  * @param remove_sources TRUE to remove the shots of each frame written from the library (not from disk) */
 void dt_control_merge_rgb(GList *imgs, const gboolean remove_sources);
 
+/** Correct the crosstalk between the LEDs of a red, green and blue film scanning light, on images
+ * already in the library: each image gets a channel mixer instance named "LED" right after its
+ * input color profile, computed from @p calibration_paths -- three raws of the bare light, one per
+ * LED -- and from the image's own input profile and white balance.
+ *
+ * The work needs the pixel pipeline and the raw decoders, which sit above this layer: it is
+ * installed at startup with dt_control_set_led_correction_handler() (imageio/imageio_trichrome.c).
+ * Until then the call frees its arguments and does nothing.
+ * @param imgs              the images to correct; the call takes the list
+ * @param calibration_paths three file paths, NULL-terminated; the call takes the vector (g_strfreev()) */
+void dt_control_led_correction(GList *imgs, gchar **calibration_paths);
+
+/** What dt_control_led_correction() runs. Takes both arguments, as it does. */
+typedef void (*dt_control_led_correction_handler_t)(GList *imgs, gchar **calibration_paths);
+
+/** Install the LED correction, or NULL to remove it. Called once, at startup. */
+void dt_control_set_led_correction_handler(dt_control_led_correction_handler_t handler);
+
 void dt_control_refresh_exif();
 
 

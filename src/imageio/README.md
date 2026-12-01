@@ -10,6 +10,7 @@ module APIs. Layer **6**, alongside `iop/`.
 | core | `imageio_core.{c,h}` |
 | decoders / encoders | `imageio_{jpeg,png,tiff,pnm,rgbe,j2k,avif,heif,exr,gm,im,dng,pfm,libraw,rawspeed,qoi,webp}.*` |
 | module APIs | `format/`, `storage/` |
+| the RGB LED correction job, behind `dt_control_led_correction()` | `imageio_trichrome.{c,h}` |
 
 ## Rules
 

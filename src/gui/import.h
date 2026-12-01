@@ -11,7 +11,7 @@
     Copyright (C) 2019 Philippe Weyland.
     Copyright (C) 2022 Martin Bařinka.
     Copyright (C) 2023 Aurélien PIERRE.
-    Copyright (C) 2024 Guillaume Stutin.
+    Copyright (C) 2024, 2026 Guillaume Stutin.
     
     darktable is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -30,6 +30,7 @@
 #ifndef DT_GUI_IMPORT_H
 #define DT_GUI_IMPORT_H
 
+#include <gdk-pixbuf/gdk-pixbuf.h>
 #include <glib.h>
 
 /** Open the image importer popup and process user input **/
@@ -54,6 +55,20 @@ typedef enum dt_import_filter_type_t
  * a second filtered folder-scan (e.g. drag-and-drop) can never drift from what the dialog itself
  * considers a match. */
 gboolean dt_import_passes_filter(const dt_import_filter_type_t filter_type, const gchar *pathname);
+
+struct dt_image_t;
+
+/** The preview the Import dialog shows of an image file: the embedded thumbnail of a raw, framed as
+ * the camera recorded it, or for a file without one that is not a raw, the decoded image itself.
+ * Shared with every window that lets the user pick image files on disk, so that they all show the
+ * same thing for the same file.
+ * @param filename the file
+ * @param width    the size to fit, in pixels
+ * @param height   the size to fit, in pixels
+ * @param img      an image dt_image_init() initialised and dt_exif_read() filled from @p filename
+ * @return a new pixbuf to unref, or NULL when nothing could be shown */
+GdkPixbuf *dt_import_get_thumbnail(const gchar *filename, const int width, const int height,
+                                   struct dt_image_t *img);
 
 #endif // DT_GUI_IMPORT_H
 

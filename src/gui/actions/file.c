@@ -388,6 +388,7 @@ MAKE_ACCEL_WRAPPER(dt_control_copy_images)
 MAKE_ACCEL_WRAPPER(dt_control_move_images)
 MAKE_ACCEL_WRAPPER(dt_control_merge_hdr)
 MAKE_ACCEL_WRAPPER(dt_gui_trichrome_merge_dialog)
+MAKE_ACCEL_WRAPPER(dt_gui_trichrome_led_dialog)
 MAKE_ACCEL_WRAPPER(dt_control_set_local_copy_images)
 MAKE_ACCEL_WRAPPER(dt_control_reset_local_copy_images)
 MAKE_ACCEL_WRAPPER(dt_control_remove_images)
@@ -439,6 +440,9 @@ void append_file(GtkWidget **menus, GList **lists, const dt_menus_t index)
 
   add_sub_menu_entry(menus, lists, _("Merge trichrome shots"), index, NULL,
                      GET_ACCEL_WRAPPER(dt_gui_trichrome_merge_dialog), NULL, NULL, _is_lighttable, 0, 0);
+  add_sub_menu_entry(menus, lists, _("Apply RGB LED correction..."), index, NULL,
+                     GET_ACCEL_WRAPPER(dt_gui_trichrome_led_dialog), NULL, NULL,
+                     has_active_image_in_lighttable, 0, 0);
 
   add_menu_separator(menus[index]);
 

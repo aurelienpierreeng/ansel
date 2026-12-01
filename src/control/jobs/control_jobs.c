@@ -1959,6 +1959,26 @@ void dt_control_merge_rgb(GList *imgs, const gboolean remove_sources)
                                                   remove_sources, NULL, PROGRESS_CANCELLABLE, imgs));
 }
 
+/* Written once, at startup, before any window can ask for it; read from the GUI thread. */
+static dt_control_led_correction_handler_t _led_correction_handler = NULL;
+
+void dt_control_set_led_correction_handler(dt_control_led_correction_handler_t handler)
+{
+  _led_correction_handler = handler;
+}
+
+void dt_control_led_correction(GList *imgs, gchar **calibration_paths)
+{
+  const dt_control_led_correction_handler_t handler = _led_correction_handler;
+  if(handler)
+  {
+    handler(imgs, calibration_paths);
+    return;
+  }
+  g_list_free(imgs);
+  g_strfreev(calibration_paths);
+}
+
 void dt_control_gpx_apply(const gchar *filename, int32_t filmid, const gchar *tz, GList *imgs)
 {
   dt_control_add_job(dt_control_get_global(), DT_JOB_QUEUE_USER_FG,
