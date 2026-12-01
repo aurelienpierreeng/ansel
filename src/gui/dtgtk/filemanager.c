@@ -133,7 +133,10 @@ static void _grid_update_content_size(dt_thumbtable_t *table)
   int current_w = 0, current_h = 0;
   gtk_widget_get_size_request(table->grid, &current_w, &current_h);
 
-  const int height = (int)ceilf((float)table->collection_count / (float)table->thumbs_per_row) * table->thumb_height;
+  // The last row of cells overhangs the stride by the cell decoration (see dt_thumbtable_thumb_cell_decoration):
+  // request it, so the scroll range does not grow when that row gets populated.
+  const int height = (int)ceilf((float)table->collection_count / (float)table->thumbs_per_row) * table->thumb_height
+                     + dt_thumbtable_thumb_cell_decoration();
   // Pin the cross-axis (width) to the viewport so the grid reaches the scrollbar instead of stopping
   // at the floor-rounded column total. Safe under NEVER: the grid content already fits view_width
   // (decoration budgeted in configure), so this lands on a stable fixpoint (grid = view_width,
@@ -141,6 +144,12 @@ static void _grid_update_content_size(dt_thumbtable_t *table)
   if(current_h != height || current_w != table->view_width)
   {
     gtk_widget_set_size_request(table->grid, table->view_width, height);
+    // GtkViewport gives the new height to the scroll adjustment only at its next allocation, and a
+    // scroll before it would clamp to the old range: give the range now, as GtkLayout does.
+    GtkAdjustment *v = table->v_scrollbar;
+    gtk_adjustment_configure(v, gtk_adjustment_get_value(v), 0., MAX(height, table->view_height),
+                             gtk_adjustment_get_step_increment(v), gtk_adjustment_get_page_increment(v),
+                             table->view_height);
     dt_print(DT_DEBUG_LIGHTTABLE, "Configuring grid size main dimension: %.f\n", (double)height);
   }
 }

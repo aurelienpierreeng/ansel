@@ -255,6 +255,26 @@ commit kept the pixel position and showed row 46 at the smaller size. A scroll a
 configure still decides: a column change scrolls to the selection afterwards
 (`_thumbtable_idle_apply_grid_configuration()`), the same with and without the re-centring.
 
+Two conditions keep that re-centring honest, both measured on 2026-12-02 on top of `6a3887549d`
+with the same shim on 120 images:
+
+- **A view at either end of its scroll axis stays there** (`_scroll_anchor()`). At an end, the
+  viewport is clamped and its centre is not a row anything centred on: re-centring the grid's top
+  (centre row 2 at 5 columns) moved it down to v = 132 / 86 px over the resizes, and its bottom
+  stopped 91 px short of the end. Now the top stays at v = 0, and the bottom re-centres on the last
+  row, which clamps to the new end (v = 3635 = 4372 − 737). A page-size change on its own still
+  keeps the top pixel, as GTK does: a window made shorter at the bottom is no longer at the end
+  when `dt_thumbtable_configure()` reads it, and the row at its centre is kept instead.
+- **The grid's scroll range follows its content size at once.** The grid is a `GtkFixed` inside a
+  `GtkViewport`, which hands a new size request to the vertical adjustment only at its next
+  allocation, after the re-centring has scrolled. A row near the end was then clamped to the old
+  range: row 115 of 120 at one column landed on row 103 after a resize from 637 to 737 px.
+  `_grid_update_content_size()` configures the adjustment with the new range itself, as
+  `gtk_layout_set_size()` does for the filmstrip, and row 115 stays centred. The height it requests
+  includes `dt_thumbtable_thumb_cell_decoration()`, the overhang of the last row of cells: without
+  it, the range grew by those 4 px once the last row was populated, and a view at the end read as
+  4 px short of it.
+
 **`position_to_rowid` names the thumbnail under the centre of the viewport**, truncating the
 position to a row first, since the re-centring above relies on it: a result one row off moves the
 view by a row at every geometry change. Computed 2026-12-01 on top of `8178b1d02e`: a grid formula
