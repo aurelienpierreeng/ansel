@@ -1,6 +1,7 @@
 /*
     This file is part of Ansel,
     Copyright (C) 2026 Aurélien PIERRE.
+    Copyright (C) 2026 Guillaume Stutin.
 
     Ansel is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -31,7 +32,9 @@
 #include "gui/dtgtk/thumbnail.h"
 #include "gui/application.h"
 #include "views/view.h"
+#include "widgets/widget_settings.h"
 
+#include <math.h>
 
 // --- Content widget ---------------------------------------------------------------------------
 
@@ -93,7 +96,8 @@ static void _filmstrip_rowid_to_position(dt_thumbtable_t *table, int rowid, int 
 
 static int _filmstrip_position_to_rowid(dt_thumbtable_t *table, const double x, const double y)
 {
-  return x + (table->view_width / 2.) / table->thumb_width;
+  // The thumbnail under the centre of the viewport
+  return (x + table->view_width / 2.) / table->thumb_width;
 }
 
 static void _filmstrip_get_row_ids(dt_thumbtable_t *table, int *rowid_min, int *rowid_max)
@@ -183,6 +187,22 @@ static gboolean _filmstrip_wants_page_size_notify(dt_thumbtable_t *table, GObjec
   return FALSE;
 }
 
+// GtkScrolledWindow sends a vertical wheel to its vertical axis only, Shift excepted: move the strip
+// along X by the step GTK gives Shift+wheel. Horizontal input and modified wheels keep GTK's handling.
+static gboolean _filmstrip_scroll(__attribute__((unused)) GtkWidget *widget, GdkEventScroll *event, gpointer user_data)
+{
+  dt_thumbtable_t *table = (dt_thumbtable_t *)user_data;
+  if(!dt_modifier_is(event->state, 0)) return FALSE;
+
+  gdouble delta_x = 0., delta_y = 0.;
+  if(!dt_gui_get_scroll_deltas(event, &delta_x, &delta_y) || delta_x != 0. || delta_y == 0.) return FALSE;
+
+  GtkAdjustment *adjustment = table->h_scrollbar;
+  const double step = pow(gtk_adjustment_get_page_size(adjustment), 2. / 3.);
+  gtk_adjustment_set_value(adjustment, gtk_adjustment_get_value(adjustment) + delta_y * step);
+  return TRUE;
+}
+
 static gboolean _filmstrip_relevant_scrollbar_changed(dt_thumbtable_t *table, GtkWidget *widget, GtkAllocation *allocation)
 {
   // Filmstrip height depends on the horizontal scrollbar height. When it gets realized/allocated,
@@ -242,6 +262,7 @@ static void _filmstrip_setup_parent(dt_thumbtable_t *table)
   gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(table->scroll_window), GTK_POLICY_ALWAYS, GTK_POLICY_EXTERNAL);
   gtk_scrolled_window_set_min_content_height(GTK_SCROLLED_WINDOW(table->scroll_window), 1);
   gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(table->scroll_window), FALSE);
+  g_signal_connect(G_OBJECT(table->scroll_window), "scroll-event", G_CALLBACK(_filmstrip_scroll), table);
 }
 
 

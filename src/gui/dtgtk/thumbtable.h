@@ -179,6 +179,10 @@ typedef struct dt_thumbtable_t
   // from current collection
   int rowid;
 
+  // The row a scroll asked to centre before the table was configured, -1 if none.
+  // dt_thumbtable_configure() centres it once the geometry is known.
+  int scroll_pending_rowid;
+
   // Set to TRUE to only display the group leader image
   gboolean collapse_groups;
 
