@@ -18,7 +18,7 @@
     Copyright (C) 2021 Diederik Ter Rahe.
     Copyright (C) 2022 Martin Bařinka.
     Copyright (C) 2024-2025 Aurélien PIERRE.
-    Copyright (C) 2024 Guillaume Stutin.
+    Copyright (C) 2024, 2026 Guillaume Stutin.
     Copyright (C) 2025 Alynx Zhou.
     
     darktable is free software: you can redistribute it and/or modify
@@ -101,6 +101,12 @@ typedef struct dt_control_export_request_t
 /** Export @p imgid_list as @p request says. The job reads none of it from the configuration. */
 void dt_control_export(GList *imgid_list, const dt_control_export_request_t *request);
 void dt_control_merge_hdr();
+/** Merge raw shots lit by a single red, green or blue light, three by three in the order they were taken,
+ * each three into one raw whose every photosite comes from the shot of its own colour. The colour each
+ * image supplies is found from the image.
+ * @param imgs the shots, three per frame; the job takes the list
+ * @param remove_sources TRUE to remove the shots of each frame written from the library (not from disk) */
+void dt_control_merge_rgb(GList *imgs, const gboolean remove_sources);
 
 void dt_control_refresh_exif();
 

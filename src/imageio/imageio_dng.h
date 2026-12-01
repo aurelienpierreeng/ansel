@@ -51,8 +51,9 @@
  * @param filter the Bayer pattern in dcraw's form, or 9 for X-Trans, then given by @p xtrans.
  * @param wb_coeffs the white balance, written as AsShotNeutral.
  * @param adobe_XYZ_to_CAM the colour matrix, written as ColorMatrix1; a NaN first element writes XYZ to sRGB.
+ * @return 0 once the file is written, 1 if it could not be opened or written whole.
  */
-void dt_imageio_write_dng(const char *filename, const float *const pixel, const int wd, const int ht, void *exif,
+int dt_imageio_write_dng(const char *filename, const float *const pixel, const int wd, const int ht, void *exif,
                           const int exif_len, const uint32_t filter, const uint8_t xtrans[6][6],
                           const float whitelevel, const dt_aligned_pixel_t wb_coeffs,
                           const float adobe_XYZ_to_CAM[4][3]);

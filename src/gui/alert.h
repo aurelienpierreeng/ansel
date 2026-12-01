@@ -44,6 +44,10 @@ typedef enum dt_gui_alert_kind_t
    * owner closes it. Not attached to the main window, which may be hidden, but centred on the
    * screen; in a window group of its own, so that a grab held over the others leaves it usable. */
   DT_GUI_ALERT_PROGRESS,
+  /** Prepares a task on what the user picks in the main window -- the images it will act on:
+   * not modal, so the selection can change while it is up, and kept above the main window.
+   * Escape or its title bar close it, as a NOTICE, which it differs from by its icon only. */
+  DT_GUI_ALERT_TOOL,
 } dt_gui_alert_kind_t;
 
 /** What a button, or the cancellation of a question, does. @p data is what was given with it. */
@@ -54,8 +58,8 @@ typedef void (*dt_gui_alert_callback_t)(dt_gui_alert_t *alert, void *data);
  * @param kind    how the window behaves, see ::dt_gui_alert_kind_t
  * @param title   the window's title, already translated
  * @param heading the bold line at the top, already translated
- * @return the alert, owned by its window: a NOTICE is freed when the user closes it, the other
- *         kinds by dt_gui_alert_destroy() */
+ * @return the alert, owned by its window: a NOTICE or a TOOL is freed when the user closes it,
+ *         the other kinds by dt_gui_alert_destroy() */
 dt_gui_alert_t *dt_gui_alert_new(dt_gui_alert_kind_t kind, const char *title, const char *heading);
 
 /** Add a line of text under what is already there, wrapped past 60 characters.
@@ -68,9 +72,10 @@ GtkWidget *dt_gui_alert_add_text(dt_gui_alert_t *alert, const char *text);
 void dt_gui_alert_add_widget(dt_gui_alert_t *alert, GtkWidget *widget);
 
 /** Add a button at the bottom right, after those already there. The first one added has the
- * focus when the window shows: put first what Enter should do. */
-void dt_gui_alert_add_button(dt_gui_alert_t *alert, const char *label, dt_gui_alert_callback_t callback,
-                             void *data);
+ * focus when the window shows: put first what Enter should do.
+ * @return the button, for the caller to make insensitive while what it does cannot be done */
+GtkWidget *dt_gui_alert_add_button(dt_gui_alert_t *alert, const char *label, dt_gui_alert_callback_t callback,
+                                   void *data);
 
 /** What Escape and the title bar of a QUESTION answer: a question cannot be closed without an
  * answer. Ignored by the other kinds. */

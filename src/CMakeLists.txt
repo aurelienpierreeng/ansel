@@ -258,6 +258,7 @@ FILE(GLOB SOURCE_FILES
   "gui/dtgtk/filmstrip.c"
   "gui/guides.c"
   "gui/alert.c"
+  "gui/trichrome.c"
   "gui/application.c"
   "gui/closing.c"
   "gui/splash.c"
