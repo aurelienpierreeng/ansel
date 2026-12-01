@@ -1853,6 +1853,23 @@ entry selection {
   background-color: shade(@field_selected_bg, 1.1);
 }
 
+/* Same colours as an entry, caret included */
+textview text {
+  color: @fg_color;
+  caret-color: @fg_color;
+}
+
+textview:hover text {
+  color: @field_hover_fg;
+  caret-color: @field_hover_fg;
+}
+
+textview:active text,
+textview:focus text {
+  color: @field_active_fg;
+  caret-color: @field_active_fg;
+}
+
 label selection,
 textview text selection {
   background-color: @field_selected_bg;
