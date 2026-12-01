@@ -17,6 +17,7 @@
     Copyright (C) 2022 Aldric Renaudin.
     Copyright (C) 2022 Martin Bařinka.
     Copyright (C) 2022 Nicolas Auffray.
+    Copyright (C) 2026 Guillaume Stutin.
     
     darktable is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -164,6 +165,7 @@ void gui_cleanup(dt_lib_module_t *self)
   dt_control_get_global()->progress_system.proxy.destroyed = NULL;
   dt_control_get_global()->progress_system.proxy.cancellable = NULL;
   dt_control_get_global()->progress_system.proxy.updated = NULL;
+  dt_control_get_global()->progress_system.proxy.message_updated = NULL;
   dt_pthread_mutex_unlock(&control->progress_system.mutex);
 }
 
@@ -321,10 +323,14 @@ static gboolean _cancellable_gui_thread(gpointer user_data)
   {
     GtkBox *hbox = GTK_BOX(params->instance->hbox);
     GtkWidget *button = dtgtk_button_new(dtgtk_cairo_paint_cancel, 0, NULL);
-    g_signal_connect(G_OBJECT(button), "clicked", G_CALLBACK(_lib_backgroundjobs_cancel_callback_new), params->progress);
+    // the reference taken by _lib_backgroundjobs_cancellable() goes with the button
+    g_signal_connect_data(G_OBJECT(button), "clicked", G_CALLBACK(_lib_backgroundjobs_cancel_callback_new),
+                          params->progress, (GClosureNotify)dt_control_progress_unref, 0);
     gtk_box_pack_start(hbox, GTK_WIDGET(button), FALSE, FALSE, 0);
     gtk_widget_show_all(button);
   }
+  else
+    dt_control_progress_unref(params->progress);
 
   _instance_unref(params->instance);
   dt_free(params);
@@ -341,7 +347,9 @@ static void _lib_backgroundjobs_cancellable(dt_lib_module_t *self, dt_lib_backgr
   _cancellable_gui_thread_t *params = (_cancellable_gui_thread_t *)malloc(sizeof(_cancellable_gui_thread_t));
   if(IS_NULL_PTR(params)) return;
   params->instance = _instance_ref(instance);
-  params->progress = progress;
+  // a worker destroys the progress before _destroyed_gui_thread() removes the button: the button
+  // keeps it allocated
+  params->progress = dt_control_progress_ref(progress);
   g_main_context_invoke(NULL, _cancellable_gui_thread, params);
 }
 
