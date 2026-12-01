@@ -604,7 +604,8 @@ void dt_thumbtable_configure(dt_thumbtable_t *table)
 
   // The scroll position is in pixels and would show other images under the new thumbnail size:
   // read the centred row with the old geometry (or the row a scroll left pending) to centre it again.
-  double x = 0., y = 0.;
+  double x = 0.;
+  double y = 0.;
   dt_thumbtable_get_scroll_position(table, &x, &y);
   const int anchor = table->configured ? _position_to_rowid(table, x, y) : table->scroll_pending_rowid;
 

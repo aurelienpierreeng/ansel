@@ -194,7 +194,8 @@ static gboolean _filmstrip_scroll(__attribute__((unused)) GtkWidget *widget, Gdk
   dt_thumbtable_t *table = (dt_thumbtable_t *)user_data;
   if(!dt_modifier_is(event->state, 0)) return FALSE;
 
-  gdouble delta_x = 0., delta_y = 0.;
+  gdouble delta_x = 0.;
+  gdouble delta_y = 0.;
   if(!dt_gui_get_scroll_deltas(event, &delta_x, &delta_y) || delta_x != 0. || delta_y == 0.) return FALSE;
 
   GtkAdjustment *adjustment = table->h_scrollbar;
