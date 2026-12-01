@@ -210,19 +210,26 @@ static void _write_tiff_header(FILE *fp, uint32_t xs, uint32_t ys, uint32_t filt
   if(written != 584) fprintf(stderr, "[dng_write_header] failed to write image header!\n");
 }
 
-void dt_imageio_write_dng(const char *filename, const float *const pixel, const int wd, const int ht, void *exif,
+int dt_imageio_write_dng(const char *filename, const float *const pixel, const int wd, const int ht, void *exif,
                           const int exif_len, const uint32_t filter, const uint8_t xtrans[6][6],
                           const float whitelevel, const dt_aligned_pixel_t wb_coeffs,
                           const float adobe_XYZ_to_CAM[4][3])
 {
   FILE *f = g_fopen(filename, "wb");
-  if(IS_NULL_PTR(f)) return;
+  if(IS_NULL_PTR(f)) return 1;
 
   _write_tiff_header(f, wd, ht, filter, xtrans, whitelevel, wb_coeffs, adobe_XYZ_to_CAM);
-  const int k = fwrite(pixel, sizeof(float), (size_t)wd * ht, f);
-  if(k != wd * ht) fprintf(stderr, "[dng_write] Error writing image data to %s\n", filename);
-  fclose(f);
+  const size_t samples = (size_t)wd * ht;
+  // a full disk may only show when the stream is flushed, and ferror() also holds what the header met
+  gboolean failed = fwrite(pixel, sizeof(float), samples, f) != samples || ferror(f);
+  if(fclose(f)) failed = TRUE;
+  if(failed)
+  {
+    fprintf(stderr, "[dng_write] Error writing image data to %s\n", filename);
+    return 1;
+  }
   if(!IS_NULL_PTR(exif)) dt_exif_write_blob(exif, exif_len, filename, 0);
+  return 0;
 }
 
 // clang-format off

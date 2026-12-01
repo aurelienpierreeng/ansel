@@ -37,6 +37,7 @@
 #include "common/selection.h"
 #include "libs/collect.h"
 #include "gui/import.h"
+#include "gui/trichrome.h"
 #include "libs/lib.h"
 #include "control/control.h"
 #include "widgets/widget_settings.h"
@@ -386,6 +387,7 @@ MAKE_ACCEL_WRAPPER(dt_images_import)
 MAKE_ACCEL_WRAPPER(dt_control_copy_images)
 MAKE_ACCEL_WRAPPER(dt_control_move_images)
 MAKE_ACCEL_WRAPPER(dt_control_merge_hdr)
+MAKE_ACCEL_WRAPPER(dt_gui_trichrome_merge_dialog)
 MAKE_ACCEL_WRAPPER(dt_control_set_local_copy_images)
 MAKE_ACCEL_WRAPPER(dt_control_reset_local_copy_images)
 MAKE_ACCEL_WRAPPER(dt_control_remove_images)
@@ -434,6 +436,9 @@ void append_file(GtkWidget **menus, GList **lists, const dt_menus_t index)
 
   add_sub_menu_entry(menus, lists, _("Create a blended HDR"), index, NULL, GET_ACCEL_WRAPPER(dt_control_merge_hdr), NULL, NULL,
                      has_active_images, 0, 0);
+
+  add_sub_menu_entry(menus, lists, _("Merge trichrome shots"), index, NULL,
+                     GET_ACCEL_WRAPPER(dt_gui_trichrome_merge_dialog), NULL, NULL, _is_lighttable, 0, 0);
 
   add_menu_separator(menus[index]);
 

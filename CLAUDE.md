@@ -170,6 +170,7 @@ remain right for what is fine to miss: progress, confirmation, a passing state.
 | [`doc/collection.md`](doc/collection.md) | the library module, import and removal |
 | [`doc/removal-undo.md`](doc/removal-undo.md) | how removal is undone |
 | [`doc/export.md`](doc/export.md) | export size resolution |
+| [`doc/trichrome.md`](doc/trichrome.md) | merging red, green and blue shots of a film into raws |
 
 ### Infrastructure
 | Read this | For |

@@ -56,9 +56,10 @@ typedef struct dt_gui_alert_button_t
 static void _alert_window_destroyed(GtkWidget *window __attribute__((unused)), gpointer user_data)
 {
   dt_gui_alert_t *alert = (dt_gui_alert_t *)user_data;
-  // A notice closed by the user hands the focus back to where they were working. A question or a
-  // progress leaves that to its owner, who knows what comes next.
-  if(alert->kind == DT_GUI_ALERT_NOTICE) dt_gui_refocus_parent(GTK_WINDOW(dt_gui_main_window()));
+  // A notice or a tool closed by the user hands the focus back to where they were working. A
+  // question or a progress leaves that to its owner, who knows what comes next.
+  if(alert->kind == DT_GUI_ALERT_NOTICE || alert->kind == DT_GUI_ALERT_TOOL)
+    dt_gui_refocus_parent(GTK_WINDOW(dt_gui_main_window()));
   dt_free(alert);
 }
 
@@ -74,6 +75,7 @@ static gboolean _alert_delete(GtkWidget *window __attribute__((unused)), GdkEven
   switch(alert->kind)
   {
     case DT_GUI_ALERT_NOTICE:
+    case DT_GUI_ALERT_TOOL:
       return FALSE; // closed, as any window
     case DT_GUI_ALERT_QUESTION:
       _alert_cancel(alert);
@@ -93,6 +95,7 @@ static gboolean _alert_key(GtkWidget *window, const GdkEventKey *event, gpointer
   switch(alert->kind)
   {
     case DT_GUI_ALERT_NOTICE:
+    case DT_GUI_ALERT_TOOL:
       gtk_widget_destroy(window);
       return TRUE;
     case DT_GUI_ALERT_QUESTION:
@@ -131,6 +134,12 @@ dt_gui_alert_t *dt_gui_alert_new(const dt_gui_alert_kind_t kind, const char *tit
       if(GTK_IS_WINDOW(main_window)) gtk_window_set_transient_for(GTK_WINDOW(window), GTK_WINDOW(main_window));
       gtk_window_set_position(GTK_WINDOW(window), GTK_WIN_POS_CENTER_ON_PARENT);
       icon = gtk_image_new_from_icon_name("dialog-warning", GTK_ICON_SIZE_DIALOG);
+      break;
+    case DT_GUI_ALERT_TOOL:
+      // A notice that asks the user to work in the main window: the same window, without a warning.
+      if(GTK_IS_WINDOW(main_window)) gtk_window_set_transient_for(GTK_WINDOW(window), GTK_WINDOW(main_window));
+      gtk_window_set_position(GTK_WINDOW(window), GTK_WIN_POS_CENTER_ON_PARENT);
+      icon = gtk_image_new_from_icon_name("dialog-information", GTK_ICON_SIZE_DIALOG);
       break;
     case DT_GUI_ALERT_QUESTION:
       // The main window is still up, and nothing in it may change while the question is open.
@@ -203,8 +212,8 @@ static void _alert_button_clicked(GtkButton *button __attribute__((unused)), gpo
   clicked->callback(clicked->alert, clicked->data);
 }
 
-void dt_gui_alert_add_button(dt_gui_alert_t *alert, const char *label, dt_gui_alert_callback_t callback,
-                             void *data)
+GtkWidget *dt_gui_alert_add_button(dt_gui_alert_t *alert, const char *label, dt_gui_alert_callback_t callback,
+                                   void *data)
 {
   // The row is packed from the end of the column, so that it stays at the bottom whatever is
   // added after it.
@@ -225,6 +234,7 @@ void dt_gui_alert_add_button(dt_gui_alert_t *alert, const char *label, dt_gui_al
   g_signal_connect_data(button, "clicked", G_CALLBACK(_alert_button_clicked), clicked, (GClosureNotify)g_free, 0);
   gtk_container_add(GTK_CONTAINER(alert->buttons), button);
   if(IS_NULL_PTR(alert->focus)) alert->focus = button;
+  return button;
 }
 
 void dt_gui_alert_set_cancel(dt_gui_alert_t *alert, dt_gui_alert_callback_t callback, void *data)

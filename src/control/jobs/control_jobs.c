@@ -239,27 +239,39 @@ void dt_control_image_enumerator_cleanup(void *p)
 
 typedef enum {PROGRESS_NONE, PROGRESS_SIMPLE, PROGRESS_CANCELLABLE} progress_type_t;
 
-static dt_job_t *dt_control_generic_images_job_create(dt_job_execute_callback execute, const char *message,
-                                                      int flag, gpointer data, progress_type_t progress_type,
-                                                      gboolean only_visible)
+/** A job over the images of @p imgs, which it takes: freed with the job, or here if the job cannot be made. */
+static dt_job_t *_images_job_create_with_list(dt_job_execute_callback execute, const char *message, int flag,
+                                              gpointer data, progress_type_t progress_type, GList *imgs)
 {
   dt_job_t *job = dt_control_job_create(execute, "%s", message);
-  if(IS_NULL_PTR(job)) return NULL;
+  if(IS_NULL_PTR(job))
+  {
+    g_list_free(imgs);
+    return NULL;
+  }
   dt_control_image_enumerator_t *params = dt_control_image_enumerator_alloc();
   if(IS_NULL_PTR(params))
   {
+    g_list_free(imgs);
     dt_control_job_dispose(job);
     return NULL;
   }
   if(progress_type != PROGRESS_NONE)
     dt_control_job_add_progress(job, _(message), progress_type == PROGRESS_CANCELLABLE);
-  params->index = dt_act_on_get_images();
+  params->index = imgs;
 
   dt_control_job_set_params(job, params, dt_control_image_enumerator_cleanup);
 
   params->flag = flag;
   params->data = data;
   return job;
+}
+
+static dt_job_t *dt_control_generic_images_job_create(dt_job_execute_callback execute, const char *message,
+                                                      int flag, gpointer data, progress_type_t progress_type,
+                                                      gboolean only_visible)
+{
+  return _images_job_create_with_list(execute, message, flag, data, progress_type, dt_act_on_get_images());
 }
 
 static dt_job_t *dt_control_generic_image_job_create(dt_job_execute_callback execute, const char *message,
@@ -361,6 +373,9 @@ typedef struct dt_control_merge_hdr_t
   dt_aligned_pixel_t wb_coeffs;
   float adobe_XYZ_to_CAM[4][3];
   char camera_makermodel[128];
+
+  // RGB merge: which colour of the mosaic each image has supplied already
+  gboolean colour_taken[3];
 
   // 0 - ok; 1 - errors, abort
   gboolean abort;
@@ -547,6 +562,65 @@ static int dt_control_merge_hdr_process(dt_imageio_module_data_t *datai, const c
   return 0;
 }
 
+/** Write the merged mosaic of @p d as a DNG next to the first image, named after it with @p suffix, import it
+ * and refresh the views. The merges of exposures and of coloured lights end the same way.
+ * @return the name of the file written, without its folder, for the caller to tell; free it. NULL when the file
+ * could not be written, which an alert then says. */
+static gchar *dt_control_merge_write_dng(dt_control_merge_hdr_t *d, const char *suffix)
+{
+  // normalize by white level to make clipping at 1.0 work as expected
+  __OMP_PARALLEL_FOR__()
+  for(size_t k = 0; k < (size_t)d->wd * d->ht; k++)
+  {
+    if(d->weight[k] > 0.0) d->pixels[k] = fmaxf(0.0f, d->pixels[k] / (d->whitelevel * d->weight[k]));
+  }
+
+  // output hdr as digital negative with exif data.
+  uint8_t *exif = NULL;
+  char pathname[DT_PATH_MAX] = { 0 };
+  gboolean from_cache = TRUE;
+  dt_image_full_path(d->first_imgid,  pathname,  sizeof(pathname),  &from_cache, __FUNCTION__);
+
+  // last param is dng mode
+  const int exif_len = dt_exif_read_blob(&exif, pathname, d->first_imgid, 0, d->wd, d->ht, 1);
+  char *c = pathname + safe_strlen(pathname);
+  while(*c != '.' && c > pathname) c--;
+  g_strlcpy(c, suffix, sizeof(pathname) - (c - pathname));
+  const int failed = dt_imageio_write_dng(pathname,
+                                          d->pixels,
+                                          d->wd,
+                                          d->ht,
+                                          exif,
+                                          exif_len,
+                                          d->first_filter,
+                                          (const uint8_t (*)[6])d->first_xtrans,
+                                          1.0f,
+                                          (const float (*))d->wb_coeffs,
+                                          d->adobe_XYZ_to_CAM);
+  dt_free(exif);
+  if(failed)
+  {
+    dt_control_alert(_("File operation failed"), _("The merged raw could not be written."), pathname);
+    return NULL;
+  }
+
+  gchar *written = g_path_get_basename(pathname);
+
+  // import new image
+  gchar *directory = g_path_get_dirname((const gchar *)pathname);
+  dt_film_t film;
+  const int filmid = dt_film_new(&film, directory);
+  const uint32_t imageid = dt_image_import(filmid, pathname, TRUE);
+  dt_free(directory);
+
+  // refresh the thumbtable view
+  dt_collection_update_query(dt_collection_get_global(), DT_COLLECTION_CHANGE_RELOAD, DT_COLLECTION_PROP_UNDEF,
+                             g_list_prepend(NULL, GINT_TO_POINTER(imageid)));
+  DT_DEBUG_CONTROL_SIGNAL_RAISE(dt_control_signal_get_global(), DT_SIGNAL_FILMROLLS_CHANGED);
+  dt_control_queue_redraw_center();
+  return written;
+}
+
 static int32_t dt_control_merge_hdr_job_run(dt_job_t *job)
 {
   dt_control_image_enumerator_t *params = dt_control_job_get_params(job);
@@ -589,59 +663,337 @@ static int32_t dt_control_merge_hdr_job_run(dt_job_t *job)
 
   if(d.abort) goto end;
 
-// normalize by white level to make clipping at 1.0 work as expected
-  __OMP_PARALLEL_FOR__()
-  for(size_t k = 0; k < (size_t)d.wd * d.ht; k++)
-  {
-    if(d.weight[k] > 0.0) d.pixels[k] = fmaxf(0.0f, d.pixels[k] / (d.whitelevel * d.weight[k]));
-  }
-
-  // output hdr as digital negative with exif data.
-  uint8_t *exif = NULL;
-  char pathname[DT_PATH_MAX] = { 0 };
-  gboolean from_cache = TRUE;
-  dt_image_full_path(d.first_imgid,  pathname,  sizeof(pathname),  &from_cache, __FUNCTION__);
-
-  // last param is dng mode
-  const int exif_len = dt_exif_read_blob(&exif, pathname, d.first_imgid, 0, d.wd, d.ht, 1);
-  char *c = pathname + safe_strlen(pathname);
-  while(*c != '.' && c > pathname) c--;
-  g_strlcpy(c, "-hdr.dng", sizeof(pathname) - (c - pathname));
-  dt_imageio_write_dng(pathname,
-                       d.pixels,
-                       d.wd,
-                       d.ht,
-                       exif,
-                       exif_len,
-                       d.first_filter,
-                       (const uint8_t (*)[6])d.first_xtrans,
-                       1.0f,
-                       (const float (*))d.wb_coeffs,
-                       d.adobe_XYZ_to_CAM);
-  dt_free(exif);
-
+  gchar *written = dt_control_merge_write_dng(&d, "-hdr.dng");
   dt_control_job_set_progress(job, 1.0);
-
-  while(*c != '/' && c > pathname) c--;
-  dt_control_log(_("wrote merged HDR `%s'"), c + 1);
-
-  // import new image
-  gchar *directory = g_path_get_dirname((const gchar *)pathname);
-  dt_film_t film;
-  const int filmid = dt_film_new(&film, directory);
-  const uint32_t imageid = dt_image_import(filmid, pathname, TRUE);
-  dt_free(directory);
-
-  // refresh the thumbtable view
-  dt_collection_update_query(dt_collection_get_global(), DT_COLLECTION_CHANGE_RELOAD, DT_COLLECTION_PROP_UNDEF,
-                             g_list_prepend(NULL, GINT_TO_POINTER(imageid)));
-  DT_DEBUG_CONTROL_SIGNAL_RAISE(dt_control_signal_get_global(), DT_SIGNAL_FILMROLLS_CHANGED);
-  dt_control_queue_redraw_center();
+  if(!IS_NULL_PTR(written)) dt_control_log(_("wrote merged HDR `%s'"), written);
+  dt_free(written);
 
 end:
   dt_free(d.pixels);
   dt_free(d.weight);
 
+  return 0;
+}
+
+/** The colour of the mosaic's photosite at (@p x, @p y): 0 red, 1 green, 2 blue. The pattern is the one the DNG
+ * will declare, so a pixel goes to the image of the colour the file will say it is. */
+static inline int _merge_cfa_colour(const dt_control_merge_hdr_t *d, const int x, const int y)
+{
+  const int c = (d->first_filter == 9u) ? d->first_xtrans[y % 6][x % 6] : FC(y, x, d->first_filter);
+  return (c == 3) ? 1 : c;
+}
+
+static const char *const _merge_colour_names[3] = { N_("red"), N_("green"), N_("blue") };
+
+/** The Bayer pattern of a mosaic trimmed of its first @p x columns and @p y rows, as rawprepare declares it to the
+ * modules after it; an X-Trans sensor keeps 9u. Rebuilt site by site from FC(): the 2x8 table of the pattern read
+ * from the trim on. */
+static uint32_t _merge_trimmed_filters(const uint32_t filters, const int x, const int y)
+{
+  if(filters == 9u) return filters;
+  uint32_t trimmed = 0u;
+  for(int k = 0; k < 16; k++) trimmed |= (uint32_t)FC((k >> 1) + y, (k & 1) + x, filters) << (2 * k);
+  return trimmed;
+}
+
+/** One shot of the RGB merge: find which colour of the mosaic the light of this image fell on, and keep those
+ * photosites. A shot lit by one narrow light has its own colour far above the two others, whatever the crosstalk
+ * of the sensor: that is how the colour to keep is found, without being told. */
+static int dt_control_merge_rgb_process(dt_imageio_module_data_t *datai,
+                                        const char *filename __attribute__((unused)), const void *const ivoid,
+                                        dt_colorspaces_color_profile_type_t over_type __attribute__((unused)),
+                                        const char *over_filename __attribute__((unused)),
+                                        void *exif __attribute__((unused)), int exif_len __attribute__((unused)),
+                                        int32_t imgid, int num __attribute__((unused)),
+                                        int total __attribute__((unused)),
+                                        dt_dev_pixelpipe_t *pipe __attribute__((unused)),
+                                        const gboolean export_masks __attribute__((unused)))
+{
+  dt_control_merge_hdr_format_t *data = (dt_control_merge_hdr_format_t *)datai;
+  dt_control_merge_hdr_t *d = data->d;
+
+  const dt_image_t *img = dt_image_cache_get(imgid, 'r');
+  if(IS_NULL_PTR(img))
+  {
+    dt_control_alert(_("Image could not be opened"), _("Could not read image information from the database."),
+                     NULL);
+    d->abort = TRUE;
+    return 1;
+  }
+  const dt_image_t image = *img;
+  dt_image_cache_read_release(img);
+
+  // the name the alerts list: the file the user has to look at
+  char fullpath[DT_PATH_MAX] = { 0 };
+  gboolean from_cache = TRUE;
+  dt_image_full_path(imgid, fullpath, sizeof(fullpath), &from_cache, __FUNCTION__);
+
+  if(image.dsc.filters == 0u || image.dsc.channels != 1 || image.dsc.datatype != TYPE_UINT16)
+  {
+    dt_control_alert(_("RGB merge failed"), _("The merge of red, green and blue shots works on raw images only."),
+                     fullpath);
+    d->abort = TRUE;
+    return 1;
+  }
+
+  if(IS_NULL_PTR(d->pixels))
+  {
+    d->first_imgid = imgid;
+    // The buffer comes out of rawprepare, trimmed of the sensor's borders: its pattern starts at the
+    // trim, as rawprepare declares it to the modules after it, and so does the DNG written from it.
+    d->first_filter = _merge_trimmed_filters(image.dsc.filters, image.crop_x, image.crop_y);
+    dt_iop_roi_t roi = {0};
+    roi.x = image.crop_x;
+    roi.y = image.crop_y;
+    for(int j = 0; j < 6; j++)
+      for(int i = 0; i < 6; i++) d->first_xtrans[j][i] = FCxtrans(j, i, &roi, image.dsc.xtrans);
+    d->pixels = calloc((size_t)datai->width * datai->height, sizeof(float));
+    d->weight = calloc((size_t)datai->width * datai->height, sizeof(float));
+    if(IS_NULL_PTR(d->pixels) || IS_NULL_PTR(d->weight))
+    {
+      dt_control_alert(_("Not enough memory"), _("The merged raw could not be allocated."), fullpath);
+      d->abort = TRUE;
+      return 1;
+    }
+    d->wd = datai->width;
+    d->ht = datai->height;
+    d->orientation = image.orientation;
+    // The LED powers already level the three channels at capture, and each colour is kept from
+    // its own shot: the camera's white balance has nothing to compensate.
+    for(int i = 0; i < 3; i++) d->wb_coeffs[i] = 1.0f;
+    // The raw channels are the three LEDs, not the camera's own response: declare them as linear
+    // Rec2020 primaries (XYZ D65 to Rec2020), so the input profile is an identity in the working
+    // space instead of the camera's matrix, which assumes a broadband light.
+    static const float xyz_to_rec2020[3][3] = { {  1.716651f, -0.355671f, -0.253366f },
+                                                { -0.666684f,  1.616481f,  0.015769f },
+                                                {  0.017640f, -0.042771f,  0.942103f } };
+    for(int k = 0; k < 4; k++)
+      for(int i = 0; i < 3; i++) d->adobe_XYZ_to_CAM[k][i] = (k < 3) ? xyz_to_rec2020[k][i] : 0.0f;
+  }
+  else if(datai->width != d->wd || datai->height != d->ht
+          || d->first_filter != _merge_trimmed_filters(image.dsc.filters, image.crop_x, image.crop_y)
+          || d->orientation != image.orientation)
+  {
+    dt_control_alert(_("RGB merge failed"), _("The three shots must have the same size, orientation and sensor."),
+                     fullpath);
+    d->abort = TRUE;
+    return 1;
+  }
+
+  // the mean of each colour of the mosaic, over the whole frame
+  double sum[3] = { 0.0, 0.0, 0.0 };
+  size_t count[3] = { 0, 0, 0 };
+  for(int y = 0; y < d->ht; y++)
+    for(int x = 0; x < d->wd; x++)
+    {
+      const int c = _merge_cfa_colour(d, x, y);
+      sum[c] += ((const float *)ivoid)[(size_t)y * d->wd + x];
+      count[c]++;
+    }
+
+  double mean[3];
+  for(int c = 0; c < 3; c++) mean[c] = count[c] ? sum[c] / (double)count[c] : 0.0;
+  const int best = (mean[0] >= mean[1] && mean[0] >= mean[2]) ? 0 : (mean[1] >= mean[2]) ? 1 : 2;
+  double second = 0.0;
+  for(int c = 0; c < 3; c++)
+    if(c != best) second = fmax(second, mean[c]);
+
+  // a shot lit by one light has its colour well above the others; white light, or two lights, does not
+  if(mean[best] <= 0.0 || mean[best] < 1.5 * second)
+  {
+    dt_control_alert(_("RGB merge failed"),
+                     _("One colour of the sensor does not stand out in this image: it is not lit by a single red, "
+                       "green or blue light."),
+                     fullpath);
+    d->abort = TRUE;
+    return 1;
+  }
+
+  if(d->colour_taken[best])
+  {
+    dt_control_alert(_("RGB merge failed"),
+                     _("Two of the three images are lit by the same colour: the merge needs one red, one green "
+                       "and one blue."),
+                     fullpath);
+    d->abort = TRUE;
+    return 1;
+  }
+  d->colour_taken[best] = TRUE;
+  dt_print(DT_DEBUG_PERF, "[merge_rgb] %s: %s (means %.4f %.4f %.4f)\n", fullpath, _merge_colour_names[best],
+           mean[0], mean[1], mean[2]);
+
+  // the exposure settings may differ from one shot to the next: bring them to the same scale
+  const float eap = image.exif_aperture > 0.0f ? image.exif_aperture : 22.0f;
+  const float efl = image.exif_focal_length > 0.0f ? image.exif_focal_length : 8.0f;
+  const float rad = .5f * efl / eap;
+  const float aperture = M_PI * rad * rad;
+  const float iso = image.exif_iso > 0.0f ? image.exif_iso : 100.0f;
+  const float exp = image.exif_exposure > 0.0f ? image.exif_exposure : 1.0f;
+  const float cal = 100.0f / (aperture * exp * iso);
+  d->whitelevel = fmaxf(d->whitelevel, cal);
+
+  __OMP_PARALLEL_FOR__(collapse(2))
+  for(int y = 0; y < d->ht; y++)
+    for(int x = 0; x < d->wd; x++)
+      if(_merge_cfa_colour(d, x, y) == best)
+      {
+        const size_t k = (size_t)y * d->wd + x;
+        d->pixels[k] = ((const float *)ivoid)[k] * cal;
+        d->weight[k] = 1.0f;
+      }
+
+  return 0;
+}
+
+typedef struct dt_merge_rgb_shot_t
+{
+  int32_t imgid;
+  GTimeSpan taken;
+  gchar *filename;
+} dt_merge_rgb_shot_t;
+
+static gint _merge_rgb_shot_compare(gconstpointer a, gconstpointer b)
+{
+  const dt_merge_rgb_shot_t *sa = (const dt_merge_rgb_shot_t *)a;
+  const dt_merge_rgb_shot_t *sb = (const dt_merge_rgb_shot_t *)b;
+  if(sa->taken != sb->taken) return (sa->taken < sb->taken) ? -1 : 1;
+  const int by_name = g_strcmp0(sa->filename, sb->filename);
+  if(by_name) return by_name;
+  return (sa->imgid > sb->imgid) - (sa->imgid < sb->imgid);
+}
+
+static void _merge_rgb_shot_free(gpointer data)
+{
+  dt_merge_rgb_shot_t *shot = (dt_merge_rgb_shot_t *)data;
+  dt_free(shot->filename);
+  dt_free(shot);
+}
+
+/** @p imgs in the order they were shot -- by capture time, then file name, which a camera counts up --
+ * so that the three shots of one frame follow each other. A selection is kept in the order of its image
+ * ids, which is the order of their import, not of their capture. */
+static GList *_merge_rgb_sort_by_capture(const GList *imgs)
+{
+  GList *shots = NULL;
+  for(const GList *l = imgs; l; l = g_list_next(l))
+  {
+    dt_merge_rgb_shot_t *shot = g_new0(dt_merge_rgb_shot_t, 1);
+    shot->imgid = GPOINTER_TO_INT(l->data);
+    const dt_image_t *img = dt_image_cache_get(shot->imgid, 'r');
+    if(!IS_NULL_PTR(img))
+    {
+      shot->taken = img->exif_datetime_taken;
+      shot->filename = g_strdup(img->filename);
+      dt_image_cache_read_release(img);
+    }
+    shots = g_list_prepend(shots, shot);
+  }
+  shots = g_list_sort(shots, _merge_rgb_shot_compare);
+
+  GList *sorted = NULL;
+  for(GList *l = shots; l; l = g_list_next(l))
+    sorted = g_list_prepend(sorted, GINT_TO_POINTER(((dt_merge_rgb_shot_t *)l->data)->imgid));
+  g_list_free_full(shots, _merge_rgb_shot_free);
+  return g_list_reverse(sorted);
+}
+
+/** Merge the three shots that start at @p first, the @p index-th group of @p groups, into one raw.
+ * @return TRUE once the DNG is written; on any failure an alert lists the file and nothing is written. */
+static gboolean _merge_rgb_three(dt_job_t *job, const GList *first, const int index, const int groups)
+{
+  dt_control_merge_hdr_t d = (dt_control_merge_hdr_t){ .abort = FALSE };
+
+  dt_imageio_module_format_t buf = (dt_imageio_module_format_t){.mime = dt_control_merge_hdr_mime,
+                                                                .levels = dt_control_merge_hdr_levels,
+                                                                .bpp = dt_control_merge_hdr_bpp,
+                                                                .write_image = dt_control_merge_rgb_process };
+  dt_control_merge_hdr_format_t dat = (dt_control_merge_hdr_format_t){.parent = { 0 }, .d = &d };
+
+  const int total = 3 * groups;
+  const GList *t = first;
+  for(int k = 0; k < 3 && t && !d.abort; k++, t = g_list_next(t))
+  {
+    const int num = 3 * index + k + 1;
+    const int32_t imgid = GPOINTER_TO_INT(t->data);
+    const dt_imageio_retval_t status
+        = dt_imageio_export_with_flags(imgid, "unused", &buf, (dt_imageio_module_data_t *)&dat, TRUE, FALSE, FALSE,
+                                       0.0, FALSE, FALSE, "pre:rawprepare", FALSE, FALSE, DT_COLORSPACE_NONE, NULL,
+                                       DT_INTENT_LAST, NULL, NULL, num, total, NULL, NULL);
+    // an image that cannot be loaded never reaches the process above, which says its own refusals
+    if(status != DT_IMAGEIO_OK && !d.abort)
+    {
+      char fullpath[DT_PATH_MAX] = { 0 };
+      gboolean from_cache = TRUE;
+      dt_image_full_path(imgid, fullpath, sizeof(fullpath), &from_cache, __FUNCTION__);
+      dt_control_alert(_("RGB merge failed"), _("This shot could not be read."), fullpath);
+      d.abort = TRUE;
+    }
+    dt_control_job_set_progress(job, (double)num / (total + 1));
+  }
+
+  // three images, none of them twice: each colour was found once. Nothing is written otherwise.
+  gboolean complete = !d.abort;
+  for(int c = 0; c < 3; c++) complete = complete && d.colour_taken[c];
+
+  if(complete)
+  {
+    gchar *written = dt_control_merge_write_dng(&d, "-rgb.dng");
+    complete = !IS_NULL_PTR(written);
+    if(complete) dt_control_log(_("wrote merged RGB `%s'"), written);
+    dt_free(written);
+  }
+
+  dt_free(d.pixels);
+  dt_free(d.weight);
+  return complete;
+}
+
+static void _remove_images_from_library(dt_job_t *job, GList *imgs, const gboolean report_progress);
+
+static int32_t dt_control_merge_rgb_job_run(dt_job_t *job)
+{
+  dt_control_image_enumerator_t *params = dt_control_job_get_params(job);
+  const gboolean remove_sources = params->flag;
+  const guint total = g_list_length(params->index);
+
+  // one image per colour and per frame: said before any image is read
+  if(total == 0 || total % 3)
+  {
+    dt_control_alert(_("RGB merge failed"),
+                     _("Select three images per frame: one lit by the red light, one by the green, one by the blue."),
+                     NULL);
+    return 0;
+  }
+
+  const int groups = total / 3;
+  char message[512] = { 0 };
+  snprintf(message, sizeof(message),
+           ngettext("merging %d frame from red, green and blue shots", "merging %d frames from red, green and blue shots",
+                    groups),
+           groups);
+  dt_control_job_set_progress_message(job, message);
+
+  GList *shots = _merge_rgb_sort_by_capture(params->index);
+  GList *merged = NULL;
+  const GList *first = shots;
+  for(int index = 0; index < groups && first; index++)
+  {
+    if(dt_control_job_get_state(job) == DT_JOB_STATE_CANCELLED) break;
+
+    if(_merge_rgb_three(job, first, index, groups))
+    {
+      const GList *t = first;
+      for(int k = 0; k < 3 && t; k++, t = g_list_next(t)) merged = g_list_prepend(merged, t->data);
+    }
+    for(int k = 0; k < 3 && first; k++) first = g_list_next(first);
+  }
+
+  // only the shots of a frame that was written leave the library: a failed frame keeps its sources
+  if(remove_sources && merged) _remove_images_from_library(job, merged, FALSE);
+
+  dt_control_job_set_progress(job, 1.0);
+  g_list_free(merged);
+  g_list_free(shots);
   return 0;
 }
 
@@ -775,14 +1127,12 @@ static void _resync_xmp_duplicates(GList *pathnames)
   g_list_free(resync_imgids);
 }
 
-static int32_t dt_control_remove_images_job_run(dt_job_t *job)
+/** Remove the images of @p imgs from the library, as one step of the undo history; the files stay on disk.
+ * @p report_progress lets the removal move the job's progress bar from 0 to 1. */
+static void _remove_images_from_library(dt_job_t *job, GList *imgs, const gboolean report_progress)
 {
-  dt_control_image_enumerator_t *params = dt_control_job_get_params(job);
-  GList *t = params->index;
+  GList *t = imgs;
   const guint total = g_list_length(t);
-  char message[512] = { 0 };
-  snprintf(message, sizeof(message), ngettext("removing %d image", "removing %d images", total), total);
-  dt_control_job_set_progress_message(job, message);
 
   // check that we can safely remove the image
   gboolean remove_ok = TRUE;
@@ -801,7 +1151,7 @@ static int32_t dt_control_remove_images_job_run(dt_job_t *job)
   {
     dt_control_alert(_("File operation failed"),
                      _("cannot remove local copy when the original file is not accessible."), NULL);
-    return 0;
+    return;
   }
 
   // update remove status
@@ -825,7 +1175,7 @@ static int32_t dt_control_remove_images_job_run(dt_job_t *job)
     dt_image_remove_undoable(imgid);
     t = g_list_next(t);
     fraction += 1.0 / total;
-    dt_control_job_set_progress(job, fraction);
+    if(report_progress) dt_control_job_set_progress(job, fraction);
   }
 
   dt_undo_end_group(dt_undo_get_global());
@@ -833,10 +1183,20 @@ static int32_t dt_control_remove_images_job_run(dt_job_t *job)
   _resync_xmp_duplicates(list);
   dt_film_remove_empty();
   dt_collection_update_query(dt_collection_get_global(), DT_COLLECTION_CHANGE_RELOAD, DT_COLLECTION_PROP_UNDEF,
-                             g_list_copy(params->index));
+                             g_list_copy(imgs));
   DT_DEBUG_CONTROL_SIGNAL_RAISE(dt_control_signal_get_global(), DT_SIGNAL_FILMROLLS_CHANGED);
   dt_control_queue_redraw_center();
+}
 
+static int32_t dt_control_remove_images_job_run(dt_job_t *job)
+{
+  dt_control_image_enumerator_t *params = dt_control_job_get_params(job);
+  const guint total = g_list_length(params->index);
+  char message[512] = { 0 };
+  snprintf(message, sizeof(message), ngettext("removing %d image", "removing %d images", total), total);
+  dt_control_job_set_progress_message(job, message);
+
+  _remove_images_from_library(job, params->index, TRUE);
   return 0;
 }
 
@@ -1590,6 +1950,13 @@ void dt_control_merge_hdr()
   dt_control_add_job(dt_control_get_global(), DT_JOB_QUEUE_USER_FG,
                      dt_control_generic_images_job_create(&dt_control_merge_hdr_job_run, N_("merge hdr image"), 0,
                                                           NULL, PROGRESS_CANCELLABLE, TRUE));
+}
+
+void dt_control_merge_rgb(GList *imgs, const gboolean remove_sources)
+{
+  dt_control_add_job(dt_control_get_global(), DT_JOB_QUEUE_USER_FG,
+                     _images_job_create_with_list(&dt_control_merge_rgb_job_run, N_("merge rgb shots"),
+                                                  remove_sources, NULL, PROGRESS_CANCELLABLE, imgs));
 }
 
 void dt_control_gpx_apply(const gchar *filename, int32_t filmid, const gchar *tz, GList *imgs)
