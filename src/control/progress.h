@@ -39,17 +39,26 @@ void dt_control_progress_init(struct dt_control_t *control);
  * resources. */
 dt_progress_t *dt_control_progress_create(struct dt_control_t *control, gboolean has_progress_bar,
                                           const gchar *message);
-/** free the resources and remove the gui. */
+/** remove the progress from the gui, detach its cancel callback and drop the creator's reference. The
+ * object is freed once the references taken with dt_control_progress_ref() are dropped too. */
 void dt_control_progress_destroy(struct dt_control_t *control, dt_progress_t *progress);
 
-/** set a callback to be executed when the progress is being cancelled. */
+/** keep `progress' allocated past its dt_control_progress_destroy(), for a holder that may still use it
+ * then (a cancel button). Returns `progress'. */
+dt_progress_t *dt_control_progress_ref(dt_progress_t *progress);
+/** drop a reference taken with dt_control_progress_ref(). */
+void dt_control_progress_unref(dt_progress_t *progress);
+
+/** set a callback to be executed when the progress is being cancelled. `data' must stay valid until the
+ * progress is destroyed: the callback is not called after that. */
 void dt_control_progress_make_cancellable(struct dt_control_t *control, dt_progress_t *progress,
                                           dt_progress_cancel_callback_t cancel, void *data);
 /** convenience function to cancel a job when the progress gets cancelled. */
 void dt_control_progress_attach_job(struct dt_control_t *control, dt_progress_t *progress,
                                     struct _dt_job_t *job);
-/** cancel the job linked to with dt_control_progress_attach_job(). don't forget to call
- * dt_control_progress_destroy() afterwards. */
+/** call the cancel callback, if the progress has one and is not destroyed yet. The caller must hold a
+ * reference on `progress' (its creator's or a dt_control_progress_ref()) and no job's lock. The callback
+ * may destroy the progress: cancelling a job that has not started does. */
 void dt_control_progress_cancel(struct dt_control_t *control, dt_progress_t *progress);
 
 /** update the progress of the progress object. the range should be [0.0, 1.0] to make progress bars work. */

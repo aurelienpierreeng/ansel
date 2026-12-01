@@ -136,7 +136,7 @@ control section.
 | ~~**1**~~ ✅ | **Landed.** Fixed `tools/header_consumers.py` (it stripped `//` before string literals, so a URL ate its closing quote — 7550 of 9491 chars blanked on `gui/actions/help.c`, reported as using *nothing* from `control.h` while calling six of its symbols; `strip_noise` is now ONE pass and carries that measurement inline). Added `control/user_message.h` (`<glib.h>` only, layer 3, 7 declarations at :56-69), `control.h` includes it at :55, and the message-only includers were repointed — 37 direct includers today. No rename, no field touched, no CMake edit (`src/CMakeLists.txt:266` globs `control/*.h`). | re-run the tool on `help.c`; `check_unused_includes.sh`; four configs incl. `build-nofeatures` | **184** |
 | ~~**2**~~ ✅ | **Landed.** `control/redraw.h:47-59` — the five `SIGNAL_RAISE` one-liners; `control.h:56` includes it; 11 direct includers today. Same shape. | as PR1 | **184** |
 | **3** ◐ | **Half landed**: `control/input.h` exists (5 includers) and **no `src/iop/` file dereferences `dt_control_t`** — but the gate was never added, `cursor.h` was not split out, and no field was deleted. Remaining: extend `dt_control_pointer_input_t` (the struct is `control.h:73-90`, the getter `:109`) with the button fields it lacks; convert the raw readers; `views/darkroom.c`'s drag-anchor writes become darkroom state. Delete `button_type`, `history_start`, `last_expose_time`, `image_mutex` — **but NOT `global_mutex`, which is live** (see above). Add the gate. | crop/clipping/vignette drags by hand — live state machines, see traps | **183** |
-| **4** | Progress vtable → `dt_progress_handlers_t { void *ctx; … }`, installed and retracted as one call; `control.h` still includes `libs/lib.h`. Fixes `libs/backgroundjobs.c:162-166` (nulls 5 of 6 slots) and `progress.c:345-360` (cancel destroys the mutex it holds — user-triggerable on a queued job). | cancel a not-yet-started import under ASAN | **184** |
+| **4** | Progress vtable → `dt_progress_handlers_t { void *ctx; … }`, installed and retracted as one call; `control.h` still includes `libs/lib.h`. A cleanup, not a bug fix (2026-12-01): every proxy call in `progress.c` tests `proxy.module` first, and `gui_cleanup()` in `libs/backgroundjobs.c` clears that one first, under the same lock, so the slot it used to leave set (`message_updated`; all six are cleared now) could never be called. The cancel that freed the progress it held was fixed without it, see *Traps*. | an export shown, updated and cancelled in the background-jobs panel | **184** |
 | **5** | **Delete the `libs/lib.h` edge — `control.h:58` today, not :56.** Whole content: the 6 `dt_view_t` files plus a resolver for `common/folder_survey.c` (layer 1 — adding the include there would *raise* the ratchet). Delete `dt_ctl_switch_mode_to_by_view` (still zero callers, still the sole `dt_view_t` user in the header). | per-file table in the PR body; `build-nofeatures` | **183** |
 | **6** | `control.c`'s GUI half → `gui/` (expose, busy paint, event router, view-switch shims, log/toast rendering). `develop->progress.*` inverts through the existing `develop/pipeline_notify.h`; `control.c:58 darktable.h` goes — note that is no longer free, since `control.c` dereferences `darktable.control->` throughout (127 sites) and `darktable.view_manager` (16). The `main_message` UAF is already closed, separately. | `-d control`; thumbnail + slideshow expose during a darkroom render | **180** |
 | **7** | `crawler.c` splits at line 571: scanner (570 lines, 0 GTK) → a module of its own; dialog (585 lines) → `gui/dialogs/`. **Not `database/` any more**: the scanner runs as a background job and names `control/control.h` and `control/jobs.h`, so it sits at layer 3 like the dialog it leaves. It also enumerates directories, which 17 other files in the tree do by hand — `xmp-crawler.md` argues the inventory is the module, and the scanner its first caller. | crawler run on a scratch library | **179** |
@@ -172,6 +172,57 @@ which is the half of the trap that survives. Live readers now go through the
 `dt_control_button_down(n)` accessor rather than a raw deref (`iop/clipping.c:2983,2985` sets
 `g->straightening` that way mid-drag), so the remaining question PR3 must decide is
 snapshot-vs-live, not accessor-vs-field. Snapshot-vs-live is a silent GUI defect, not a crash.
+
+**A progress' cancel callback may destroy the progress, and ASan does not see what that breaks**
+*(measured on top of `07d60d0a53`, 2026-12-01)*. Cancelling a job that has not started destroys
+its progress (`dt_control_job_set_state()`). `dt_control_progress_cancel()` used to call the
+callback holding the progress' own mutex and unlock it on return: the unlock wrote into the freed
+progress. A second click on a running export's cancel button did the same, since the job was
+`CANCELLED` by then, not `RUNNING`, and the progress of a job still writing to it was destroyed.
+A program replaying either click against a Debug+ASan `libansel.so` exits 0: the write happens in
+glibc's `pthread_mutex_unlock`, which ASan does not instrument. An instrumented
+`pthread_mutex_unlock` interposed in the program (read the mutex, then the real call through
+`dlsym(RTLD_NEXT)`) turns it into a `heap-use-after-free` at that unlock, freed by
+`dt_control_progress_destroy()`; the `pthread_mutex_destroy()` on the way returns `EBUSY`, the
+mutex being recursive and held. ThreadSanitizer intercepts the mutex calls and needs no probe: the
+old `progress.c` and `jobs.c` linked into the same program over a Debug+TSan `libansel.so` report
+`destroy of a locked mutex`, then `heap-use-after-free` and `unlock of an unlocked mutex`, both in
+`pthread_mutex_unlock`. Two claims made about it were wrong: the trigger is not an
+import — every import job creates its progress non-cancellable — but an export, copy, move, HDR
+merge, … waiting behind another export or clicked twice; and the proxy slots left set by
+`gui_cleanup()` were never reachable (row 4).
+
+What holds now:
+- The callback runs under `progress_system.mutex`, with the progress' own mutex released, and
+  nothing reads the progress after it. `dt_control_progress_destroy()` clears the callback under
+  that same lock, so a job ending on a worker waits for a cancel in flight before it is freed,
+  and a later click finds nothing to call.
+- `progress_system.mutex` is taken before a job's `state_mutex`, never after. `jobs.c` takes a
+  job's progress away under `state_mutex` and destroys it once unlocked, in
+  `dt_control_job_set_state()` and `dt_control_job_dispose()`.
+- Only a job that ends before it started (`INITIALIZED` or `QUEUED`) loses its progress at once.
+  One that ran keeps it until it is disposed, cancelled or not.
+- A progress is refcounted. Its creator's reference goes with `dt_control_progress_destroy()`;
+  the cancel button in `libs/backgroundjobs.c` holds one of its own, released with the button,
+  because a worker destroys the progress before the GUI thread gets to remove the button.
+
+Measured with three programs linked against the library before and after: the queued cancel and
+the double click on a running job each report the use-after-free before and run clean after. A
+stress run of 5000 jobs, each living on a second thread while the main thread clicks one to four
+times holding a button's reference, ran clean under ASan and LSan, with no hang: 1262 were dropped
+unrun and 3738 ran, 1284 of those stopped by a click. 2171 of the 3738 had been cancelled before
+they started, losing their progress, and ran all the same: with the job system not running,
+`dt_control_add_job()` executes a job at once, whatever its state. In
+the program itself (Debug+ASan on Xephyr, a preloaded shim queueing cancellable jobs and calling
+`gtk_button_clicked()` on the panel's own buttons, with the same instrumented mutex calls), three
+scenarios each reported a use-after-free before and ran clean after: an export waiting behind
+another, cancelled; a running export clicked twice; and a button clicked after its job's worker
+had destroyed the progress in `dt_control_job_dispose()`, the GUI thread held so that the panel
+had not yet removed the row — that last one is what the button's reference is for.
+Under Debug+TSan (clang-19), the three programs report nothing, neither a race nor a lock-order
+inversion, and Ansel playing the three scenarios with the real workers reports nothing whose stack
+passes through `progress.c`, `jobs.c` or `libs/backgroundjobs.c`: its 120 reports sit in GLib and
+GTK, which are not instrumented, under the main loop, module and widget setup, or cleanup.
 
 **Moving the job files wholesale measures worse than doing nothing**: `film_jobs`/`import_jobs`
 into `common/` = −1, `control_jobs.c` into `libs/` = −3, against −4 for the header work alone.

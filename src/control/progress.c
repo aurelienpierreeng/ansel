@@ -24,6 +24,7 @@
     along with darktable.  If not, see <http://www.gnu.org/licenses/>.
 */
 
+#include "system/atomic.h"
 #include "system/macros.h"
 #include "system/mem_alloc.h"
 // dt_gui_get_global() and dt_gui_main_window() are used only under _WIN32 below; a Linux
@@ -75,6 +76,10 @@ typedef struct _dt_progress_t
   // cancel callback and its data
   dt_progress_cancel_callback_t cancel;
   void *cancel_data;
+
+  // one reference for the owner, dropped by dt_control_progress_destroy(), and one for each holder
+  // of dt_control_progress_ref() (a cancel button)
+  dt_atomic_int refcount;
 
 } _dt_progress_t;
 
@@ -285,6 +290,7 @@ dt_progress_t *dt_control_progress_create(dt_control_t *control, gboolean has_pr
   // create the object
   dt_progress_t *progress = (dt_progress_t *)calloc(1, sizeof(dt_progress_t));
   dt_pthread_mutex_init(&(progress->mutex), NULL);
+  dt_atomic_set_int(&progress->refcount, 1);
 
   // fill it with values
   progress->message = g_strdup(message);
@@ -320,9 +326,28 @@ void dt_control_progress_destroy(dt_control_t *control, dt_progress_t *progress)
   control->progress_system.list_length--;
   if(progress->has_progress_bar) global_progress_end(control, progress);
 
+  // A cancel button may outlive the cancel data (a job). Detached under the system lock, which a
+  // cancel holds for the whole callback, so one in flight finishes before the data can go.
+  dt_pthread_mutex_lock(&progress->mutex);
+  progress->cancel = NULL;
+  progress->cancel_data = NULL;
+  dt_pthread_mutex_unlock(&progress->mutex);
+
   dt_pthread_mutex_unlock(&control->progress_system.mutex);
 
-  // free the object
+  dt_control_progress_unref(progress);
+}
+
+dt_progress_t *dt_control_progress_ref(dt_progress_t *progress)
+{
+  dt_atomic_add_int(&progress->refcount, 1);
+  return progress;
+}
+
+void dt_control_progress_unref(dt_progress_t *progress)
+{
+  if(dt_atomic_sub_int(&progress->refcount, 1) != 1) return;
+
   dt_pthread_mutex_destroy(&progress->mutex);
   dt_free(progress->message);
   dt_free(progress);
@@ -357,19 +382,18 @@ void dt_control_progress_attach_job(dt_control_t *control, dt_progress_t *progre
 
 void dt_control_progress_cancel(dt_control_t *control, dt_progress_t *progress)
 {
+  // The callback may destroy `progress' (a job cancelled before it started): it runs without the
+  // progress' own lock, under the system lock that dt_control_progress_destroy() detaches it under.
+  dt_pthread_mutex_lock(&control->progress_system.mutex);
+
   dt_pthread_mutex_lock(&progress->mutex);
-  if(IS_NULL_PTR(progress->cancel))
-  {
-    dt_pthread_mutex_unlock(&progress->mutex);
-    return;
-  }
-
-  // call the cancel callback
-  progress->cancel(progress, progress->cancel_data);
-
+  const dt_progress_cancel_callback_t cancel = progress->cancel;
+  void *cancel_data = progress->cancel_data;
   dt_pthread_mutex_unlock(&progress->mutex);
 
-  // the gui doesn't need to know I guess, it wouldn't to anything with that bit of information
+  if(!IS_NULL_PTR(cancel)) cancel(progress, cancel_data);
+
+  dt_pthread_mutex_unlock(&control->progress_system.mutex);
 }
 
 void dt_control_progress_set_progress(dt_control_t *control, dt_progress_t *progress, double value)

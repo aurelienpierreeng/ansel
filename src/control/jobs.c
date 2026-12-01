@@ -91,16 +91,22 @@ static inline int dt_control_job_equal(_dt_job_t *j1, _dt_job_t *j2)
 static void dt_control_job_set_state(_dt_job_t *job, dt_job_state_t state)
 {
   if(IS_NULL_PTR(job)) return;
+  dt_progress_t *ended = NULL;
   dt_pthread_mutex_lock(&job->state_mutex);
-  if(state >= DT_JOB_STATE_FINISHED  && job->state != DT_JOB_STATE_RUNNING && job->progress)
+  // A job that started keeps its progress until dt_control_job_dispose(), even cancelled: it may
+  // still be writing to it.
+  if(state >= DT_JOB_STATE_FINISHED && job->state <= DT_JOB_STATE_QUEUED && !IS_NULL_PTR(job->progress))
   {
-    dt_control_progress_destroy(dt_control_get_global(), job->progress);
+    ended = job->progress;
     job->progress = NULL;
   }
   job->state = state;
   /* pass state change to callback */
   if(job->state_changed_cb) job->state_changed_cb(job, state);
   dt_pthread_mutex_unlock(&job->state_mutex);
+
+  // outside state_mutex: the lock order is the progress system's, then a job's state
+  if(!IS_NULL_PTR(ended)) dt_control_progress_destroy(dt_control_get_global(), ended);
 }
 
 dt_job_state_t dt_control_job_get_state(_dt_job_t *job)
@@ -156,8 +162,13 @@ dt_job_t *dt_control_job_create(dt_job_execute_callback execute, const char *msg
 void dt_control_job_dispose(_dt_job_t *job)
 {
   if(IS_NULL_PTR(job)) return;
-  if(job->progress) dt_control_progress_destroy(dt_control_get_global(), job->progress);
+  // Taken away under state_mutex, as a cancel may destroy it too, and destroyed before the job is
+  // freed: that waits for a cancel in flight, which still uses the job.
+  dt_pthread_mutex_lock(&job->state_mutex);
+  dt_progress_t *progress = job->progress;
   job->progress = NULL;
+  dt_pthread_mutex_unlock(&job->state_mutex);
+  if(!IS_NULL_PTR(progress)) dt_control_progress_destroy(dt_control_get_global(), progress);
   dt_control_job_set_state(job, DT_JOB_STATE_DISPOSED);
   if(job->params_destroy) job->params_destroy(job->params);
   dt_pthread_mutex_destroy(&job->state_mutex);
