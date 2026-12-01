@@ -19,6 +19,7 @@
     Copyright (C) 2021 Ralf Brown.
     Copyright (C) 2022 Martin Bařinka.
     Copyright (C) 2023 Alynx Zhou.
+    Copyright (C) 2026 Guillaume Stutin.
     
     darktable is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -36,7 +37,9 @@
 
 #include "common/module_versioning.h"
 #include "common/module.h"
+#include "control/jobs/control_jobs.h"
 #include "imageio/imageio_module.h"
+#include "imageio/imageio_trichrome.h"
 #include "system/macros.h"
 #include "system/mem_alloc.h"
 #include "common/paths.h"
@@ -237,6 +240,9 @@ void dt_imageio_init(dt_imageio_t *iio)
 
   dt_imageio_load_modules_format(iio);
   dt_imageio_load_modules_storage(iio);
+
+  // control/ cannot call into imageio/, a layer above it: the job it offers runs here
+  dt_control_set_led_correction_handler(dt_imageio_trichrome_led_correction);
 }
 
 void dt_imageio_cleanup(dt_imageio_t *iio)

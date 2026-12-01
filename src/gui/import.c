@@ -2,7 +2,7 @@
     This file is part of the Ansel project.
     Copyright (C) 2023-2024 Alynx Zhou.
     Copyright (C) 2023-2026 Aurélien PIERRE.
-    Copyright (C) 2023-2025 Guillaume Stutin.
+    Copyright (C) 2023-2026 Guillaume Stutin.
     Copyright (C) 2023 lologor.
     Copyright (C) 2023 Luca Zulberti.
     
@@ -393,8 +393,7 @@ void dt_control_get_selected_files(dt_lib_import_t *d, gboolean destroy_window)
   }
 }
 
-static GdkPixbuf *_import_get_thumbnail(const gchar *filename, const int width, const int height,
-                                        const gboolean valid_exif, dt_image_t *img)
+GdkPixbuf *dt_import_get_thumbnail(const gchar *filename, const int width, const int height, dt_image_t *img)
 {
   if(!filename || !g_file_test(filename, G_FILE_TEST_IS_REGULAR)) return NULL;
 
@@ -723,7 +722,7 @@ static void update_preview_cb(GtkFileChooser *file_chooser, gpointer userdata)
   // 160x120 px seems a reasonably generic size for small thumbs from RAW files
   if(!dt_conf_get_bool("import/disable_thumbnail"))
   {
-    GdkPixbuf *pixbuf = _import_get_thumbnail(filename, (int) DT_PIXEL_APPLY_DPI(180), (int) DT_PIXEL_APPLY_DPI(180), valid_exif, img);
+    GdkPixbuf *pixbuf = dt_import_get_thumbnail(filename, (int) DT_PIXEL_APPLY_DPI(180), (int) DT_PIXEL_APPLY_DPI(180), img);
     gtk_image_set_from_pixbuf(GTK_IMAGE(d->preview), pixbuf);
     if(pixbuf) g_object_unref(pixbuf);
   }

@@ -141,6 +141,7 @@ FILE(GLOB SOURCE_FILES
   "imageio/imageio_pnm.c"
   "imageio/imageio_rgbe.c"
   "imageio/imageio_tiff.c"
+  "imageio/imageio_trichrome.c"
   "gui/import.c"
   "pixel/interpolation.c"
   "pixel/locallaplacian.c"

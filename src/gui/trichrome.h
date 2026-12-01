@@ -28,6 +28,11 @@
  * Opening it again brings the open one to the front. */
 void dt_gui_trichrome_merge_dialog(void);
 
+/** Open the file chooser that takes the three raws of the bare lights, with the preview of the
+ * Import dialog, and on Apply corrects the images acted on with them (dt_control_led_correction()).
+ * The images are those of the moment the chooser opens; it is modal. */
+void dt_gui_trichrome_led_dialog(void);
+
 #endif // DT_GUI_TRICHROME_H
 
 // clang-format off

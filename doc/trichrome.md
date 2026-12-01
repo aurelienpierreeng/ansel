@@ -1,6 +1,7 @@
-# Trichrome scans: merging the shots of a red, a green and a blue light
+# Trichrome scans: the shots of a red, a green and a blue light
 
-*Established on top of `07d60d0a53`, 2026-12-01.*
+*The merge was established on top of `07d60d0a53`, the LED correction on top of `afb170971c`, both
+2026-12-01.*
 
 A film scanned under a light made of three narrow LEDs (red, green, blue) can be shot once with the
 three lit together, or three times with one lit at a time. **File > Merge trichrome shots** turns
@@ -81,3 +82,62 @@ selected and sensitive with 6; the window closed on the click, the job wrote bot
 shots left the collection. With `--disable-opencl` the second frame took 27 s against 2.6 s for
 the first: its exports waited for the first DNG's thumbnail, whose highlight reconstruction ran
 23.4 s on the CPU (`-d perf`), since one pipe runs at a time.
+
+## Correcting the mix of the three LEDs in one shot
+
+A film shot once with the three LEDs lit together does not separate them: each sensor colour also
+sees some of the two other LEDs. **File > Apply RGB LED correction...** measures that leak on three
+raws of the bare lights and undoes it on the images acted on. The window is
+`dt_gui_trichrome_led_dialog()` (`gui/trichrome.c`); the job is
+`dt_imageio_trichrome_led_correction()` (`imageio/imageio_trichrome.c`), reached through
+`dt_control_led_correction()`, since a job in `control/` that wrote history would include
+`develop/`, two layers above it. `dt_imageio_init()` registers the handler.
+
+- **The leak is read from the calibration raws.** Each is decoded with
+  `dt_imageio_open_standalone()`, and the mean of each colour of the mosaic, black subtracted, is
+  taken over the area rawprepare keeps. As in the merge, the shot's colour is the brightest, at
+  least 1.5 times the second. A shot with more than one photosite in 10,000 of its own colour at
+  the white point is refused as overexposed. The three must come from one camera, in three
+  colours. `A[c][led]` is the mean of colour `c` over the mean of the LED's own colour, so the
+  exposure of each shot only scales a column, which the inversion cancels.
+- **The correction is carried through each image's own transforms.** A dummy pipe synchronised
+  on the image's history gives the white balance (the temperature piece's `dsc_out`) and the input
+  and working profiles: `T = work.matrix_out · input.matrix_in · diag(wb)`. The mix is
+  `M = (T·A)⁻¹`, each row divided by its sum, so that the white of the working space stays white.
+  A profile that is not a matrix (NaN matrix, or tone curves) is refused: the leak cannot be carried
+  through it as a 3×3.
+- **It is written as color calibration, not a new module.** The instance is named `LED`, not
+  translated, so that it is found again in any language; it is created by duplicating the first
+  instance and moved right after input color profile, so that it comes before negadoctor. It is set
+  as the "basic channel mixer" preset is: adaptation `DT_ADAPTATION_RGB` (the mix applies to the
+  pipe's RGB as it is), illuminant `DT_ILLUMINANT_PIPE`, rows normalised, saturation, lightness and
+  grey rows zero, gamut 0, no clipping. A coefficient outside the range of the mixer (±2) refuses
+  the image. Running again rewrites the instance where it is, as a new history item.
+- **The history is written like a paste**, on a dev of its own (`dt_dev_init(&dev, FALSE)`):
+  history reloaded, first-run state kept in the image cache, then `dt_dev_write_history_ext()`.
+  Each image is one `DT_UNDO_LT_HISTORY` step, the job one group.
+- **The calibration must be shot with the LED powers of the film shots.** The leak depends mostly
+  on how the LEDs are set: green into blue was 20 % higher at the settings for C41 than at the
+  others (NEF series of 2026-11-29/30, raw means).
+
+The window is a GTK file chooser, not the native one, which cannot carry a preview: a raw filter
+(`dt_import_passes_filter(DT_IMPORT_FILTER_RAW)`), the preview of the Import dialog
+(`dt_import_get_thumbnail()`), and a label saying what to choose and how many images will be
+corrected. **Apply** is sensitive with exactly three files. It opens where the last calibration was
+taken from (`ui_last/trichrome_led_calibration_directory`), else in the folder of the first image.
+
+Exercised on Xephyr, 2026-12-01, on a fresh library with six Z6 NEFs, the chooser driven by an
+`LD_PRELOAD` shim (the three rows selected in its tree view, since each
+`gtk_file_chooser_select_filename()` moves the cursor and unselects the others): with the bare
+lights 0037/0038/0039 (measured red, green, blue) and 0006/0014/0023 selected, the response was
+
+    1.00000 0.11096 0.04687
+    0.08340 1.00000 0.26156
+    0.03151 0.31270 1.00000
+
+and the mix, under white balance 2.0253/1/1.1632, rows
+`1.37735 -0.42805 0.05070`, `-0.03304 1.00879 0.02425`, `-0.04740 -0.19470 1.24210`, written as
+those params to the `LED` instance (`multi_priority` 1) right after colorin in `module_order`. A
+second run added a history item to the same instance; an undo after a third run took the three
+images back to the second's history. Choosing film shot 0023 as a calibration raised the
+overexposure alert naming it. The mix was not checked on the pixels of a processed image.
