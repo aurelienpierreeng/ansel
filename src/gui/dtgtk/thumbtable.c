@@ -396,6 +396,14 @@ static int dt_thumbtable_scroll_to_position(dt_thumbtable_t *table, const double
 
 static void dt_thumbtable_scroll_to_rowid(dt_thumbtable_t *table, int rowid)
 {
+  // Without a geometry the position would be 0: dt_thumbtable_configure() centres the row later.
+  if(!table->configured)
+  {
+    table->scroll_pending_rowid = rowid;
+    return;
+  }
+  table->scroll_pending_rowid = -1;
+
   // Find (x, y) of the current thumbnail (north-west corner)
   int x = 0, y = 0;
   _rowid_to_position(table, rowid, &x, &y);
@@ -587,15 +595,24 @@ void dt_thumbtable_configure(dt_thumbtable_t *table)
                                   || new_thumb_height != table->thumb_height);
 
   // Always keep view sizes in sync: they are used for navigation and scroll centering.
-  table->view_width = new_width;
-  table->view_height = new_height;
-
-  if(thumbs_changed)
+  if(!thumbs_changed)
   {
-    table->thumbs_inited = FALSE;
-    _grid_configure(table, new_width, new_height, new_thumbs_per_row, new_thumb_width, new_thumb_height);
-    _update_grid_area(table);
+    table->view_width = new_width;
+    table->view_height = new_height;
+    return;
   }
+
+  // The scroll position is in pixels and would show other images under the new thumbnail size:
+  // read the centred row with the old geometry (or the row a scroll left pending) to centre it again.
+  double x = 0., y = 0.;
+  dt_thumbtable_get_scroll_position(table, &x, &y);
+  const int anchor = table->configured ? _position_to_rowid(table, x, y) : table->scroll_pending_rowid;
+
+  table->thumbs_inited = FALSE;
+  _grid_configure(table, new_width, new_height, new_thumbs_per_row, new_thumb_width, new_thumb_height);
+  _update_grid_area(table);
+  if(anchor > -1 && table->collection_count > 0)
+    dt_thumbtable_scroll_to_rowid(table, MIN(anchor, table->collection_count - 1));
 }
 
 dt_thumbnail_t *_find_thumb_by_imgid(dt_thumbtable_t *table, const int32_t imgid)
@@ -2069,6 +2086,7 @@ dt_thumbtable_t *dt_thumbtable_new(dt_thumbtable_mode_t mode)
   table->y_position = 0.;
   table->alternate_mode = FALSE;
   table->rowid = -1;
+  table->scroll_pending_rowid = -1;
   table->collapse_groups = dt_conf_get_bool("ui_last/grouping");
   table->draw_group_borders = dt_conf_get_bool("plugins/lighttable/group_borders");
   table->idle_update_id = 0;

@@ -108,7 +108,7 @@ instance via `dt_thumbtable_grid_ops()` / `dt_thumbtable_filmstrip_ops()`; the e
 | `is_thumb_highlighted`       | Source of the "selected"-looking highlight | the lighttable selection | the active / developed image(s) |
 | `on_thumbnail_added`         | Per-thumb selection/action state when it enters the viewport | selection-driven, actions enabled | active-image-driven, actions disabled |
 | `on_drag_begin`              | Commit the hovered image at drag-begin | extend the selection | raise the filmstrip-drag signal |
-| `setup_parent`               | Build the overlay scroll stack, name, help link, scroll policy | overlay child, `NEVER`/`ALWAYS` | overlay main child, `ALWAYS`/`EXTERNAL` |
+| `setup_parent`               | Build the overlay scroll stack, name, help link, scroll policy | overlay child, `NEVER`/`ALWAYS` | overlay main child, `ALWAYS`/`EXTERNAL`, vertical wheel → X |
 | `grab_focus` *(nullable)*    | Grab keyboard focus for the content widget | grabs focus | — |
 | `handle_key` *(nullable)*    | Consume a mode-specific navigation/selection key | Up/Down + space selection | — |
 | `pre_activate` *(nullable)*  | Select an image before a Return/activate | select single | — |
@@ -224,6 +224,44 @@ image-information panel likewise shows dashes instead of the last image it showe
 Layout and scroll updates are coalesced onto idle callbacks (`idle_update_id`, `focus_idle_id`) so
 they never run inside draw handlers.
 
+## Scrolling to an image
+
+A scroll names a row; `dt_thumbtable_scroll_to_rowid()` turns it into the pixel position that
+centres that row, from the table's geometry (`rowid_to_position`, the thumbnail size, the viewport
+size), and the adjustments keep that position in pixels. Two consequences:
+
+**A scroll asked before the table has a geometry waits for it.** While `configured` is FALSE the
+thumbnail size is 0 and the position would be 0, the first thumbnail. The row is kept in
+`scroll_pending_rowid`, and the `dt_thumbtable_configure()` that gives the table its geometry
+centres it. The darkroom hits this on its first entry of a session: established 2026-12-01 on top
+of `8178b1d02e`, with probes in `dt_thumbtable_scroll_to_rowid()` and `dt_thumbtable_configure()`
+and an `LD_PRELOAD` shim double-clicking a lighttable thumbnail through `xdotool` on Xephyr, the
+filmstrip received both its scroll requests (the focus idle of `dt_thumbtable_update_parent()` and
+the darkroom's own `dt_thumbtable_scroll_to_selection` idle, both `G_PRIORITY_DEFAULT_IDLE`) with
+`configured=0 thumb_width=0 view_width=0`, and its geometry only afterwards, in the
+`G_PRIORITY_LOW` update queued by `dt_thumbtable_show()`. Without the pending row it stayed on the
+first thumbnail (h = 0) for row 19 of 120 and for row 899 of 1000; with it, h = 1368 = 19 × 103 + 51
+− 640 and h = 92008, the opened image centred. A later entry kept the geometry of the first and
+always centred.
+
+**A geometry change keeps the centred row.** Under a new thumbnail size, the same pixel position
+shows other images, further away the further the row. The filmstrip changes size right after its
+first configure (102 px wide, then 103 px once its horizontal scrollbar is allocated): row 899
+centred at 102 px is row 890 at 103 px. `dt_thumbtable_configure()` therefore reads the centred row
+with `position_to_rowid` under the geometry it replaces, and centres it again under the new one.
+Measured the same day with `gtk_window_resize()` from a shim, six resizes each: the grid kept row
+40 centred at 5 columns (thumbnails 182 ↔ 180 px) and at 1 column (737 ↔ 637 px), where the parent
+commit kept the pixel position and showed row 46 at the smaller size. A scroll asked after the
+configure still decides: a column change scrolls to the selection afterwards
+(`_thumbtable_idle_apply_grid_configuration()`), the same with and without the re-centring.
+
+**`position_to_rowid` names the thumbnail under the centre of the viewport**, truncating the
+position to a row first, since the re-centring above relies on it: a result one row off moves the
+view by a row at every geometry change. Computed 2026-12-01 on top of `8178b1d02e`: a grid formula
+that multiplies the fractional row by the column count before truncating, minus one, names the row
+above the centre at one column (rows 10, 9, 8, 7 over four re-centrings). The same function
+feeds `dt_thumbtable_set_active_rowid()` on every collection change.
+
 ## Content widget and the #877 fix
 
 The single most important difference between the two frontends is the content widget:
@@ -256,6 +294,26 @@ darkroom center canvas the overlay main child for the same reason
 A `GtkLayout` requests ~0px of its own, so making it the scrolled window's content does not pin the
 panel size; the filmstrip panel can still be freely shrunk by its resize handle, and its thumbnail
 height is derived from the panel allocation in `configure_dims`.
+
+## The wheel on the filmstrip
+
+`GtkScrolledWindow` gives a vertical wheel, discrete or smooth, to its vertical axis only; the
+horizontal axis takes it with Shift alone (`gtk_scrolled_window_scroll_event()`, read in the GTK
+3.24.41 source). The strip scrolls along X, so a plain wheel does not move it, whatever the vertical
+policy: `EXTERNAL` makes `may_vscroll()` TRUE and the vertical adjustment, whose range is its page,
+swallows the wheel; `NEVER` would leave it unhandled. `_filmstrip_scroll()`, connected by
+`_filmstrip_setup_parent()`, turns a vertical wheel without modifier into a horizontal scroll by
+the step GTK gives Shift+wheel, page size^(2/3): 118 px on a 1280 px strip. Horizontal input and
+wheels with a modifier keep GTK's handling.
+
+Both kinds of wheel event matter. On Windows, GDK turns a notch into a smooth event plus an emulated
+discrete one, and drops the emulated one for a window that selects smooth scrolling, as a
+`GtkScrolledWindow` does (`gdkevents-win32.c`, `gdkwindow.c`, same source); libinput mice send smooth
+events on Linux too. Established 2026-12-01 on top of `8178b1d02e` with a shim on Xephyr, with the
+filmstrip at h = 1368: three discrete notches (`xdotool click 5`) moved it by 354 px, three smooth
+events (`GDK_SCROLL_SMOOTH`, dy = 1, through `gtk_main_do_event()`) by 353 px. On the parent commit
+neither moved it, the discrete notches reaching the vertical adjustment at 0/107 (page 107), and
+Shift+wheel moved it by 354 px on both.
 
 ## Keyboard navigation
 

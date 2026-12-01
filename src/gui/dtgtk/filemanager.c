@@ -1,6 +1,7 @@
 /*
     This file is part of Ansel,
     Copyright (C) 2026 Aurélien PIERRE.
+    Copyright (C) 2026 Guillaume Stutin.
 
     Ansel is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -91,9 +92,10 @@ static void _grid_rowid_to_position(dt_thumbtable_t *table, int rowid, int *x, i
 
 static int _grid_position_to_rowid(dt_thumbtable_t *table, const double x, const double y)
 {
-  // Attempt to get the image rowid sitting in the center of the middle row
-  return (y + table->view_height / 2) / table->thumb_height * table->thumbs_per_row
-    + table->thumbs_per_row / 2 - 1;
+  // The middle thumbnail of the row under the centre of the viewport. The row is truncated first:
+  // dt_thumbtable_configure() re-centres on this result, which must name the row it was read on.
+  const int row = (y + table->view_height / 2.) / table->thumb_height;
+  return row * table->thumbs_per_row + table->thumbs_per_row / 2;
 }
 
 static void _grid_get_row_ids(dt_thumbtable_t *table, int *rowid_min, int *rowid_max)
