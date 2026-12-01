@@ -560,6 +560,24 @@ int dt_thumbtable_thumb_cell_decoration(void)
   return MAX(0, (border.left + border.right) + (margin.left + margin.right));
 }
 
+// The row dt_thumbtable_configure() centres again under a new geometry, read with the old one, or
+// the row a scroll left pending before the first; -1 for none. A view at either end of its scroll
+// axis stays there: the centre of a clamped viewport is not a row it was centred on.
+static int _scroll_anchor(dt_thumbtable_t *table)
+{
+  if(!table->configured) return table->scroll_pending_rowid;
+
+  GtkAdjustment *axis = table->ops->wants_scroll_value(table, table->v_scrollbar) ? table->v_scrollbar : table->h_scrollbar;
+  const double value = gtk_adjustment_get_value(axis);
+  if(value <= gtk_adjustment_get_lower(axis)) return -1;
+  if(value >= gtk_adjustment_get_upper(axis) - gtk_adjustment_get_page_size(axis) - 0.5) return table->collection_count - 1;
+
+  double x = 0.;
+  double y = 0.;
+  dt_thumbtable_get_scroll_position(table, &x, &y);
+  return _position_to_rowid(table, x, y);
+}
+
 // Track size changes of the container or number of thumbs per row
 // and recomputed the size of individual thumbnails accordingly
 void dt_thumbtable_configure(dt_thumbtable_t *table)
@@ -602,12 +620,8 @@ void dt_thumbtable_configure(dt_thumbtable_t *table)
     return;
   }
 
-  // The scroll position is in pixels and would show other images under the new thumbnail size:
-  // read the centred row with the old geometry (or the row a scroll left pending) to centre it again.
-  double x = 0.;
-  double y = 0.;
-  dt_thumbtable_get_scroll_position(table, &x, &y);
-  const int anchor = table->configured ? _position_to_rowid(table, x, y) : table->scroll_pending_rowid;
+  // The scroll position is in pixels and would show other images under the new thumbnail size
+  const int anchor = _scroll_anchor(table);
 
   table->thumbs_inited = FALSE;
   _grid_configure(table, new_width, new_height, new_thumbs_per_row, new_thumb_width, new_thumb_height);
