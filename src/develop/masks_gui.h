@@ -235,6 +235,9 @@ void dt_masks_gui_set_outline_density(dt_masks_form_gui_t *gui, double image_px_
 dt_masks_form_t *dt_masks_get_visible_form(const struct dt_develop_t *dev);
 void dt_masks_set_visible_form(struct dt_develop_t *dev, dt_masks_form_t *form);
 void dt_masks_gui_init(struct dt_develop_t *dev);
+/** Free dev->form_gui. A view calls it after freeing its modules, mirroring dt_masks_gui_init()
+ * before loading them, so it must not read a module: the caller ends any creation session first,
+ * with dt_masks_form_exit_creation(), while its creation_module still exists. */
 void dt_masks_gui_cleanup(struct dt_develop_t *dev);
 void dt_masks_gui_set_dragging(dt_masks_form_gui_t *gui);
 void dt_masks_gui_reset_dragging(dt_masks_form_gui_t *gui);
