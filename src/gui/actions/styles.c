@@ -282,14 +282,17 @@ static gboolean _styles_copy_iop_order_checked_callback(GtkWidget *widget)
   return dt_conf_get_bool("history/style/copy_iop_order");
 }
 
-static gboolean _styles_duplicate_callback(GtkAccelGroup *group, GObject *acceleratable, guint keyval,
-                                           GdkModifierType mods, gpointer user_data)
+static gboolean _styles_duplicate_callback(__attribute__((unused)) GtkAccelGroup *group,
+                                           __attribute__((unused)) GObject *acceleratable,
+                                           __attribute__((unused)) guint keyval,
+                                           __attribute__((unused)) GdkModifierType mods,
+                                           __attribute__((unused)) gpointer user_data)
 {
   dt_conf_set_bool("ui_last/styles_create_duplicate", !dt_conf_get_bool("ui_last/styles_create_duplicate"));
   return TRUE;
 }
 
-static gboolean _styles_duplicate_checked_callback(GtkWidget *widget)
+static gboolean _styles_duplicate_checked_callback(__attribute__((unused)) GtkWidget *widget)
 {
   return dt_conf_get_bool("ui_last/styles_create_duplicate");
 }
