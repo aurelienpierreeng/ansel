@@ -644,9 +644,15 @@ Fixed by `dt_image_duplicate_no_reload()` (`common/image.c`): same as `dt_image_
 skips the immediate collection reload. Both call sites that duplicate-then-copy-history
 (`dt_control_duplicate_images_job_run` in `control_jobs.c`, `_history_style_apply`'s
 duplicate-and-apply-style branch in `history_actions.c`) now use it and trigger exactly one
-`dt_collection_update_query(..., DT_COLLECTION_CHANGE_RELOAD, ...)` themselves, after the
-history copy/delete completes — so the very first time the duplicate becomes visible, it already
-carries its final history. Any future caller of `dt_image_duplicate()` that will mutate the new
+`dt_collection_update_query(..., DT_COLLECTION_CHANGE_RELOAD, ...)` themselves, once the
+duplicate's history is final — after the copy/delete for the job, after the original's history
+is copied *and* the style merged on top for the style branch — so the very first time the
+duplicate becomes visible, it already carries its final history. *(Style branch re-checked
+2026-12-02 on top of `80012dcdbb`: a duplicate made by `dt_history_style_on_image(…, TRUE)` holds
+the original's history rows plus the style's (8 + 4 = 12 on the probe), and the collection reload is the last
+call. Both branches copy in `DT_HISTORY_MERGE_REPLACE`: onto a bare duplicate that is a verbatim
+copy, with no pipeline to solve and so no merge report; the style's own mode only governs the
+merge that follows.)* Any future caller of `dt_image_duplicate()` that will mutate the new
 image's history afterward (a style, a batch edit, ...) should do the same rather than let the
 default immediate reload race its own follow-up write.
 

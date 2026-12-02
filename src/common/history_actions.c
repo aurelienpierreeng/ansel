@@ -1,6 +1,7 @@
 /*
     This file is part of Ansel,
     Copyright (C) 2026 Aurélien PIERRE.
+    Copyright (C) 2026 Guillaume Stutin.
 
     Ansel is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -446,20 +447,21 @@ static gboolean _history_style_apply(const int32_t imgid, void *user_data)
   int32_t newimgid = imgid;
   if(params->duplicate)
   {
-    // Defer exposing the duplicate to the collection/lighttable grid until its history is
-    // copied below -- otherwise the grid can generate and cache a thumbnail from the
-    // still-historyless row before the copy ever runs.
+    // Defer exposing the duplicate to the collection/lighttable grid until the style is
+    // merged below -- otherwise the grid can generate and cache a thumbnail from an
+    // intermediate history.
     newimgid = dt_image_duplicate_no_reload(imgid);
     if(newimgid == UNKNOWN_IMAGE) return FALSE;
 
-    // Structural copy of original history into the duplicate; no merge report needed here.
-    const gboolean pasted = dt_history_copy_and_paste_on_image(imgid, newimgid, NULL, TRUE, params->mode,
-                                                               dt_conf_get_bool("history/style/copy_iop_order"),
-                                                               NULL) == 0;
-
-    dt_collection_update_query(dt_collection_get_global(), DT_COLLECTION_CHANGE_RELOAD, DT_COLLECTION_PROP_UNDEF, NULL);
-
-    return pasted;
+    // Verbatim copy onto a bare duplicate, as the duplicate job does: REPLACE takes the
+    // original's history and module order as they are, with no merge and no merge report.
+    // The style's mode applies to the merge below.
+    if(dt_history_copy_and_paste_on_image(imgid, newimgid, NULL, TRUE, DT_HISTORY_MERGE_REPLACE, FALSE, NULL))
+    {
+      dt_collection_update_query(dt_collection_get_global(), DT_COLLECTION_CHANGE_RELOAD,
+                                 DT_COLLECTION_PROP_UNDEF, NULL);
+      return FALSE;
+    }
   }
 
   dt_undo_lt_history_t *hist = dt_history_snapshot_item_init();
@@ -473,8 +475,11 @@ static gboolean _history_style_apply(const int32_t imgid, void *user_data)
   dt_undo_record(dt_undo_get_global(), NULL, DT_UNDO_LT_HISTORY, (dt_undo_data_t)hist,
                  dt_history_snapshot_undo_pop, dt_history_snapshot_undo_lt_history_data_free);
 
-  const gboolean changed = (ret_val == 0);
-  return changed;
+  if(params->duplicate)
+    dt_collection_update_query(dt_collection_get_global(), DT_COLLECTION_CHANGE_RELOAD,
+                               DT_COLLECTION_PROP_UNDEF, NULL);
+
+  return ret_val == 0;
 }
 
 gboolean dt_history_style_on_image(const int32_t imgid, const char *name, const gboolean duplicate)
