@@ -2215,6 +2215,8 @@ void leave(dt_view_t *self)
   dt_control_mouse_is_painting(FALSE);
   _darkroom_center_pan_drag = FALSE;
   _reset_edge_pan();
+  // A shape creation session names its module: end it, as Escape does, while dev->iop still exists.
+  dt_masks_form_exit_creation(NULL, dev->form_gui);
   dt_gui_throttle_cancel(dev);
   // Last moment at which committing is still safe -- everything below tears down
   // dev->pipe / dev->iop / dev->history. Run the pending edit rather than lose it.
