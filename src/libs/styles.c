@@ -28,6 +28,7 @@
     Copyright (C) 2021 Marco Carrarini.
     Copyright (C) 2021 Victor Forsiuk.
     Copyright (C) 2022 Martin Bařinka.
+    Copyright (C) 2026 Guillaume Stutin.
     
     darktable is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -241,7 +242,7 @@ static void _styles_row_activated_callback(GtkTreeView *view, GtkTreePath *path,
   GList *list = dt_act_on_get_images();
   if(name)
   {
-    dt_history_style_on_list(list, name, gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(d->duplicate)));
+    dt_history_style_on_list(list, name, dt_conf_get_bool("ui_last/styles_create_duplicate"));
     dt_free(name);
   }
   g_list_free(list);
@@ -283,7 +284,7 @@ static void apply_clicked(GtkWidget *w, gpointer user_data)
 
   GList *list = dt_act_on_get_images();
 
-  if(list) dt_multiple_styles_apply_to_list(style_names, list, gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(d->duplicate)));
+  if(list) dt_multiple_styles_apply_to_list(style_names, list, dt_conf_get_bool("ui_last/styles_create_duplicate"));
 
   g_list_free_full(style_names, dt_free_gpointer);
   style_names = NULL;
@@ -747,7 +748,7 @@ static gboolean entry_activated(GtkEntry *entry, gpointer user_data)
   if(name)
   {
     GList *imgs = dt_act_on_get_images();
-    dt_history_style_on_list(imgs, name, gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(d->duplicate)));
+    dt_history_style_on_list(imgs, name, dt_conf_get_bool("ui_last/styles_create_duplicate"));
     g_list_free(imgs);
     imgs = NULL;
   }
@@ -781,6 +782,9 @@ static void _update(dt_lib_module_t *self)
   gtk_widget_set_sensitive(GTK_WIDGET(d->export_button), sel_styles_cnt > 0);
 
   gtk_widget_set_sensitive(GTK_WIDGET(d->apply_button), has_act_on && sel_styles_cnt > 0);
+
+  // the Styles menu and the merge settings window write the same key
+  gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(d->duplicate), dt_conf_get_bool("ui_last/styles_create_duplicate"));
 }
 
 static void _styles_changed_callback(gpointer instance, gpointer user_data)
@@ -860,6 +864,7 @@ void gui_init(dt_lib_module_t *self)
   gtk_label_set_ellipsize(GTK_LABEL(gtk_bin_get_child(GTK_BIN(d->duplicate))), PANGO_ELLIPSIZE_START);
   gtk_box_pack_start(GTK_BOX(self->widget), GTK_WIDGET(d->duplicate), TRUE, FALSE, 0);
   g_signal_connect(d->duplicate, "toggled", G_CALLBACK(duplicate_callback), d);
+  g_signal_connect_swapped(d->duplicate, "map", G_CALLBACK(_update), self);
   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(d->duplicate),
                                dt_conf_get_bool("ui_last/styles_create_duplicate"));
   gtk_widget_set_tooltip_text(d->duplicate, _("creates a duplicate of the image before applying style"));
