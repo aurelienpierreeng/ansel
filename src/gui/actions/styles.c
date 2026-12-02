@@ -63,7 +63,8 @@ static gboolean _styles_apply_callback(GtkAccelGroup *group, GObject *accelerata
                                                     "history/style/mode",
                                                     "history/style/copy_iop_order",
                                                     "history/style/ask",
-                                                    dt_styles_has_module_order(style_name));
+                                                    dt_styles_has_module_order(style_name),
+                                                    "ui_last/styles_create_duplicate");
     dt_free(title);
     if(!ok) return FALSE;
   }
@@ -280,6 +281,18 @@ static gboolean _styles_copy_iop_order_checked_callback(GtkWidget *widget)
   return dt_conf_get_bool("history/style/copy_iop_order");
 }
 
+static gboolean _styles_duplicate_callback(GtkAccelGroup *group, GObject *acceleratable, guint keyval,
+                                           GdkModifierType mods, gpointer user_data)
+{
+  dt_conf_set_bool("ui_last/styles_create_duplicate", !dt_conf_get_bool("ui_last/styles_create_duplicate"));
+  return TRUE;
+}
+
+static gboolean _styles_duplicate_checked_callback(GtkWidget *widget)
+{
+  return dt_conf_get_bool("ui_last/styles_create_duplicate");
+}
+
 static gboolean _styles_ask_callback(GtkAccelGroup *group, GObject *acceleratable, guint keyval,
                                      GdkModifierType mods, gpointer user_data)
 {
@@ -428,6 +441,11 @@ void append_styles(GtkWidget **menus, GList **lists, const dt_menus_t index)
 
   add_sub_sub_menu_entry(menus, parent, lists, _("Copy module order"), index, NULL,
                          _styles_copy_iop_order_callback, _styles_copy_iop_order_checked_callback, NULL, NULL, 0, 0);
+
+  add_sub_menu_entry(menus, lists, _("Create duplicate"), index, NULL,
+                     _styles_duplicate_callback, _styles_duplicate_checked_callback, NULL, NULL, 0, 0);
+  gtk_widget_set_tooltip_text(get_last_widget(lists),
+                              _("Duplicate each image with its history and apply the style to the duplicate."));
 
   add_sub_menu_entry(menus, lists, _("Ask merge settings before apply"), index, NULL,
                      _styles_ask_callback, _styles_ask_checked_callback, NULL, NULL, 0, 0);
