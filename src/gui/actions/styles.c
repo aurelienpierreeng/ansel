@@ -71,14 +71,15 @@ static gboolean _styles_apply_callback(GtkAccelGroup *group, GObject *accelerata
 
   GList *imgs = dt_act_on_get_images();
   const gboolean duplicate = dt_conf_get_bool("ui_last/styles_create_duplicate");
-  gboolean is_darkroom_image_in_list = dt_dev_history_is_image_in_dev(imgs);
 
-  if(is_darkroom_image_in_list)
+  // A duplicate leaves the darkroom image untouched: it is only the source, like the others,
+  // so it has no darkroom history to record or reload.
+  if(!duplicate && dt_dev_history_is_image_in_dev(imgs))
   {
     dt_develop_t *const dev = dt_dev_get_global();
     imgs = g_list_remove(imgs, GINT_TO_POINTER(dev->image_storage.id));
     dt_dev_undo_start_record(dev);
-    const gboolean applied = dt_history_style_on_image(dev->image_storage.id, style_name, duplicate);
+    const gboolean applied = dt_history_style_on_image(dev->image_storage.id, style_name, FALSE);
     dt_dev_undo_end_record(dev);
     if(applied)
       dt_apply_dev_history_update(dev);
