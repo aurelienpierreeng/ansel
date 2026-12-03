@@ -551,14 +551,16 @@ static dt_color_picker_resample_status_t _sample_picker_from_cache(dt_develop_t 
     return DT_COLOR_PICKER_RESAMPLE_CONSUMED;
   }
 
+  // The module the picker samples, checked above: its piece below is that module's.
+  dt_iop_module_t *const module = dev->color_picker.module;
   dt_dev_pixelpipe_t *const pipe = dev->preview_pipe;
-  dt_dev_pixelpipe_iop_t *piece = (dt_dev_pixelpipe_iop_t *)dt_dev_pixelpipe_get_module_piece(pipe, dev->color_picker.module);
+  dt_dev_pixelpipe_iop_t *piece = (dt_dev_pixelpipe_iop_t *)dt_dev_pixelpipe_get_module_piece(pipe, module);
   const dt_dev_pixelpipe_iop_t *const previous_piece
       = dt_dev_pixelpipe_get_prev_enabled_piece(pipe, piece);
   if(IS_NULL_PTR(piece) || IS_NULL_PTR(previous_piece))
   {
     dt_print(DT_DEBUG_DEV, "[picker] sample retry module=%s piece=%p prev=%p\n",
-             dev->color_picker.module ? dev->color_picker.module->op : "-", (void *)piece, (void *)previous_piece);
+             module->op, (void *)piece, (void *)previous_piece);
     return DT_COLOR_PICKER_RESAMPLE_RETRY;
   }
 
@@ -567,7 +569,7 @@ static dt_color_picker_resample_status_t _sample_picker_from_cache(dt_develop_t 
   {
     dt_print(DT_DEBUG_DEV,
              "[picker] invalid hash module=%s piece=%" PRIu64 " prev=%" PRIu64 "\n",
-             piece->module->op, piece->global_hash, previous_piece->global_hash);
+             module->op, piece->global_hash, previous_piece->global_hash);
     return DT_COLOR_PICKER_RESAMPLE_RETRY;
   }
 
@@ -585,7 +587,7 @@ static dt_color_picker_resample_status_t _sample_picker_from_cache(dt_develop_t 
   dt_pixel_cache_entry_t *output_entry = NULL;
   const gboolean output_cache_blocked_by_policy
       = piece->bypass_cache || pipe->bypass_cache || pipe->no_cache || dt_dev_pixelpipe_get_realtime(pipe);
-  dt_dev_pixelpipe_cache_wait_set_owner(&dev->color_picker.output_wait, "color-picker-output", dev->color_picker.module);
+  dt_dev_pixelpipe_cache_wait_set_owner(&dev->color_picker.output_wait, "color-picker-output", module);
   /* Retained: module input/output cachelines are intermediates sitting at refcount 0 between
    * renders, so the reference must be taken under the same cache lock as the lookup -- taking it
    * afterwards leaves a window in which the worker evicts the entry and frees the payload. From
@@ -598,19 +600,19 @@ static dt_color_picker_resample_status_t _sample_picker_from_cache(dt_develop_t 
     dev->color_picker.wait_output_hash = piece->global_hash;
     dt_print(DT_DEBUG_DEV,
              "[picker] output cache miss module=%s hash=%" PRIu64 " (recompute will also satisfy input)\n",
-             piece->module->op, piece->global_hash);
+             module->op, piece->global_hash);
     return DT_COLOR_PICKER_RESAMPLE_RETRY;
   }
 
   void *input = NULL;
   dt_pixel_cache_entry_t *input_entry = NULL;
-  dt_dev_pixelpipe_cache_wait_set_owner(&dev->color_picker.input_wait, "color-picker-input", dev->color_picker.module);
+  dt_dev_pixelpipe_cache_wait_set_owner(&dev->color_picker.input_wait, "color-picker-input", module);
   if(!dt_dev_pixelpipe_cache_peek_gui_retained(pipe, previous_piece, &input, &input_entry,
                                                &dev->color_picker.input_wait, _restart_picker_cache_wait, dev))
   {
     dev->color_picker.wait_input_hash = previous_piece->global_hash;
     dt_print(DT_DEBUG_DEV, "[picker] input cache miss module=%s prev_hash=%" PRIu64 "\n",
-             piece->module->op, previous_piece->global_hash);
+             module->op, previous_piece->global_hash);
     if(have_output) dt_dev_pixelpipe_cache_ref_count_entry(FALSE, output_entry);
     return DT_COLOR_PICKER_RESAMPLE_RETRY;
   }
@@ -623,14 +625,14 @@ static dt_color_picker_resample_status_t _sample_picker_from_cache(dt_develop_t 
        output-dependent consumers can detect the missing sample, but still publish the ready input
        sample instead of blocking picker feedback forever. */
     dt_print(DT_DEBUG_DEV, "[picker] output cache blocked by policy module=%s hash=%" PRIu64 "\n",
-             piece->module->op, piece->global_hash);
+             module->op, piece->global_hash);
     dev->color_picker.wait_output_hash = DT_PIXELPIPE_CACHE_HASH_INVALID;
 
     for(int k = 0; k < 4; k++)
     {
-      piece->module->picked_output_color[k] = 0.0f;
-      piece->module->picked_output_color_min[k] = 666.0f;
-      piece->module->picked_output_color_max[k] = -666.0f;
+      module->picked_output_color[k] = 0.0f;
+      module->picked_output_color_min[k] = 666.0f;
+      module->picked_output_color_max[k] = -666.0f;
     }
   }
 
@@ -638,7 +640,7 @@ static dt_color_picker_resample_status_t _sample_picker_from_cache(dt_develop_t 
   {
     dt_print(DT_DEBUG_DEV,
              "[picker] non-float buffers module=%s input_type=%d output_type=%d\n",
-             piece->module->op, previous_piece->dsc_out.datatype, piece->dsc_out.datatype);
+             module->op, previous_piece->dsc_out.datatype, piece->dsc_out.datatype);
     if(have_output) dt_dev_pixelpipe_cache_ref_count_entry(FALSE, output_entry);
     dt_dev_pixelpipe_cache_ref_count_entry(FALSE, input_entry);
     return DT_COLOR_PICKER_RESAMPLE_CONSUMED;
@@ -652,14 +654,14 @@ static dt_color_picker_resample_status_t _sample_picker_from_cache(dt_develop_t 
   if(have_output) dt_dev_pixelpipe_cache_rdlock_entry(TRUE, output_entry);
 
   const gboolean sampled_input
-      = _sample_picker_buffer(pipe, piece->module, &previous_piece->dsc_out, &previous_piece->roi_out,
-                              input, piece->module->picked_color, piece->module->picked_color_min,
-                              piece->module->picked_color_max, PIXELPIPE_PICKER_INPUT);
+      = _sample_picker_buffer(pipe, module, &previous_piece->dsc_out, &previous_piece->roi_out,
+                              input, module->picked_color, module->picked_color_min,
+                              module->picked_color_max, PIXELPIPE_PICKER_INPUT);
   const gboolean sampled_output
       = have_output
-          ? _sample_picker_buffer(pipe, piece->module, &piece->dsc_out, &piece->roi_out, output,
-                                  piece->module->picked_output_color, piece->module->picked_output_color_min,
-                                  piece->module->picked_output_color_max, PIXELPIPE_PICKER_OUTPUT)
+          ? _sample_picker_buffer(pipe, module, &piece->dsc_out, &piece->roi_out, output,
+                                  module->picked_output_color, module->picked_output_color_min,
+                                  module->picked_output_color_max, PIXELPIPE_PICKER_OUTPUT)
           : FALSE;
 
   if(!have_output && sampled_input)
@@ -670,9 +672,9 @@ static dt_color_picker_resample_status_t _sample_picker_from_cache(dt_develop_t 
     // true output samples.
     for(int k = 0; k < 4; k++)
     {
-      piece->module->picked_output_color[k] = piece->module->picked_color[k];
-      piece->module->picked_output_color_min[k] = piece->module->picked_color_min[k];
-      piece->module->picked_output_color_max[k] = piece->module->picked_color_max[k];
+      module->picked_output_color[k] = module->picked_color[k];
+      module->picked_output_color_min[k] = module->picked_color_min[k];
+      module->picked_output_color_max[k] = module->picked_color_max[k];
     }
   }
 
@@ -687,7 +689,7 @@ static dt_color_picker_resample_status_t _sample_picker_from_cache(dt_develop_t 
   if(!sampled_input)
   {
     dt_print(DT_DEBUG_DEV, "[picker] sample failed module=%s input=%d output=%d\n",
-             piece->module->op, sampled_input, sampled_output);
+             module->op, sampled_input, sampled_output);
     dev->color_picker.picker->update_pending = FALSE;
     dev->color_picker.update_pending = FALSE;
     return DT_COLOR_PICKER_RESAMPLE_CONSUMED;
@@ -695,13 +697,13 @@ static dt_color_picker_resample_status_t _sample_picker_from_cache(dt_develop_t 
 
   dt_print(DT_DEBUG_DEV,
            "[picker] sampled module=%s hash=%" PRIu64 " avg=(%g,%g,%g) min=(%g,%g,%g) max=(%g,%g,%g)\n",
-           piece->module->op, piece->global_hash,
-           piece->module->picked_color[0], piece->module->picked_color[1], piece->module->picked_color[2],
-           piece->module->picked_color_min[0], piece->module->picked_color_min[1], piece->module->picked_color_min[2],
-           piece->module->picked_color_max[0], piece->module->picked_color_max[1], piece->module->picked_color_max[2]);
+           module->op, piece->global_hash,
+           module->picked_color[0], module->picked_color[1], module->picked_color[2],
+           module->picked_color_min[0], module->picked_color_min[1], module->picked_color_min[2],
+           module->picked_color_max[0], module->picked_color_max[1], module->picked_color_max[2]);
 
   dev->color_picker.piece_hash = piece->global_hash;
-  dev->color_picker.pending_module = piece->module;
+  dev->color_picker.pending_module = module;
   dev->color_picker.pending_pipe = pipe;
   dev->color_picker.wait_input_hash = DT_PIXELPIPE_CACHE_HASH_INVALID;
   dev->color_picker.wait_output_hash = DT_PIXELPIPE_CACHE_HASH_INVALID;
