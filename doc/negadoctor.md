@@ -33,7 +33,7 @@ expression as `process()`. A picker that rebuilds the formula from the params by
 the render. The exposure picker used to leave `wb_high` out of the black point term, an error of
 `(wb_high[c] − 1) · B[c]` in corrected density, nil only with `wb_high` at 1: replayed on the module
 input of 20250921_0007 (v2, bias 0.135) with `wb_high` 1/1.1/1.25, its densest pixel printed at 0.953
-instead of 0.96, and at 0.96 once the term is in. On black and white film,
+instead of 0.96, and at 0.96 once the term is in. On a black and white negative,
 every picker used the three `Dmin` components that the Dmin picker stores, while the render uses only
 the first. Measured on 2026-11-12, on top of `6a9005ef9c`, by replaying both versions in Python on a
 black and white pick with `Dmin` stored as (1, 0.45, 0.25): with the D max picker built from the
@@ -274,7 +274,7 @@ that line.
 *On top of `8d9a4a2c83`, 2026-12-03; Ultra Endura, Ektacolor Edge and the generic paper on top of the same commit,
 2026-12-03.*
 
-In v2 on color film, `paper profile` (the `print` param) chooses how the print is made, and `paper` which paper:
+In v2 on a color negative, `paper profile` (the `print` param) chooses how the print is made, and `paper` which paper:
 
 - **none (working RGB primaries)**: the print above, its grade a power, its channels the working RGB's primaries.
 - **paper primaries only**: the same print, then the paper's dyes alone, before the gloss.
@@ -415,3 +415,408 @@ figures are encoding limits: 1.856 D above the base (code 1023 − 95) and 2.046
 default of `D_max`, while the D max picker measures above the base. The only list of D max values that
 holds is one measured on one's own chain, roll by roll, which a preset of the module already keeps with
 D min and the layer calibration.
+
+## A colour slide, shown without inversion
+
+*Found on top of `9d3c1731cd`, 2026-12-04.*
+
+The film stock `DT_FILMSTOCK_SLIDE` shows the light through the slide instead of printing it:
+`exposure / (1 − black) · (10^(D_max · corrected) − black)`, where `corrected` is the density
+`_corrected_density()` already gives a negative. The density stays at a negative's scale, divided by
+`D_max`, because the pickers solve against that, and `process()` multiplies it back. `D_max` therefore
+drops out: a channel shows `T / Dmin` raised to its layer contrast and multiplied by `10^(black point · D_max)`.
+`Dmin` is therefore the light the slide is read from, the bare light through an empty part of the holder, and
+not a film base: on a slide, *on top of `e580837db2`*, its section and sliders are named **color of the bare
+light** and **bare light red / green / blue**.
+The black points become the densities shown at white. The black is a veil taken off the light, keeping the
+white. There is no D max or print wand. The paper grade is a contrast: `gamma / NEGADOCTOR_SLIDE_GRADE`
+(4, the papers' normal grade, so a film stock switched from a negative keeps its contrast) raises the light to
+its power, which scales the densities about the white. The slider shows it divided by 4. The OpenCL kernel
+takes the slide unchanged: `process_cl()` passes it the scaled coefficients and the sign folded into
+`exposure` and `black`.
+
+Most of the wands carry over without a line changed. The single neutral and the neutral pair set the same
+corrected density in every channel, which is neutral in either direction. The black point picker looks for
+the pixel transparent in all three channels, which is the white of a slide. Only the veil and exposure wands
+have a slide branch. The veil's picker compares the channels on the opposite scale, so that it finds the
+pixel the slide shows dark. The exposure picker reads the brightest point instead of the densest.
+
+Measured with `ansel-cli` on a synthetic float TIFF of known transmittances, rendered to linear Rec. 2020:
+against the identity setting, a red layer contrast of 2 squares the red (0.21404 → 0.04581). A green black
+point of 0.3 D multiplies the green by 10^0.3. A veil of 1 % gives (T − 0.01) / 0.99. A D min of 0.5
+doubles the light, clipped at 1 by the gloss at 100 %. An exposure of 0.5 halves it. OpenCL matches the
+CPU within 1.2e-7. Two negative settings, with and without a paper, render bit for bit as before the slide
+existed.
+
+What a narrow-band scan of a slide needs, simulated on top of `9d3c1731cd`, 2026-12-04, with spektrafilm's
+spectral dye densities (`channel_density`, CC BY-SA 4.0) for Provia 100F, Velvia 100, Ektachrome 100 and
+Kodachrome 64. Method: 3000 dye mixes up to 2 D around each film's D50 neutral. The colour each mix shows
+under D50, with its base as the white, is compared in CIEDE2000 with what slide mode shows from the
+densities that Gaussian LEDs of 25 nm FWHM read, taken as linear Rec. 2020. Results are mean / 95th
+percentile:
+
+| scan read as | Provia | Velvia | Ektachrome | Kodachrome |
+|---|---|---|---|---|
+| Rec. 2020 primaries, LEDs at 665 / 525 / 455 nm | 6.1 / 10.5 | 8.2 / 12.8 | 7.7 / 12.0 | 7.2 / 10.7 |
+| plus the best per-channel gains (the layer calibration) | 6.0 / 10.5 | 5.9 / 10.7 | 6.3 / 11.6 | 6.6 / 10.3 |
+| plus the film's own 3 × 3 in density | 0.7 / 1.6 | 1.3 / 2.9 | 1.0 / 2.2 | 1.2 / 2.7 |
+| plus the mean of the four 3 × 3 (mean only) | 1.7 | 3.4 | 2.6 | 4.3 |
+
+The layer calibration cannot correct a narrow-band slide scan; a 3 × 3 per film can. The red row takes
+0.3–0.4 of the green density in every film, because the eye's red sees the magenta's tail, which a 665 nm
+LED misses. A matrix does not carry from one film to another: Kodachrome's dyes are the furthest from the
+rest. With the red LED at 630 nm instead, each film's own matrix still reaches 0.7–1.3, but the matrices
+change, so they must be fitted to the LEDs actually used. A scan under white light does not need these
+matrices: the camera's input profile already sees the dyes as colours.
+
+*On top of `9d3c1731cd`, 2026-12-04.* The four films' matrices are in `_film_shown` (in `_paper_density` until
+`e580837db2`), fitted by `tools/derive_negadoctor_slide_matrices.py` for those LEDs. Each row sums to 1 and the
+matrix acts on the densities the neutral wand balances, which make the film's D50 neutral read equal densities in
+the three channels. Equal densities therefore stay neutral and the neutral wands keep their meaning. With that
+constraint the fit loses almost nothing: on a second draw, Provia 0.74 / 1.75, Velvia 1.36 / 3.14, Ektachrome 1.08
+/ 2.50 and Kodachrome 1.26 / 3.09, against 5.9–6.6 / 10.4–11.7 balanced without one.
+
+*On top of `e580837db2`, 2026-12-04.* A slide's film is the trailing `film` field,
+`dt_iop_negadoctor_film_t`, which the **film** list under the film stock writes; only a slide shows it. A slide
+also prints on a paper (below), and the film is needed for that too, so the two are separate lists. Until
+`e580837db2` the film was values 10 to 13 of the `paper` field, in one list with the print, because a new trailing
+field gives version 3 a third size, which `legacy_params()` cannot tell from the other two: it is not given the
+blob's size. Version 3 had not shipped, so the blobs with the paper and the print but not the film are read as
+the version 3 from before the paper: they lose their paper and print. On the slide the film's matrix takes the
+place of the paper's dyes alone (`d->dyes`), after the contrast. The exposure wand aims the brightest channel shown
+through them at 0.96. Because the rows sum to 1, the exposure scales all three channels alike.
+
+Measured with `ansel-cli` on the synthetic TIFF, CPU and OpenCL:
+- contrast 1 renders bit for bit as the slide did before it had a contrast;
+- contrast 2 squares the light, within 1.2e-7;
+- Provia, and Kodachrome at contrast 2, match `10^-(M · D)` computed from the contrast 1 render within 1.3e-7
+  (2.1e-7 on OpenCL);
+- a colour negative whose paper field holds a slide film prints bit for bit as without a paper;
+- the two negative settings still render bit for bit as before the slide existed.
+
+### Measured on a scanned IT8
+
+*On top of `9d3c1731cd`, 2026-12-04.* An IT8.7/1 target on Velvia 100 (Wolf Faust, batch N210213, its CGATS giving
+L\*a\*b\* under D50 relative to the light, film base included) was scanned with a Nikon Z6 under an RGB LED light,
+once with the three LEDs lit and once per LED, merged into a DNG (**File > Merge trichrome shots**; that merge, the
+LED correction and the flat field below come from the trichrome and flat field work, applied uncommitted on top for
+this test). The bare light was shot the same two ways. Patches were found by Argyll's `scanin` with `it8.cht`. The
+merged scan, divided by the bare light, gives channel densities that follow the target's own `D_RED / D_GREEN /
+D_BLUE` at r = 0.990–0.993 (slopes 1.01, 0.84, 0.81). The densest grey reads 2.7–2.8 D for 3.3: flare. CIEDE2000
+over the 264 colour patches, mean / 95th percentile / max, the three density gains (the neutral) fitted on the 24
+greys:
+
+| trichrome scan | colour | greys |
+|---|---|---|
+| no matrix | 6.99 / 13.33 / 18.8 | 1.90 |
+| Velvia matrix | 2.39 / 5.15 / 7.4 | 1.17 |
+| Provia matrix | 2.78 / 5.94 / 10.2 | 1.13 |
+| free 3 × 3 fitted on all 288 patches (the bound) | 2.14 / 4.75 / 6.5 | 1.69 |
+
+The matrix fitted to the target is close to the simulated Velvia one: rows `0.666 0.315 −0.017`,
+`0.096 0.918 −0.029`, `0.005 0.020 0.904`. The simulation therefore holds on real film and LEDs, and what
+remains is the model's limit, not the matrix's: the densest saturated patches come out 2 units of chroma
+short. A veil does not help: 0.001 of the light brings the densest grey to 0.2 ΔE but raises the colours'
+mean. The `ansel-cli` export of the same scan through flat field and slide mode, with exposure 1, white
+points and veil 0 and the fitted neutral `wb_high` 0.979 / 0.997 / 0.927, gives 2.40 / 5.18 for Velvia and
+6.97 / 13.25 without a matrix: the module reproduces the model.
+
+The neutral pickers of the layer calibration, **darker neutral** on GS1 and **lighter neutral** on GS22, set
+`wb_high` to 1.000 / 1.058 / 1.013 in the GUI, as computed offline from the same patches. Exported with white
+points and veil 0 and exposure 0 EV, that gives 3.10 / 5.35 / 7.9, greys 2.95, and is 7 % dark (GS0 0.70 in
+green against 0.73). At +0.1 EV it gives 2.65, greys 2.75. The 0.25 left against the fitted neutral is the
+target's greys, which its CGATS gives warm (b\* up to +5 on the light ones, a\* down to −1.4) and the pickers
+make neutral.
+
+The shot with the three LEDs lit, read as the camera's raw colours divided by the bare light's, gives
+6.89 / 14.16 with the Velvia matrix: the sensor's crosstalk swamps it. Unmixed by the three single-LED shots
+of the bare light (as **File > Apply RGB LED correction** does), it gives 2.56 mean. On three dense magentas
+(green above 2.2 D), however, the green comes out at 0, because the leak of red and blue into it is larger than
+what is left of it. Those three reach 20–26 ΔE; without them the mean is 2.33. The trichrome scan reads
+0.005 there.
+
+White points that bring the clear base to white and neutral move the result away from the CGATS, which keeps
+the base's tint. With such a setting (0.045 / 0.065 / 0.104), the Velvia export measured 5.0 against 3.7 with
+a lower exposure. Such a setting is a rendering choice, not an error of the mode.
+
+### Printed on Cibachrome, approximate
+
+*On top of `720d6ba9c3`, 2026-12-04; Classic's own dyes and curve figures, and the measurements below, on top of
+`e580837db2`, the same day.* A slide can be printed on Ilfochrome Classic (Cibachrome), the positive paper made for
+slides. On top of `e580837db2`, the slide's **print on** list chooses it, under the paper's section, next to the
+**film** list (above): none, or two entries, the second with a soft toe and shoulder (below). The list writes the
+`paper` field, where the print is `DT_NEGADOCTOR_PAPER_ILFOCHROME_CLASSIC`, value 10, or
+`DT_NEGADOCTOR_PAPER_ILFOCHROME_CLASSIC_SOFT`, value 11 (14 and 15 until then), without a `$DESCRIPTION`, so that
+the negative's paper list does not offer them; a slide leaves the `print` field alone. The paper's curve and dyes
+are that value in `_paper_curve` and `_paper_density`. `_is_paper()` keeps it out of a negative's print, and
+leaving the slide puts the default paper back. The print goes through the papers' path, `_paper_print()`. The log
+exposure is `contrast · (P · D) + log10(exposure) + x_white`. Here `D` is the slide's density, unscaled, `P` the
+film's matrix to the paper's layers (below), and `x_white` the log exposure at which the paper prints 90 %, so the
+slide's white prints at the paper's white. The curve falls with the exposure: its CDFs have negative widths, and
+`_paper_log_exposure()` finds which way the curve goes before bisecting. The veil and exposure wands take the
+paper's branch.
+
+It is approximate because Ilford publishes Classic's dyes, but not its curve:
+- **The dyes are those of Ilford's technical data sheets** of November 1992 for four Classic papers: TDS 300
+  (CP H.1M), 302 (CL M.1K), 303 (CP M.1M) and 304 (CP M.44M). Page 3 of each gives the spectral densities of the
+  image dyes, normalised to each peak, and the layers' spectral sensitivities. The dyes are the same on the four
+  sheets within 0.016; the sensitivities differ only on CP H.1M, the high contrast paper. The figures are drawn as
+  vectors, so their curves are read exactly: `pdftocairo -svg` gives each curve's coordinates, calibrated on the
+  frame (400 nm, 0) and the major ticks (500, 600 and 700 nm; 0.5 and 1 D, or 1 to 3 log S). The frame's far
+  edges then fall at 720 nm and 1.2 D or 4 log S, as drawn. Yellow peaks at 425 nm, magenta at 570 nm and cyan at
+  625 nm; the layers' sensitivities peak at 430, 545 and 650 nm. `tools/negadoctor_ilfochrome_classic_dyes.csv`
+  has CL M.1K's dyes at 5 nm. `tools/derive_negadoctor_paper_matrices.py --ilfochrome` fits the matrix from them
+  as it fits the other papers': 1.77 / 4.11 against 6.73 / 12.07 without it.
+- **The curve comes from CL M.1K's three figures,** the medium contrast paper made for slides (TDS 302; CP M.1M
+  and CP M.44M give the same): a density range of 2.10, a slope of 1.20 in the midtones and a copy range of 2.00
+  log exposure. The sheet does not say between which densities the copy range is measured: it is taken here from
+  2 % to 98 % of D max. A logistic cannot meet both the slope and the range: at a slope of 1.20 it spans 3.4 log
+  exposure between those points. `tools/derive_negadoctor_paper_curves.py --ilfochrome` builds a curve that is
+  linear in the middle with a short toe and shoulder, and fits it within 0.004 D: the fit has a D max of 2.099, a
+  copy range of 2.001 and a slope of 1.218. The August 2003 sheet of the DeLuxe papers (TDS 307) gives density
+  range, slope and copy range for CLM.1K as 2.05, 1.15 and 2.05, and for CPS.1K, of normal contrast, as 2.0, 1.40
+  and 1.8.
+- **Its masking layer is a fitted yellow mask,** on top of `e580837db2` ("Cibachrome's masking layer", below); no
+  other exchange between its layers is modelled.
+
+**Found wrong.** Until `e580837db2`, this section said that Ilford publishes neither Classic's curve nor its dyes.
+The print took instead the dyes and sensitivities of Ilfochrome Micrographic, read off a 1-bit scan of page 15 of
+its technical information sheet, and the figures of Classic's films CT.F7 and CC.F7 (TDS 305, August 2003:
+density range 2.4, slope 1.3, copy range 2.2; its March 2001 edition gives 2.3, 1.3 and 1.9). Of the dyes, only the
+cyan differs much. Classic's peaks at 625 nm and falls to 0.33 at 700 nm, where Micrographic's is still at 0.79.
+It also absorbs half as much green: 0.19 against 0.36 at 560 nm. Printed through each set of dyes in
+`derive_negadoctor_paper_matrices.py`'s spectral model:
+- a cyan of 1.5 D differs by 14.2 CIEDE2000 (hue 234° against 204°);
+- a green of cyan and yellow differs by 7.0, the other dyes and pairs by 0.8 to 2.9;
+- the script's test draw differs by 2.33 on average, 4.59 at the 95th percentile.
+
+The cyans that turned 22° towards blue in the earlier check came from Micrographic's cyan. The span of a logistic
+was wrong too: the text gave 3.8 log exposure for a slope of 1.3 and a D max of 2.4, where it is 3.59.
+
+**The print skips the matrix that shows the film.** That matrix gives the colours the eye sees, not what the
+paper's layers read: their sensitivities peak at 430, 545 and 650 nm, close to the LEDs' 455, 525 and 665 nm. Until
+`e580837db2` the print therefore took the scan's densities as they are; it now takes them to the paper's layers
+through the film's own matrix for the print (*The film in the print*, below). The check used the IT8 slide spectra,
+fitted to its CGATS with spektrafilm's Velvia 100 dyes. Each spectrum was exposed under illuminant A through CL
+M.1K's sensitivities and printed with its dyes and the curve above, three layer offsets balancing the grey GS9.
+Prints driven instead by the LED densities, with per-channel gains, were then compared with that spectral print: -
+the LED densities alone, gains fitted on the greys: 1.03 mean, 2.94 at the 95th percentile; - the LED densities
+through the Velvia matrix: 4.38 mean.
+
+With Micrographic's data, the same check gave 1.00 / 2.66 and 4.28.
+
+That spectral print, against the slide's CGATS colours (GS9 neutral, the slide's white at L\* 95; medians over
+the patches of chroma above 30):
+- the greys follow an S curve, and turn red in the shadows: a\* +2.4 to +2.9 below L\* 13;
+- reds gain 9 % of chroma; yellows lose 14 %, greens 18 %, magentas 15 % and blues 25 %;
+- magentas turn 8.5° towards red, oranges 7° towards red and blues 9° towards cyan; cyans keep their hue.
+
+The `ansel-cli` export of the scanned IT8 in this mode was measured with `scanin`. The settings were the
+pickers' neutral (1.000 / 1.058 / 1.013), white points and veil 0, contrast 1 and exposure 0 EV. The neutral
+pickers balance densities, so they do not depend on the paper's dyes. `scanin` is given `-G 1.0`: without it, it
+misplaced the patches by half a row on the first export of this mode. The option changes only the recognition:
+the values it reads stay within 0.003. Results:
+- the greys go from L\* 88.6 / 49.9 / 15.4 on the slide to 90.3 / 47.1 / 10.3, and the black stops at 7.2;
+- against the spectral print, its three layer offsets balanced on the export's greys, the export is 2.71 mean,
+  4.6 at the 95th percentile and 5.7 at most;
+- the greys are 2.78 apart, in tint and not in tone: their L\* agree within 1.1. The spectral print's shadows are
+  red because Classic's dyes are: in equal amounts, neutral at a density of 1, they reach a\* +1.1 at 1.5 and +2.8
+  at 2.1, while the paper's matrix prints equal densities neutral at every density. The export's lightest greys
+  are pink, a\* +2.7 at GS0 (+1.9 with Micrographic's data).
+
+With Micrographic's data and the films' figures, the export's greys printed at 91.3 / 48.1 / 8.3, its black at
+3.6, and it was 2.65 mean, 5.0 at the 95th percentile and 8.3 at most from its spectral print, greys 1.72 apart.
+
+Rendering regressions:
+- The slide without a print, and two negative settings (generic paper; a paper's dyes alone), render bit for bit as
+  before.
+- CPU and OpenCL differ by up to 2.8e-3, by more than 1e-4 on 82 of 22 million pixels. 77 of them differ as much
+  on the slide without a print, so this comes from the modules before negadoctor.
+
+### Printed on Cibachrome with a soft toe and shoulder
+
+*On top of `e580837db2`, 2026-12-04.* The slide's **print on** list has a second Cibachrome, **Cibachrome, soft toe
+and shoulder (approximate)**: value 11, `DT_NEGADOCTOR_PAPER_ILFOCHROME_CLASSIC_SOFT`. It is the same paper: its
+row in `_paper_density` repeats value 10's, and `_slide_print()` takes either value. Only its curve differs.
+
+That curve keeps Ilford's three figures and reads the copy range between other points. TDS 302 does not say
+between which densities its 2.00 log exposure are measured, and the first curve takes 2 % and 98 % of D max. The
+second takes the points of ISO 6846:1992 (§ 6.2), which measures a black and white paper's log exposure range from
+"a density of 0,04 above D_min" to "a density which is 0,90 D_N", D_N being D max − D min (its figure 1). The same
+form, `DMAX · (1/2 - u / (2 (1 + |u|^p)^(1/p)))`, meets 2.00 between those points at p = 4.70:
+
+| | short, value 10 | soft, value 11 |
+|---|---|---|
+| p | 7.59 | 4.70 |
+| log exposure from 2 % to 98 % of D max | 2.00 | 2.42 |
+| log exposure between ISO 6846's points | 1.73 | 2.00 |
+| slope at the middle, as fitted | 1.22 | 1.18 |
+| fit of the three CDFs | 0.004 D | 0.002 D |
+
+Both have Ilford's density range of 2.10 and its slope of 1.20 in the midtones. Which reading is Ilford's is not
+known: ISO 6846 is for black and white papers, and Classic's sheets define none of their three figures.
+`tools/derive_negadoctor_paper_curves.py --ilfochrome` prints both curves.
+
+**A published curve does not support it.** Fig. 594 of a French treatise of photographic chemistry (§ 669,
+*Procédé Cibachrome*), after A. Meyer (J. Phot. Sci., March 1972, pp. 81–86), has the curve of a dye bleach layer
+coated with an undyed emulsion, the construction of each of Cibachrome's three layers (curve C). It was digitized
+from a photograph of the page. The log exposure axis is read between its ticks, which the photograph spaces up to
+11 % closer near the binding, and the densities from the axis line, which the page bows by 30 pixels. The same form
+fits it within 0.005 D at p = 7.3, with a density range of 1.64 and a slope of 0.68; p = 4.7 fits it at 0.007 D,
+p = 3 at 0.010 D. In its own units the curve is as sharp as the short one: it only looks soft on the page because
+its slope is about half CL M.1K's. The soft curve rests on the ISO reading alone.
+
+Measured on the IT8 as the short curve was, the print taking the scan's densities as they are:
+- The spectral print, its white at L\* 95 as negadoctor places it, prints the greys lighter: GS9 at L\* 65.6
+  against 53.6 on the short curve. The toe is longer, so the slide's white sits farther out on it. With the
+  exposure 0.18 log exposure lower (−0.60 EV), GS9 prints at 53.6 again; the slide's white then prints at L\* 90.6
+  instead of 95, and the dark greys a little lighter, GS18 at 13.4 against 12.8.
+- The LED densities alone, gains fitted on the greys, against that spectral print: 1.01 mean, 2.62 at the 95th
+  percentile; through the Velvia matrix that shows the film, 4.12. That matrix does not belong in the print.
+- The `ansel-cli` export, settings as above: the greys go from L\* 88.6 / 49.9 / 15.4 on the slide to 93.2 / 59.7 /
+  15.1, and the black stops at 7.4. Against its spectral print, offsets balanced on the export's greys, it is 2.69
+  mean, 5.0 at the 95th percentile and 6.2 at most, the greys 2.33 apart.
+- At an exposure of 0.66 (−0.60 EV), the greys print at 87.2 / 48.2 / 11.5, against 90.3 / 47.1 / 10.3 on the short
+  curve at 0 EV; 2.61 mean, 4.5 at the 95th percentile and 5.4 at most from its spectral print.
+
+Rendering regressions:
+- The short Cibachrome, the slide without a print and two negative settings render bit for bit as before, the short
+  Cibachrome as the export measured above.
+- CPU and OpenCL differ on the soft print by up to 3.8e-3, by more than 1e-4 on 91 of 22 million pixels, against 82
+  on the short one. 74 of them differ as much on the slide without a print. On the other 17, the slide's own
+  difference is already 5e-5 to 1e-4, against a median of 1e-7 elsewhere: it comes from the modules before
+  negadoctor, and the print's curve amplifies it.
+
+### The film in the print
+
+*On top of `e580837db2`, 2026-12-04.* With a film in the **film** list, the print takes the scan to the paper's
+layers first: `D_paper = P · D` in `_paper_print()`, and in the OpenCL kernel, before the paper's curve; `P` is
+`_film_print`, the identity without a film, so the print without one is unchanged. Each LED reads its own dye and a
+part of the other two, which absorb at its wavelength too, and each layer of the paper reads its own part of them:
+per unit of each Velvia dye, the green LED reads 0.085 of the cyan and 0.091 of the yellow, the paper's green layer
+0.125 and 0.065; the red LED 0.009 of the magenta, the paper's red layer 0.048. The gains of the layer calibration
+scale each channel and cannot move density from one to another: a 3 × 3 can, and it depends on the film's dyes. `P
+= Dp · Ds⁻¹` is the slide's three layers from the scan, then the paper's densities from them: the densities one
+unit of each dye gives in the paper's layers (CL M.1K's sensitivities, TDS 302, under CIE A, in
+`tools/negadoctor_ilfochrome_classic_sensitivities.csv`) and in the LEDs' bands, balanced on the film's D50 neutral
+as the neutral wand balances the scan, rows scaled to sum 1. `tools/derive_negadoctor_slide_matrices.py` computes
+it for each film, with the matrices that show them. Velvia's is `0.952 0.046 0.002`, `0.032 0.994 −0.026`, `0.014
+−0.017 1.003`.
+
+Measured against the spectral print of the IT8 (above), the prints driven by the LED densities, three gains fitted
+on the greys, CIEDE2000 mean / 95th percentile:
+
+| driven by | short curve | soft curve |
+|---|---|---|
+| the scan as it is | 1.03 / 2.94 | 1.01 / 2.63 |
+| Velvia's `P` | 0.53 / 1.76 | 0.62 / 1.97 |
+| the unit dyes' `P` without its rows scaled, gains fitted on all patches | 0.54 / 1.52 | |
+| the free 3 × 3 fitted on all patches (the bound) | 0.48 / 1.31 | 0.54 / 1.64 |
+| the LED densities read as Status A instead, gains fitted on all patches | 1.15 / 3.20 | |
+
+**Found wrong.** `P` was first fitted in least squares on the paper's densities over the script's draw of 3000 dye
+mixes up to 2 D. It took the densest colours, where a layer's broad band stops adding densities and which the
+paper's shoulder packs anyway, at the cost of the highlights and midtones: 1.05 / 2.79 on the IT8, no better than
+the scan as it is, while its rms on the draw fell from 0.042 to 0.017 D in red. The unit dyes' `P`, worse on that
+rms (0.023 D), gives 0.53.
+
+Status A was measured as the interface the paper reads, from Giorgianni and Madden's figure (*Digital Color
+Management*, p. 335, digitized in a GPL repository; peaks 624, 532 and 442 nm). On the IT8 it serves the paper as
+the LED densities do, 1.15 against 1.03. A matrix fitted from Status A to the paper's densities on Velvia carries
+better to the other films than one fitted from the LED densities: rms of the worst layer 0.07–0.09 D against
+0.09–0.18 D on Provia, Ektachrome and Kodachrome. The scan is not Status A, though, and taking it there depends on
+the film's dyes too: Status A adds a convention, not a step the film's matrix spares.
+
+The `ansel-cli` export, settings as above, against the spectral print, mean / 95th percentile / max, greys:
+- short curve: 2.71 / 4.61 / 5.7, greys 2.78, without a film; 2.59 / 4.96 / 6.1, greys 2.74, with Velvia;
+- soft curve: 2.69 / 5.04 / 6.2, greys 2.33, without a film; 2.54 / 5.03 / 6.4, greys 2.29, with Velvia.
+
+The gain the model shows mostly disappears in the export: its error is dominated by the paper's dye matrix (1.77 /
+4.11 against the paper's spectral dyes, above) and the light greys' pink, which the film's matrix does not touch.
+The greys print within 0.1 L\* of the print without a film.
+
+Rendering regressions, against the build before the film field, with the blobs written in each build's layout:
+- the slide without a print and with the Velvia film, the two Cibachrome prints without a film and two negative
+  settings render bit for bit as before;
+- CPU and OpenCL differ on the Velvia print by up to 2.7e-3, by more than 1e-4 on 81 of 22 million pixels, 77 of
+  which differ as much on the slide without a print: it comes from the modules before negadoctor.
+
+### Cibachrome's masking layer
+
+*On top of `e580837db2`, 2026-12-05.* The print desaturated blues, greens and magentas, which suggested a wrong
+colour space. It is not one: on the IT8, the export's chroma follows its spectral print's within 4 % (median
+ratio 1.04). The spectral print itself is less saturated than the slide, median chroma ratio over the patches of
+chroma above 30 (red, orange, yellow, green, cyan, blue, violet): 1.09, 0.98, 0.86, 0.82, 0.90, 0.75, 0.85.
+
+**Classic's dyes are not the limit.** Free dye amounts, fitted to each patch, print 197 of the 264 patches within 1
+CIEDE2000 of the slide (1.36 mean, 5.83 at the 95th percentile, chroma ratios 0.99 to 1.00), on a paper black of
+L\* 8.3. Changing one cause at a time in the spectral print, chroma ratios in the same order:
+
+| spectral print | red | orange | yellow | green | cyan | blue | violet |
+|---|---|---|---|---|---|---|---|
+| as above | 1.09 | 0.98 | 0.86 | 0.82 | 0.90 | 0.75 | 0.85 |
+| each dye without its absorption outside its own third of the spectrum | 1.26 | 1.16 | 1.03 | 1.14 | 0.97 | 1.21 | 1.13 |
+| each layer exposed by its own slide dye only | 1.19 | 1.04 | 0.91 | 0.99 | 0.95 | 0.78 | 0.96 |
+| a straight curve instead of the toe and shoulder | 1.07 | 0.91 | 0.85 | 0.78 | 0.83 | 0.68 | 0.80 |
+| both of the first two | 1.38 | 1.26 | 1.06 | 1.32 | 1.03 | 1.31 | 1.32 |
+
+The paper dyes' unwanted absorptions are the main cause, the magenta's in the blue above all; the layers' exposure
+by the other slide dyes (normalised crosstalk `[[1, 0.048, 0.006], [0.125, 1, 0.065], [0.047, 0.065, 1]]`) comes
+second, and the curve adds saturation rather than taking it.
+
+**Cibachrome has a mask for it.** *Introduction to Basic Color Photography*, a US Army course (SS0514, pages 5-10
+and 5-11, undated), describes "all the Cibachrome materials" as nine layers, one of them a mask: "The masking layer
+(6) between the blue and green sensitive layers controls the bleaching process of the yellow dye in the blue
+sensitive emulsion layer depending on the exposure of the green and red sensitive layers. With this interlayer
+effect, a mask is formed which improves the color rendition." No source gives its strength.
+
+**Fitted on the IT8.** A 3 × 3 on the developed densities, after the curve and before the dyes, rows summing to 1,
+was fitted to the slide's a\*b\* at the print's own L\* (the print keeps its tone), CIEDE2000 over the colour
+patches, mean / 95th percentile, short curve:
+
+| | mean / p95 | red | orange | yellow | green | cyan | blue | violet |
+|---|---|---|---|---|---|---|---|---|
+| no mask | 3.87 / 8.97 | 1.09 | 0.98 | 0.86 | 0.82 | 0.90 | 0.75 | 0.85 |
+| Ansel's saturation at its best, +0.122 | 3.69 / 8.21 | 1.20 | 1.09 | 0.92 | 0.90 | 0.95 | 0.86 | 0.95 |
+| a free 3 × 3 | 2.76 / 6.64 | 1.08 | 1.08 | 1.01 | 0.93 | 0.94 | 1.02 | 1.08 |
+| its yellow row alone, `(-0.009, -0.290, 1.299)` | 2.79 / 6.90 | 1.09 | 1.08 | 0.99 | 0.90 | 0.93 | 1.01 | 1.06 |
+| the yellow from the green layer alone, `(0, -0.294, 1.294)` | 2.79 / 6.92 | 1.08 | 1.08 | 0.99 | 0.90 | 0.92 | 1.00 | 1.07 |
+
+The free 3 × 3 is `[[0.995, -0.002, 0.006], [-0.014, 1.036, -0.021], [-0.017, -0.287, 1.304]]`: almost all of it
+is the yellow layer bleached less where the green layer was exposed, the mask and the direction the manual
+describes. The saturation cannot do it: it saturates every hue, and pushes the reds, already above the slide's,
+as it brings up the blues. On the soft curve the green's share fits at −0.274 (4.41 → 3.67). The mask is the
+paper's and not its curve's, so one value serves both: k = −0.254 minimises the sum of the two means, 2.78 / 7.01
+on the short curve and 3.66 / 8.23 on the soft one, within 0.01 of each curve's own.
+
+`NEGADOCTOR_CIBACHROME_MASK` is that k. `_data_from_params()` folds the mask into the print's dye matrix, `M · K`
+with `K` the identity whose yellow row is `(0, k, 1 − k)`: the print's yellow layer takes `(1 − k) · D_blue + k ·
+D_green`. The mask needs nothing in the OpenCL kernel. It comes after the paper's saturation, which
+`_paper_print()` applies before the dyes; at a saturation of 0, as fitted.
+
+The `ansel-cli` export of the IT8, settings as in "Printed on Cibachrome", without a film and with Velvia's `P`
+("The film in the print"), chroma ratios to the slide and CIEDE2000 to the slide's CGATS over the colour patches:
+
+| export | red | orange | yellow | green | cyan | blue | violet | to the slide |
+|---|---|---|---|---|---|---|---|---|
+| short curve, no mask | 1.05 | 1.04 | 0.82 | 0.81 | 0.91 | 0.62 | 0.72 | 6.4 |
+| short curve, mask | 1.03 | 1.11 | 0.95 | 0.93 | 0.94 | 0.78 | 0.83 | 5.5 |
+| soft curve, no mask | 1.06 | 1.04 | 0.82 | 0.88 | 1.08 | 0.66 | 0.79 | 7.1 |
+| soft curve, mask | 1.05 | 1.11 | 0.95 | 0.96 | 1.10 | 0.82 | 0.90 | 6.3 |
+| short curve, Velvia, no mask | 0.97 | 0.99 | 0.83 | 0.83 | 0.87 | 0.62 | 0.69 | 6.0 |
+| short curve, Velvia, mask | 0.96 | 1.05 | 0.97 | 0.92 | 0.90 | 0.79 | 0.83 | 5.1 |
+| soft curve, Velvia, no mask | 0.98 | 1.00 | 0.85 | 0.86 | 1.02 | 0.66 | 0.78 | 6.9 |
+| soft curve, Velvia, mask | 0.98 | 1.08 | 0.96 | 0.99 | 1.04 | 0.83 | 0.87 | 6.1 |
+
+The hues move back towards the slide's too: blues from −15.7° to −9.2°, magentas from +17.1° to +6.4° on the short
+curve without a film, −12.9° to −7.0° and +14.2° to +3.2° with Velvia. Against the spectral print with the same
+mask, offsets balanced on its greys, the export is 2.84 / 4.81 on the short curve and 2.80 / 5.07 on the soft one
+without a film, 2.70 / 5.04 and 2.64 / 5.27 with Velvia, against 2.71, 2.69, 2.59 and 2.54 without a mask. Where
+the yellow and magenta layers' densities differ, the mask scales the difference by 1 − k = 1.254, so the export's
+greys, already yellow at the pickers' neutral, turn yellower: b\* +3.4 to +4.2 at GS9, +4.5 to +5.5 at GS6 without
+a film, L\* unchanged. The other measurements of this section and the three before it were made without the mask.
+
+Rendering regressions, against the build of "The film in the print": the slide without a print, the slide with the
+Velvia film and two negative settings render bit for bit as before; the prints without a film render bit for bit as
+the single list's with the mask, in its layout. CPU and OpenCL differ on the Velvia prints by up to 2.7e-3 on the
+short curve and 3.8e-3 on the soft one, by more than 1e-3 on 5 pixels each.

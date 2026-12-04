@@ -30,7 +30,8 @@ negadoctor (read_only image2d_t in, write_only image2d_t out, int width, int hei
             const float4 to_work0, const float4 to_work1, const float4 to_work2,
             const float4 paper_amplitude, const float4 paper_center, const float4 paper_scale,
             const float paper_contrast, const float paper_exposure, const float paper_saturation,
-            const float paper_black, const int dyes)
+            const float paper_black, const int dyes,
+            const float4 print_density0, const float4 print_density1, const float4 print_density2)
 {
   const unsigned int x = get_global_id(0);
   const unsigned int y = get_global_id(1);
@@ -48,8 +49,11 @@ negadoctor (read_only image2d_t in, write_only image2d_t out, int width, int hei
 
   if(paper)
   {
-    // Each channel through the paper's curve, three normal CDFs of its log exposure
-    const float4 e = paper_contrast * o + paper_exposure;
+    // A slide's scan to the paper's layers, then each layer through the paper's curve, three normal CDFs of its
+    // log exposure
+    const float4 layer = (float4)(dot(print_density0.xyz, o.xyz), dot(print_density1.xyz, o.xyz),
+                                  dot(print_density2.xyz, o.xyz), 0.0f);
+    const float4 e = paper_contrast * layer + paper_exposure;
     float4 D = paper_amplitude.x * (0.5f + 0.5f * erf((e - paper_center.x) * paper_scale.x))
                + paper_amplitude.y * (0.5f + 0.5f * erf((e - paper_center.y) * paper_scale.y))
                + paper_amplitude.z * (0.5f + 0.5f * erf((e - paper_center.z) * paper_scale.z));
