@@ -535,3 +535,60 @@ what is left of it. Those three reach 20–26 ΔE; without them the mean is 2.33
 White points that bring the clear base to white and neutral move the result away from the CGATS, which keeps
 the base's tint. With such a setting (0.045 / 0.065 / 0.104), the Velvia export measured 5.0 against 3.7 with
 a lower exposure. Such a setting is a rendering choice, not an error of the mode.
+
+### Printed on Cibachrome, approximate
+
+*On top of `720d6ba9c3`, 2026-12-04.* A slide can be printed on Ilfochrome Classic (Cibachrome), the positive paper
+made for slides. It is the last entry of the slide's list, **film or print**, after the four films: the print
+does not use the film's matrix (below), so a film and a print are one choice, not two. The list writes the
+`paper` field, where the print is `DT_NEGADOCTOR_PAPER_ILFOCHROME_CLASSIC`, value 14, without a `$DESCRIPTION`
+like the films; a slide leaves the `print` field alone. The paper's curve and dyes are that value in
+`_paper_curve` and `_paper_density`. `_is_paper()` keeps it out of a negative's print, and leaving the slide puts
+the default paper back, as for a film. The print goes through the papers' path, `_paper_print()`, and
+the OpenCL kernel is unchanged. The log exposure is `contrast · D + log10(exposure) + x_white`. Here `D` is the
+slide's density, unscaled, and `x_white` the log exposure at which the paper prints 90 %, so the slide's white
+prints at the paper's white. The curve falls with the exposure: its CDFs have negative widths, and
+`_paper_log_exposure()` finds which way the curve goes before bisecting. The veil and exposure wands take the
+paper's branch.
+
+It is approximate because Ilford publishes neither Classic's curve nor its dyes:
+- **The dyes are Ilfochrome Micrographic's.** Page 15 of its technical information sheet has them as a figure,
+  normalised to each peak. They were read off the 1-bit scan at 300 dpi, within about 0.01 D and 1 nm: yellow
+  peaks at 425 nm, magenta at 570 nm, and cyan at 635 nm with a second peak at 686 nm. Micrographic uses the same
+  silver dye bleach chemistry as Classic, but nothing says its dyes are Classic's.
+  `tools/derive_negadoctor_paper_matrices.py --ilfochrome` fits the matrix from them as it fits the other papers'
+  (1.53 / 3.68 against 7.57 / 15.40 without it), from `tools/negadoctor_ilfochrome_micrographic_dyes.csv`, the
+  values read off the figure.
+- **The curve comes from three figures:** D max 2.4, a slope of 1.3 in the midtones and a copy range of 2.2 log
+  exposure. A logistic cannot meet both the slope and the range.
+  `tools/derive_negadoctor_paper_curves.py --ilfochrome` builds a curve that is linear in the middle with a short
+  toe and shoulder, and fits it within 0.005 D.
+- **Classic's integral masking layers are not modelled,** nor is any exchange between its layers.
+
+**The print skips the slide film's matrix.** It takes the scan's densities directly, because the paper's
+layers read the slide much as narrow LEDs do. The same page gives their sensitivities: peaks at 445, 550 and
+650 nm, against LEDs at 455, 525 and 665 nm. The check used the IT8 slide spectra, fitted to its CGATS with
+spektrafilm's Velvia 100 dyes. Each spectrum was exposed under illuminant A through Micrographic's sensitivities
+and printed with its dyes and the curve above, three layer offsets balancing the grey GS9. Prints driven instead
+by the LED densities, with per-channel gains, were then compared with that spectral print:
+- the LED densities alone, gains fitted on the greys: 1.00 mean, 2.66 at the 95th percentile;
+- the LED densities through the Velvia matrix: 4.28 mean.
+
+That spectral print, against the slide's CGATS colours (GS9 neutral, the slide's white at L\* 95):
+- the greys follow an S curve;
+- reds and oranges gain 9–14 % of chroma, greens lose 23 %;
+- cyans turn 22° towards blue, magentas 10° towards red.
+
+The `ansel-cli` export of the scanned IT8 in this mode was measured with `scanin`. The settings were the
+pickers' neutral (1.000 / 1.058 / 1.013), white points and veil 0, contrast 1 and exposure 0 EV. `scanin`
+misplaced the patches by half a row on this export until it was given `-G 1.0`, which changes only the
+recognition: the values it reads stay within 0.003. Results:
+- the greys go from L\* 88.6 / 49.9 / 15.4 on the slide to 91.3 / 48.1 / 8.3, and the black stops at 3.6;
+- the export is 2.65 mean, 5.0 at the 95th percentile, from the spectral print with its three layer offsets
+  balanced on the export's greys, which are 1.72 apart.
+
+Rendering regressions:
+- The slide without a print, and two negative settings (generic paper; a paper's dyes alone), render bit for bit as
+  before.
+- CPU and OpenCL differ by up to 2.7e-3 on 86 of 22 million pixels. The same pixels differ on the slide without a
+  print, so this comes from the modules before negadoctor.

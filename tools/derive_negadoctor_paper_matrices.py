@@ -54,8 +54,14 @@ edge of Rec. 2020: one of its channels stays at density 0, and taking more out w
 color reaches it only where both dyes have their zero in the same channel; the others keep a neutral part, which
 no 3 x 3 with these hues can take out.
 
+Ilfochrome Classic (Cibachrome), the positive paper a slide prints on: Ilford publishes no dyes for it. Those of
+Ilfochrome Micrographic, the same silver dye bleach chemistry, are a figure on page 15 of its technical
+information sheet, normalised to each peak; tools/negadoctor_ilfochrome_micrographic_dyes.csv has them read off
+that figure, in NegPy's CSV columns (wavelength_nm, cyan, magenta, yellow), 400 to 720 nm, and --ilfochrome reads
+that file unless given another. Nothing says they are Classic's: the paper is approximate.
+
 Usage:  python3 tools/derive_negadoctor_paper_matrices.py <NegPy>/scripts/print_dyes \
-            --spektrafilm <spektrafilm>/src/spektrafilm/data/profiles
+            --spektrafilm <spektrafilm>/src/spektrafilm/data/profiles [--ilfochrome [<dyes.csv>]]
 Needs numpy, scipy and colour-science.
 """
 import argparse
@@ -191,18 +197,29 @@ def c_matrix(m, indent="  "):
     return ",\n".join(f"{indent}{{ {', '.join(f'{v: .7f}f' for v in r)} }}" for r in m)
 
 
+ILFOCHROME_DYES = pathlib.Path(__file__).resolve().parent / "negadoctor_ilfochrome_micrographic_dyes.csv"
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("dyes", type=pathlib.Path, help="NegPy's scripts/print_dyes")
+    ap.add_argument("dyes", type=pathlib.Path, nargs="?", help="NegPy's scripts/print_dyes")
     ap.add_argument("--spektrafilm", type=pathlib.Path, help="spektrafilm's data/profiles, for the papers NegPy lacks")
+    ap.add_argument("--ilfochrome", type=pathlib.Path, nargs="?", const=ILFOCHROME_DYES,
+                    help="Ilfochrome Micrographic's dyes, read off its data sheet (default: the CSV next to this script)")
     ap.add_argument("--outputs", nargs="*", default=list(OUTPUTS), help="the RGBs to render the print in")
     args = ap.parse_args()
     rec2020 = {}
-    for key, (data, name) in PAPERS.items():
+    papers = dict(PAPERS)
+    if args.ilfochrome is not None:
+        papers["ilfochrome_classic"] = (str(args.ilfochrome.resolve()), "Ilfochrome Classic, approximate (Micrographic's dyes)")
+    for key, (data, name) in papers.items():
         if data.endswith(".json") and args.spektrafilm is None:
             print(f"\n== {name} ({key}): skipped, needs --spektrafilm")
             continue
-        reference = spectral_paper((args.spektrafilm if data.endswith(".json") else args.dyes) / data)
+        if not data.endswith(".json") and args.dyes is None and key != "ilfochrome_classic":
+            print(f"\n== {name} ({key}): skipped, needs NegPy's print_dyes")
+            continue
+        reference = spectral_paper((args.spektrafilm if data.endswith(".json") else args.dyes or pathlib.Path()) / data)
         print(f"\n== {name} ({key})")
         for output in args.outputs:
             m, xy, d, ident = fit(reference, output)

@@ -37,7 +37,18 @@ Data: spektrafilm by Andrea Volpato (https://github.com/andreavolpato/spektrafil
 CC BY-SA 4.0: `log_exposure`, `density_curves` and `channel_density`. What this script writes is an adaptation
 of them, licensed under the GPL v3 as CC BY-SA 4.0 allows; the profiles are not copied into Ansel.
 
-Usage:  python3 tools/derive_negadoctor_paper_curves.py <spektrafilm>/src/spektrafilm/data/profiles
+Ilfochrome Classic (Cibachrome), the positive paper a slide prints on, has no published curve. Ilford gives three
+figures: D max 2.4, a slope of 1.3 in the midtones and a copy range of 2.2 log exposure, taken here from 2 % to 98 %
+of D max. A logistic cannot meet both, its slope at 1.3 spreading it over 3.8 log exposure, so --ilfochrome builds
+
+    e(x) = DMAX (1/2 - u / (2 (1 + |u|^p)^(1/p))),    u = 2 · 1.3 / DMAX · x
+
+linear in the middle with a short toe and shoulder, p chosen for the copy range, and fits it with the same three
+CDFs, whose widths are negative: the paper falls with the exposure. x is from the log exposure that prints half
+of D max; negadoctor places the slide's white itself.
+
+Usage:  python3 tools/derive_negadoctor_paper_curves.py <spektrafilm>/src/spektrafilm/data/profiles [--ilfochrome]
+        python3 tools/derive_negadoctor_paper_curves.py --ilfochrome
 Needs numpy, scipy and colour-science.
 """
 import argparse
@@ -49,7 +60,7 @@ import numpy as np
 
 warnings.filterwarnings("ignore")
 import colour  # noqa: E402
-from scipy.optimize import least_squares  # noqa: E402
+from scipy.optimize import brentq, least_squares  # noqa: E402
 from scipy.special import erf  # noqa: E402
 
 PAPERS = {
@@ -110,19 +121,32 @@ def cdfs(x, th):
     return sum(th[3 * k] * 0.5 * (1.0 + erf((x - th[3 * k + 1]) * th[3 * k + 2])) for k in range(3))
 
 
-def fit(x, e):
+def fit(x, e, falls=False):
     best = None
     for sigma in (0.15, 0.25, 0.35):
-        s = 1.0 / (sigma * np.sqrt(2.0))
+        s = 1.0 / (sigma * np.sqrt(2.0)) * (-1.0 if falls else 1.0)
         th0 = [e.max() / 3, -0.4, s, e.max() / 3, 0.0, s, e.max() / 3, 0.4, s]
-        # positive amplitudes and widths: the curve rises with the exposure, from the white to D max
-        lo = [0.0, -np.inf, 1e-3] * 3
-        r = least_squares(lambda th: cdfs(x, th) - e, th0, bounds=(lo, [np.inf] * 9))
+        # positive amplitudes, and positive widths when the curve rises with the exposure, from the white to D max;
+        # negative on a positive paper, which falls from D max to the white
+        lo = [0.0, -np.inf, -np.inf if falls else 1e-3] * 3
+        hi = [np.inf, np.inf, -1e-3 if falls else np.inf] * 3
+        r = least_squares(lambda th: cdfs(x, th) - e, th0, bounds=(lo, hi))
         if best is None or r.cost < best.cost:
             best = r
     th = best.x.reshape(3, 3)
     th = th[np.argsort(th[:, 1])]
     return th.ravel()
+
+
+def ilfochrome_curve(d_max=2.4, slope=1.3, copy_range=2.2):
+    """(log exposure from half D max, visual density) of Ilfochrome Classic, from Ilford's three figures"""
+    g = 2.0 * slope / d_max
+    u98 = g * copy_range / 2.0
+    p = brentq(lambda p: u98 / (1.0 + u98 ** p) ** (1.0 / p) - 0.96, 1.01, 50.0)
+    x = np.linspace(-3.0, 3.0, 1201)
+    u = g * x
+    print(f"// Ilfochrome Classic: toe and shoulder exponent p {p:.3f}")
+    return x, d_max * (0.5 - 0.5 * u / (1.0 + np.abs(u) ** p) ** (1.0 / p))
 
 
 def generic_curve(curves):
@@ -133,19 +157,26 @@ def generic_curve(curves):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("profiles", type=pathlib.Path, help="spektrafilm's data/profiles")
+    ap.add_argument("profiles", type=pathlib.Path, nargs="?", help="spektrafilm's data/profiles")
+    ap.add_argument("--ilfochrome", action="store_true", help="also the positive Ilfochrome Classic, from its figures")
     args = ap.parse_args()
     rows = []
-    curves = {key: neutral_curve(args.profiles / f"{stock}.json") for key, stock in PAPERS.items()}
-    curves["DT_NEGADOCTOR_PAPER_GENERIC"] = generic_curve(curves)
+    curves = {}
+    if args.profiles is not None:
+        curves = {key: neutral_curve(args.profiles / f"{stock}.json") for key, stock in PAPERS.items()}
+        curves["DT_NEGADOCTOR_PAPER_GENERIC"] = generic_curve(curves)
+    if args.ilfochrome:
+        curves["DT_NEGADOCTOR_PAPER_ILFOCHROME_CLASSIC"] = ilfochrome_curve()
     for key, (x, e) in curves.items():
-        stock = PAPERS.get(key, "generic paper")
-        th = fit(x, e)
+        stock = PAPERS.get(key, "generic paper" if key.endswith("GENERIC") else "Ilfochrome Classic")
+        falls = key.endswith("ILFOCHROME_CLASSIC")
+        th = fit(x, e, falls)
         used = (e > 0.005) & (e < e.max() - 0.005)
         err = cdfs(x, th) - e
         xs = np.linspace(-3.0, 3.0, 6001)
         ys = cdfs(xs, th)
-        span = np.interp(0.9 * e.max(), ys, xs) - np.interp(0.04, ys, xs)
+        order = np.argsort(ys) if falls else slice(None)
+        span = abs(np.interp(0.9 * e.max(), ys[order], xs[order]) - np.interp(0.04, ys[order], xs[order]))
         slope = (cdfs(0.01, th) - cdfs(-0.01, th)) / 0.02
         print(f"// {stock}: D max {e.max():.2f}, exposure range {span:.2f}, slope at grey {slope:.2f}, "
               f"fit rms {np.sqrt((err[used] ** 2).mean()):.4f} D, max {abs(err[used]).max():.4f} D")

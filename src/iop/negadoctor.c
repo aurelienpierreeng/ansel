@@ -125,12 +125,13 @@ typedef enum dt_iop_negadoctor_paper_t
   DT_NEGADOCTOR_PAPER_KODAK_ULTRA_ENDURA = 7,        // $DESCRIPTION: "Kodak Ultra Endura"
   DT_NEGADOCTOR_PAPER_KODAK_VISION_2383 = 4,         // $DESCRIPTION: "Kodak Vision 2383 print film"
   DT_NEGADOCTOR_PAPER_KODAK_VISION_PREMIER_2393 = 5, // $DESCRIPTION: "Kodak Vision Premier 2393 print film"
-  // The slide films, whose dyes show a slide scanned under RGB LEDs: the slide film list offers them, the paper
-  // list does not, as they have no description.
+  // A slide's film, whose dyes show it scanned under RGB LEDs, or the positive paper it prints on: the slide's
+  // film or print list offers them, the paper list does not, as they have no description.
   DT_NEGADOCTOR_SLIDE_FUJICHROME_PROVIA_100F = 10,
   DT_NEGADOCTOR_SLIDE_FUJICHROME_VELVIA_100 = 11,
   DT_NEGADOCTOR_SLIDE_KODAK_EKTACHROME_E100 = 12,
-  DT_NEGADOCTOR_SLIDE_KODACHROME_64 = 13
+  DT_NEGADOCTOR_SLIDE_KODACHROME_64 = 13,
+  DT_NEGADOCTOR_PAPER_ILFOCHROME_CLASSIC = 14
 } dt_iop_negadoctor_paper_t;
 
 
@@ -162,7 +163,8 @@ typedef struct dt_iop_negadoctor_params_t
                                                of D max: the bias and the shadows color cast in one
                                                $MIN: -1.0 $MAX: 1.0 $DEFAULT: 0.0 */
   dt_iop_negadoctor_paper_t paper;          /* v2 color film: the paper whose dyes show the print; a slide: the slide
-                                               film whose dyes show its LED scan, none for any other value
+                                               film whose dyes show its LED scan, or Ilfochrome Classic to print it
+                                               on, none for any other value
                                                $DEFAULT: DT_NEGADOCTOR_PAPER_KODAK_ENDURA_PREMIER $DESCRIPTION: "paper" */
   dt_iop_negadoctor_print_t print;          /* v2 color film: without a paper, through its dyes alone, or its curve and dyes
                                                $DEFAULT: DT_NEGADOCTOR_PRINT_PAPER $DESCRIPTION: "paper profile" */
@@ -224,7 +226,7 @@ typedef struct dt_iop_negadoctor_gui_data_t
   GtkWidget *saturation;
   GtkWidget *soft_clip;
   GtkWidget *paper;
-  GtkWidget *slide_film; // the paper field on a slide, which the paper list does not show
+  GtkWidget *slide_film; // the paper field on a slide, which the paper list does not show: its film or its print
   GtkWidget *print;
   GtkWidget *paper_section;
   GtkWidget *exposure;
@@ -471,6 +473,13 @@ static const float _paper_density[][3][3] = {
   [DT_NEGADOCTOR_SLIDE_KODACHROME_64] = { { 0.6298409f, 0.4140915f, -0.0439323f },
                                           { 0.1178694f, 0.9292980f, -0.0471674f },
                                           { 0.0169592f, 0.0853815f, 0.8976593f } },
+  // Ilfochrome Classic (Cibachrome), approximate: the dyes Ilford publishes are Ilfochrome Micrographic's, read from
+  // the figure of its data sheet's page 15, the same silver dye bleach chemistry but not known to be Classic's.
+  // Fitted by tools/derive_negadoctor_paper_matrices.py --ilfochrome, as the other papers: 1.53 / 3.68 against
+  // 7.57 / 15.40 without it.
+  [DT_NEGADOCTOR_PAPER_ILFOCHROME_CLASSIC] = { { 0.7637696f, 0.2357693f, 0.0004612f },
+                                               { 0.2444980f, 0.7122508f, 0.0432513f },
+                                               { 0.0609951f, 0.2670247f, 0.6719802f } },
 };
 
 // A paper prints each channel through its characteristic curve, the density of a neutral against the log exposure
@@ -517,6 +526,14 @@ static const float _paper_curve[][3][3] = {
   [DT_NEGADOCTOR_PAPER_KODAK_EKTACOLOR_EDGE] = { { 0.0018488f, 0.8377900f, 1.4917534f },
                                                  { -60.3571276f, 0.0680223f, 0.1865254f },
                                                  { 0.0010000f, 3.6380452f, 2.0511375f } },
+  // Ilfochrome Classic is a positive paper, which falls with the exposure: its widths are negative. Ilford gives no
+  // curve, only figures: D max 2.4, a slope of 1.3 in the midtones and a copy range of 2.2 log exposure, from
+  // 2 % to 98 % of D max. A logistic cannot meet both, its slope at 1.3 spreads it over 3.8 log exposure: this
+  // is DMAX · (1/2 - u / (2 (1 + |u|^p)^(1/p))), u = 2 · 1.3 / 2.4 · x, p = 6.65 for the range, linear in the
+  // middle with a short toe and shoulder, fitted within 0.005 D by tools/derive_negadoctor_paper_curves.py --ilfochrome.
+  [DT_NEGADOCTOR_PAPER_ILFOCHROME_CLASSIC] = { { 1.0996043f, 0.1649414f, 1.1336867f },
+                                               { -0.4964382f, -0.0082634f, 0.4848942f },
+                                               { -2.0370987f, -3.8966264f, -1.9934811f } },
 };
 
 // The log exposure of the paper from the corrected density D:
@@ -552,7 +569,7 @@ static const dt_colormatrix_t _rec2020_to_xyz_d50 = { { 0.6735155f, 0.1656973f, 
 // Whether the paper field holds a paper, which has a curve, and not none or a slide film
 static inline gboolean _is_paper(const dt_iop_negadoctor_paper_t paper)
 {
-  return paper > DT_NEGADOCTOR_PAPER_NONE && paper < (int)G_N_ELEMENTS(_paper_curve);
+  return paper > DT_NEGADOCTOR_PAPER_NONE && paper < DT_NEGADOCTOR_SLIDE_FUJICHROME_PROVIA_100F;
 }
 
 // Whether v2 shows this color film through a paper's dyes
@@ -566,14 +583,22 @@ static inline gboolean _paper_dyes(const dt_iop_negadoctor_params_t *const p)
 static inline gboolean _slide_dyes(const dt_iop_negadoctor_params_t *const p)
 {
   return p->film_stock == DT_FILMSTOCK_SLIDE && p->paper >= DT_NEGADOCTOR_SLIDE_FUJICHROME_PROVIA_100F
-         && p->paper < (int)G_N_ELEMENTS(_paper_density);
+         && p->paper <= DT_NEGADOCTOR_SLIDE_KODACHROME_64;
+}
+
+// Whether this slide is printed on Ilfochrome Classic, through its curve and dyes. The paper's layers read the
+// slide close to the narrow LEDs of a scan, its sensitivities peaking at 445, 550 and 650 nm: the print takes the
+// scan's densities as they are, without the slide film's dyes, which give the colors the eye sees instead.
+static inline gboolean _slide_print(const dt_iop_negadoctor_params_t *const p)
+{
+  return p->film_stock == DT_FILMSTOCK_SLIDE && p->paper == DT_NEGADOCTOR_PAPER_ILFOCHROME_CLASSIC;
 }
 
 // Whether v2 prints this color film on a paper, through its curve and its dyes. With the paper's primaries
 // alone, the print is made as without a paper, its grade a power and its gloss, and only its dyes show it.
 static inline gboolean _paper_mode(const dt_iop_negadoctor_params_t *const p)
 {
-  return _paper_dyes(p) && p->print == DT_NEGADOCTOR_PRINT_PAPER;
+  return (_paper_dyes(p) && p->print == DT_NEGADOCTOR_PRINT_PAPER) || _slide_print(p);
 }
 
 // The paper's density of a neutral at the log exposure x from the one that prints the mid grey
@@ -585,15 +610,17 @@ static inline float _paper_curve_density(const dt_iop_negadoctor_data_t *const d
   return D;
 }
 
-// The log exposure at which the paper prints a neutral of density D, from its curve, which rises: by bisection
+// The log exposure at which the paper prints a neutral of density D, from its curve, which rises on a negative
+// paper and falls on a positive one: by bisection
 static float _paper_log_exposure(const dt_iop_negadoctor_data_t *const d, const float D)
 {
   float low = -10.0f;
   float high = 10.0f;
+  const gboolean rises = _paper_curve_density(d, high) > _paper_curve_density(d, low);
   for(int k = 0; k < 48; k++)
   {
     const float mid = 0.5f * (low + high);
-    if(_paper_curve_density(d, mid) < D)
+    if((_paper_curve_density(d, mid) < D) == rises)
       low = mid;
     else
       high = mid;
@@ -645,11 +672,13 @@ static void _data_from_params(const dt_iop_negadoctor_params_t *const p, dt_iop_
   d->color_gamma = (p->version == DT_NEGADOCTOR_V2) ? d->gamma * (1.0f + p->offset) : d->gamma;
 
   // a paper's curve and dyes in v2 on color film, or its dyes alone; a black and white film keeps its toning.
-  // A slide's film dyes take the paper's dyes' place, after its contrast.
+  // A slide's film dyes take the paper's dyes' place, after its contrast; a slide printed takes the paper's.
+  const gboolean slide_print = _slide_print(p);
   d->paper = _paper_mode(p);
   d->dyes = (_paper_dyes(p) && !d->paper) || _slide_dyes(p);
-  const int dyes = (_paper_dyes(p) || _slide_dyes(p)) ? (int)p->paper : DT_NEGADOCTOR_PAPER_NONE;
-  const int curve = d->paper ? (int)p->paper : DT_NEGADOCTOR_PAPER_NONE;
+  const int paper = (int)p->paper;
+  const int dyes = (_paper_dyes(p) || d->dyes || slide_print) ? paper : DT_NEGADOCTOR_PAPER_NONE;
+  const int curve = d->paper ? paper : DT_NEGADOCTOR_PAPER_NONE;
   for(int i = 0; i < 4; i++)
     for(int j = 0; j < 4; j++) d->paper_density[i][j] = (i < 3 && j < 3) ? _paper_density[dyes][i][j] : 0.0f;
   for(int k = 0; k < 4; k++)
@@ -661,6 +690,13 @@ static void _data_from_params(const dt_iop_negadoctor_params_t *const p, dt_iop_
   d->paper_contrast = p->gamma * NEGADOCTOR_PAPER_LOG_EXPOSURE_PER_GRADE;
   d->paper_white = d->paper ? _paper_log_exposure(d, -log10f(NEGADOCTOR_PAPER_WHITE)) : 0.0f;
   d->paper_exposure = _paper_offset(d->paper_white, p->gamma, p->exposure);
+  // A slide prints its densities, unscaled, at its contrast: one density, one log exposure at 1. Its white, the
+  // densities its white points show at 0, prints at the paper's white, which the exposure moves.
+  if(slide_print)
+  {
+    d->paper_contrast = d->gamma;
+    d->paper_exposure = d->paper_white + log10f(fmaxf(p->exposure, 1e-6f));
+  }
   d->paper_saturation = 1.0f + p->offset;
   d->paper_black = p->black;
 }
@@ -1583,7 +1619,7 @@ static inline float _paper_black(const dt_iop_negadoctor_data_t *const d, const 
     dt_iop_negadoctor_data_t unveiled = *d;
     unveiled.paper_black = 0.0f;
     dt_aligned_pixel_t corrected = { 0.0f, 0.0f, 0.0f, 0.0f };
-    for(int c = 0; c < 3; c++) corrected[c] = _corrected_density(d, c, pixel[c]);
+    for(int c = 0; c < 3; c++) corrected[c] = d->density_scale * _corrected_density(d, c, pixel[c]);
     _paper_print(&unveiled, corrected, RGB);
     return -v_minf(RGB);
   }
@@ -1629,7 +1665,8 @@ static void apply_auto_black(dt_iop_module_t *self)
   dt_aligned_pixel_t light = { 0.0f };
   for(int c = 0; c < 3; c++) light[c] = fast_exp10f(d.density_scale * _corrected_density(&d, c, pixel[c]));
   const float floor_light = powf(NEGADOCTOR_SLIDE_FLOOR, 1.0f / d.gamma);
-  const float veil = slide ? (v_minf(light) - floor_light) / (1.0f - floor_light) : _paper_black(&d, pixel);
+  // A slide printed takes the veil of a paper, over the print
+  const float veil = (slide && !d.paper) ? (v_minf(light) - floor_light) / (1.0f - floor_light) : _paper_black(&d, pixel);
   p->black = CLAMPF(veil, dt_bauhaus_slider_get_hard_min(g->black), dt_bauhaus_slider_get_hard_max(g->black));
 
   dt_gui_freeze_begin();
@@ -1666,7 +1703,13 @@ static void apply_auto_exposure(dt_iop_module_t *self)
   for(int c = 0; c < 3; c++)
   {
     // actually, remap in [0; 0.96] for safety
-    if(slide)
+    if(slide && d.paper)
+    {
+      // a slide printed: its brightest point's lightest channel at the log exposure x, the paper falling with it
+      const float corrected = d.density_scale * _corrected_density(&d, c, self->picked_color_max[c]);
+      RGB[c] = fast_exp10f(x - d.paper_white - d.paper_contrast * corrected);
+    }
+    else if(slide)
       RGB[c] = powf(0.96f / fast_exp10f(-(d.dyes ? _dye_density(&d, shown, c) : shown[c])), 1.0f / d.gamma);
     else
     {
@@ -1937,12 +1980,14 @@ static void _layers_toggled(GtkToggleButton *toggle, dt_iop_module_t *self)
     dt_iop_color_picker_reset(self, FALSE);
 }
 
-// The slide film list writes the paper field, which a slide reads as its film, none for any other value
+// The slide's film or print list writes the paper field, which a slide reads as its film or the paper it prints
+// on, none for any other value. A print changes what the sliders show, as the film stock does.
 static void _slide_film_callback(GtkWidget *combobox, dt_iop_module_t *self)
 {
   if(dt_gui_widgets_suppressed()) return;
   dt_iop_negadoctor_params_t *p = (dt_iop_negadoctor_params_t *)self->params;
   p->paper = (dt_iop_negadoctor_paper_t)GPOINTER_TO_INT(dt_bauhaus_combobox_get_data(combobox));
+  gui_changed(self, combobox, NULL);
   dt_dev_add_history_item(self->dev, self, TRUE, TRUE);
 }
 
@@ -2237,9 +2282,10 @@ void gui_init(dt_iop_module_t *self)
                                           "The generic paper has the papers' mean curve and the hues\n"
                                           "of their dyes, as saturated as Rec. 2020 allows."));
 
-  // a slide's film, in the paper field, which gui_changed() shows in place of the paper's section
+  // a slide's film or the paper it prints on, in the paper field, which gui_changed() shows in place of the
+  // paper's section
   g->slide_film = dt_bauhaus_combobox_new(dt_bauhaus_get_global(), DT_GUI_MODULE(self));
-  dt_bauhaus_widget_set_label(g->slide_film, N_("slide film"));
+  dt_bauhaus_widget_set_label(g->slide_film, N_("film or print"));
   dt_bauhaus_combobox_add_full(g->slide_film, _("none"), DT_BAUHAUS_COMBOBOX_ALIGN_RIGHT,
                                GINT_TO_POINTER(DT_NEGADOCTOR_PAPER_NONE), NULL, TRUE);
   const struct { const char *name; dt_iop_negadoctor_paper_t film; } slide_films[] = {
@@ -2251,14 +2297,22 @@ void gui_init(dt_iop_module_t *self)
   for(size_t k = 0; k < G_N_ELEMENTS(slide_films); k++)
     dt_bauhaus_combobox_add_full(g->slide_film, slide_films[k].name, DT_BAUHAUS_COMBOBOX_ALIGN_RIGHT,
                                  GINT_TO_POINTER(slide_films[k].film), NULL, TRUE);
-  gtk_widget_set_tooltip_text(g->slide_film, _("The film of a slide scanned under narrow RGB LEDs.\n"
+  dt_bauhaus_combobox_add_full(g->slide_film, _("Cibachrome print (approximate)"), DT_BAUHAUS_COMBOBOX_ALIGN_RIGHT,
+                               GINT_TO_POINTER(DT_NEGADOCTOR_PAPER_ILFOCHROME_CLASSIC), NULL, TRUE);
+  gtk_widget_set_tooltip_text(g->slide_film, _("The film of a slide scanned under narrow RGB LEDs,\n"
+                                               "or the paper it is printed on.\n"
                                                "Each LED reads the film in a narrow band only, and misses\n"
                                                "the part of each dye the eye sees outside it, the magenta\n"
                                                "in the red above all: the film's dyes add it back.\n"
                                                "Computed for LEDs at 665, 525 and 455 nm, from the film's\n"
                                                "published dyes: set the white balance with the neutral pickers.\n"
                                                "None for a scan under white light, which the camera's\n"
-                                               "input profile already sees as colors."));
+                                               "input profile already sees as colors.\n"
+                                               "Cibachrome, Ilfochrome Classic, is a positive paper with its own\n"
+                                               "contrast and colors. Approximate: Ilford publishes neither its curve\n"
+                                               "nor its dyes, which come from its figures and from Ilfochrome\n"
+                                               "Micrographic's dyes. Its layers read the slide much as narrow\n"
+                                               "RGB LEDs do: the print uses the scan's densities, whatever the film."));
   gtk_box_pack_start(GTK_BOX(page3), g->slide_film, FALSE, FALSE, 0);
   g_signal_connect(G_OBJECT(g->slide_film), "value-changed", G_CALLBACK(_slide_film_callback), self);
 
@@ -2468,7 +2522,7 @@ void gui_changed(dt_iop_module_t *self, GtkWidget *w, void *previous)
     GtkWidget *const print_widgets[4] = { g->D_max_section, g->D_max, g->auto_print, g->auto_print_label };
     for(int k = 0; k < 4; k++) gtk_widget_set_visible(print_widgets[k], !slide);
     gtk_widget_set_visible(g->slide_film, slide);
-    // a film leaves the paper field to the paper list's default when the film stock leaves the slide
+    // a film or print leaves the paper field to the paper list's default when the film stock leaves the slide
     if(w == g->film_stock && !slide && !_is_paper(p->paper))
       p->paper = ((const dt_iop_negadoctor_params_t *)self->default_params)->paper;
     dt_gui_freeze_begin();
