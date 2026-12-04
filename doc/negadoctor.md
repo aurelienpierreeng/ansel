@@ -415,3 +415,123 @@ figures are encoding limits: 1.856 D above the base (code 1023 − 95) and 2.046
 default of `D_max`, while the D max picker measures above the base. The only list of D max values that
 holds is one measured on one's own chain, roll by roll, which a preset of the module already keeps with
 D min and the layer calibration.
+
+## A colour slide, shown without inversion
+
+*Found on top of `9d3c1731cd`, 2026-12-04.*
+
+The film stock `DT_FILMSTOCK_SLIDE` shows the light through the slide instead of printing it:
+`exposure / (1 − black) · (10^(D_max · corrected) − black)`, where `corrected` is the density
+`_corrected_density()` already gives a negative. The density stays at a negative's scale, divided by
+`D_max`, because the pickers solve against that, and `process()` multiplies it back. `D_max` therefore
+drops out: a channel shows `T / Dmin` raised to its layer contrast and multiplied by `10^(black point · D_max)`.
+The black points become the densities shown at white. The black is a veil taken off the light, keeping the
+white. There is no D max or print wand. The paper grade is a contrast: `gamma / NEGADOCTOR_SLIDE_GRADE`
+(4, the papers' normal grade, so a film stock switched from a negative keeps its contrast) raises the light to
+its power, which scales the densities about the white. The slider shows it divided by 4. The OpenCL kernel
+takes the slide unchanged: `process_cl()` passes it the scaled coefficients and the sign folded into
+`exposure` and `black`.
+
+Most of the wands carry over without a line changed. The single neutral and the neutral pair set the same
+corrected density in every channel, which is neutral in either direction. The black point picker looks for
+the pixel transparent in all three channels, which is the white of a slide. Only the veil and exposure wands
+have a slide branch. The veil's picker compares the channels on the opposite scale, so that it finds the
+pixel the slide shows dark. The exposure picker reads the brightest point instead of the densest.
+
+Measured with `ansel-cli` on a synthetic float TIFF of known transmittances, rendered to linear Rec. 2020:
+against the identity setting, a red layer contrast of 2 squares the red (0.21404 → 0.04581). A green black
+point of 0.3 D multiplies the green by 10^0.3. A veil of 1 % gives (T − 0.01) / 0.99. A D min of 0.5
+doubles the light, clipped at 1 by the gloss at 100 %. An exposure of 0.5 halves it. OpenCL matches the
+CPU within 1.2e-7. Two negative settings, with and without a paper, render bit for bit as before the slide
+existed.
+
+What a narrow-band scan of a slide needs, simulated on top of `9d3c1731cd`, 2026-12-04, with spektrafilm's
+spectral dye densities (`channel_density`, CC BY-SA 4.0) for Provia 100F, Velvia 100, Ektachrome 100 and
+Kodachrome 64. Method: 3000 dye mixes up to 2 D around each film's D50 neutral. The colour each mix shows
+under D50, with its base as the white, is compared in CIEDE2000 with what slide mode shows from the
+densities that Gaussian LEDs of 25 nm FWHM read, taken as linear Rec. 2020. Results are mean / 95th
+percentile:
+
+| scan read as | Provia | Velvia | Ektachrome | Kodachrome |
+|---|---|---|---|---|
+| Rec. 2020 primaries, LEDs at 665 / 525 / 455 nm | 6.1 / 10.5 | 8.2 / 12.8 | 7.7 / 12.0 | 7.2 / 10.7 |
+| plus the best per-channel gains (the layer calibration) | 6.0 / 10.5 | 5.9 / 10.7 | 6.3 / 11.6 | 6.6 / 10.3 |
+| plus the film's own 3 × 3 in density | 0.7 / 1.6 | 1.3 / 2.9 | 1.0 / 2.2 | 1.2 / 2.7 |
+| plus the mean of the four 3 × 3 (mean only) | 1.7 | 3.4 | 2.6 | 4.3 |
+
+The layer calibration cannot correct a narrow-band slide scan; a 3 × 3 per film can. The red row takes
+0.3–0.4 of the green density in every film, because the eye's red sees the magenta's tail, which a 665 nm
+LED misses. A matrix does not carry from one film to another: Kodachrome's dyes are the furthest from the
+rest. With the red LED at 630 nm instead, each film's own matrix still reaches 0.7–1.3, but the matrices
+change, so they must be fitted to the LEDs actually used. A scan under white light does not need these
+matrices: the camera's input profile already sees the dyes as colours.
+
+*On top of `9d3c1731cd`, 2026-12-04.* The four films' matrices are in `_paper_density`, fitted by
+`tools/derive_negadoctor_slide_matrices.py` for those LEDs. Each row sums to 1 and the matrix acts on the
+densities the neutral wand balances, which make the film's D50 neutral read equal densities in the three
+channels. Equal densities therefore stay neutral and the neutral wands keep their meaning. With that
+constraint the fit loses almost nothing: on a second draw, Provia 0.74 / 1.75, Velvia 1.36 / 3.14,
+Ektachrome 1.08 / 2.50 and Kodachrome 1.26 / 3.09, against 5.9–6.6 / 10.4–11.7 balanced without one.
+
+A slide's film is stored in the `paper` field, as values 10 to 13 of `dt_iop_negadoctor_paper_t`. A slide
+has no paper, and a new trailing field would give version 3, which has not shipped, a third size, which
+`legacy_params()` cannot tell from the other two because it is not given the blob's size. These values have
+no `$DESCRIPTION`, so the paper list built from the params does not offer them. A list of its own, which
+only a slide shows, writes them. `_is_paper()` keeps them out of a negative's print, whose curves stop at the
+papers. When the film stock leaves the slide, the field goes back to the default paper. On the slide they
+take the place of the paper's dyes alone (`d->dyes`), after the contrast, and the kernel runs unchanged. The
+exposure wand aims the brightest channel shown through them at 0.96. Because the rows sum to 1, the exposure
+scales all three channels alike.
+
+Measured with `ansel-cli` on the synthetic TIFF, CPU and OpenCL:
+- contrast 1 renders bit for bit as the slide did before it had a contrast;
+- contrast 2 squares the light, within 1.2e-7;
+- Provia, and Kodachrome at contrast 2, match `10^-(M · D)` computed from the contrast 1 render within 1.3e-7
+  (2.1e-7 on OpenCL);
+- a colour film whose paper field holds a slide film prints bit for bit as without a paper;
+- the two negative settings still render bit for bit as before the slide existed.
+
+### Measured on a scanned IT8
+
+*On top of `9d3c1731cd`, 2026-12-04.* An IT8.7/1 target on Velvia 100 (Wolf Faust, batch N210213, its
+CGATS giving L\*a\*b\* under D50 relative to the light, film base included) was scanned with a Nikon Z6 under an
+RGB LED light, once with the three LEDs lit and once per LED, merged into a DNG (**File > Merge trichrome
+shots**; that merge, the LED correction and the flat field below come from the trichrome and flat field work,
+applied uncommitted on top for this test). The bare light was shot the same two ways. Patches were found by Argyll's `scanin` with `it8.cht`.
+The merged scan, divided by the bare light, gives channel densities that follow the target's own
+`D_RED / D_GREEN / D_BLUE` at r = 0.990–0.993 (slopes 1.01, 0.84, 0.81). The densest grey reads 2.7–2.8 D for
+3.3: flare. CIEDE2000 over the 264 colour patches, mean / 95th percentile / max, the three density gains (the
+neutral) fitted on the 24 greys:
+
+| trichrome scan | colour | greys |
+|---|---|---|
+| no matrix | 6.99 / 13.33 / 18.8 | 1.90 |
+| Velvia matrix | 2.39 / 5.15 / 7.4 | 1.17 |
+| Provia matrix | 2.78 / 5.94 / 10.2 | 1.13 |
+| free 3 × 3 fitted on all 288 patches (the bound) | 2.14 / 4.75 / 6.5 | 1.69 |
+
+The matrix fitted to the target is close to the simulated Velvia one: rows `0.666 0.315 −0.017`,
+`0.096 0.918 −0.029`, `0.005 0.020 0.904`. The simulation therefore holds on real film and LEDs, and what
+remains is the model's limit, not the matrix's: the densest saturated patches come out 2 units of chroma
+short. A veil does not help: 0.001 of the light brings the densest grey to 0.2 ΔE but raises the colours'
+mean. The `ansel-cli` export of the same scan through flat field and slide mode, with exposure 1, white
+points and veil 0 and the fitted neutral `wb_high` 0.979 / 0.997 / 0.927, gives 2.40 / 5.18 for Velvia and
+6.97 / 13.25 without a matrix: the module reproduces the model.
+
+The neutral pickers of the layer calibration, **darker neutral** on GS1 and **lighter neutral** on GS22, set
+`wb_high` to 1.000 / 1.058 / 1.013 in the GUI, as computed offline from the same patches. Exported with white
+points and veil 0 and exposure 0 EV, that gives 3.10 / 5.35 / 7.9, greys 2.95, and is 7 % dark (GS0 0.70 in
+green against 0.73). At +0.1 EV it gives 2.65, greys 2.75. The 0.25 left against the fitted neutral is the
+target's greys, which its CGATS gives warm (b\* up to +5 on the light ones, a\* down to −1.4) and the pickers
+make neutral.
+
+The shot with the three LEDs lit, read as the camera's raw colours divided by the bare light's, gives
+6.89 / 14.16 with the Velvia matrix: the sensor's crosstalk swamps it. Unmixed by the three single-LED shots
+of the bare light (as **File > Apply RGB LED correction** does), it gives 2.56 mean. On three dense magentas
+(green above 2.2 D), however, the green comes out at 0, because the leak of red and blue into it is larger than
+what is left of it. Those three reach 20–26 ΔE; without them the mean is 2.33. The trichrome scan reads
+0.005 there.
+
+White points that bring the clear base to white and neutral move the result away from the CGATS, which keeps
+the base's tint. With such a setting (0.045 / 0.065 / 0.104), the Velvia export measured 5.0 against 3.7 with
+a lower exposure. Such a setting is a rendering choice, not an error of the mode.
