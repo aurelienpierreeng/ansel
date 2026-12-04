@@ -36,3 +36,23 @@ Symbols used outside that block are the consuming `.c` file's responsibility. Se
 
 **Codecs are leaves.** A decoder converts bytes to pixels. It does not touch the database,
 the history stack, or the GUI.
+
+**A DNG's header names the byte order of its pixels.** `dt_imageio_write_dng()`
+(`imageio_dng.c`, used by the merges in `control/jobs/control_jobs.c`) writes its header in the
+machine's byte order, `II` on x86 and arm64, because the float pixels follow it as `fwrite()`
+gives them. The pixels cannot be swapped to big-endian instead: rawspeed copies 32-bit float
+samples in the machine's order whatever the header names
+(`UncompressedDecompressor::readUncompressedRaw()`), so Ansel would read them wrong, while
+tifffile and LibRaw (`uncompressed_fp_dng_load_raw()`) follow the header. The DNGs written
+before 2026-12-05 say `MM` over little-endian pixels: Ansel reads them right, other readers do
+not (tifffile on a merged DNG of 6064×4040: 8,555 NaN, values up to ±3e38). Measured on top of
+`1bc3f2f8c7`, 2026-12-05, with a 640×480 DNG written through the merge's path (a NEF's Exif blob
+in DNG mode, then Exiv2): Exiv2 keeps `II`, the 392 tags exiftool lists are those of the old
+writer but for the byte order, and rawspeed reads the same mean (0.4992) from both.
+
+**Its WhiteLevel is an integer, 1 over normalised float samples.** The DNG spec has no float
+white level: readers divide float samples by the integer. The DNGs written before 2026-12-05 hold
+0x3F800000, the bits of 1.0f, in that LONG; `imageio_rawspeed.cc` still reads that value as 1,
+but LibRaw divides by 1,065,353,216 and gets a black image. Measured 2026-12-05 with the 640×480
+DNG above: LibRaw (rawpy 0.27, LibRaw 0.22.1) reads a median of 8,175 of 16,383 from the file
+with 1, against 0 from the old one, and `ansel-cli` renders both to the same TIFF, to the bit.

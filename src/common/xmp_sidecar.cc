@@ -462,7 +462,7 @@ int dt_exif_read_blob(uint8_t **buf, const char *path, const int32_t imgid, cons
     else
       exifData["Exif.Photo.ColorSpace"] = uint16_t(0xFFFF); /* Uncalibrated */
 
-    // we don't write the orientation here for dng as it is set in dt_imageio_dng_write_tiff_header
+    // we don't write the orientation here for dng as it is set in dt_imageio_write_dng()
     // or might be defined in this blob.
     if(!dng_mode) exifData["Exif.Image.Orientation"] = uint16_t(1);
 
