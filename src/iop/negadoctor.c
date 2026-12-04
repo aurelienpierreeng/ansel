@@ -89,8 +89,8 @@ DT_MODULE_INTROSPECTION(3, dt_iop_negadoctor_params_t)
 typedef enum dt_iop_negadoctor_filmstock_t
 {
   // What kind of emulsion are we working on ?
-  DT_FILMSTOCK_NB = 0,   // $DESCRIPTION: "black and white film"
-  DT_FILMSTOCK_COLOR = 1, // $DESCRIPTION: "color film"
+  DT_FILMSTOCK_NB = 0,   // $DESCRIPTION: "black and white negative"
+  DT_FILMSTOCK_COLOR = 1, // $DESCRIPTION: "color negative"
   DT_FILMSTOCK_SLIDE = 2  // $DESCRIPTION: "color slide (no inversion)"
 } dt_iop_negadoctor_filmstock_t;
 
@@ -101,7 +101,7 @@ typedef enum dt_iop_negadoctor_version_t
   DT_NEGADOCTOR_V2 = 1  // $DESCRIPTION: "v2 (a black point per channel)"
 } dt_iop_negadoctor_version_t;
 
-// How v2 prints a color film: as the working RGB's primaries, its grade a power; the same print shown through a
+// How v2 prints a color negative: as the working RGB's primaries, its grade a power; the same print shown through a
 // paper's dyes alone; or through the paper's curve and its dyes.
 typedef enum dt_iop_negadoctor_print_t
 {
@@ -162,11 +162,11 @@ typedef struct dt_iop_negadoctor_params_t
   float black_point[4];                     /* v2 density of the blacks above the film base in each channel, as a fraction
                                                of D max: the bias and the shadows color cast in one
                                                $MIN: -1.0 $MAX: 1.0 $DEFAULT: 0.0 */
-  dt_iop_negadoctor_paper_t paper;          /* v2 color film: the paper whose dyes show the print; a slide: the slide
+  dt_iop_negadoctor_paper_t paper;          /* v2 color negative: the paper whose dyes show the print; a slide: the slide
                                                film whose dyes show its LED scan, or Ilfochrome Classic to print it
                                                on, none for any other value
                                                $DEFAULT: DT_NEGADOCTOR_PAPER_KODAK_ENDURA_PREMIER $DESCRIPTION: "paper" */
-  dt_iop_negadoctor_print_t print;          /* v2 color film: without a paper, through its dyes alone, or its curve and dyes
+  dt_iop_negadoctor_print_t print;          /* v2 color negative: without a paper, through its dyes alone, or its curve and dyes
                                                $DEFAULT: DT_NEGADOCTOR_PRINT_PAPER $DESCRIPTION: "paper profile" */
 } dt_iop_negadoctor_params_t;
 
@@ -572,7 +572,7 @@ static inline gboolean _is_paper(const dt_iop_negadoctor_paper_t paper)
   return paper > DT_NEGADOCTOR_PAPER_NONE && paper < DT_NEGADOCTOR_SLIDE_FUJICHROME_PROVIA_100F;
 }
 
-// Whether v2 shows this color film through a paper's dyes
+// Whether v2 shows this color negative through a paper's dyes
 static inline gboolean _paper_dyes(const dt_iop_negadoctor_params_t *const p)
 {
   return p->version == DT_NEGADOCTOR_V2 && p->film_stock == DT_FILMSTOCK_COLOR && p->print != DT_NEGADOCTOR_PRINT_NONE
@@ -594,7 +594,7 @@ static inline gboolean _slide_print(const dt_iop_negadoctor_params_t *const p)
   return p->film_stock == DT_FILMSTOCK_SLIDE && p->paper == DT_NEGADOCTOR_PAPER_ILFOCHROME_CLASSIC;
 }
 
-// Whether v2 prints this color film on a paper, through its curve and its dyes. With the paper's primaries
+// Whether v2 prints this color negative on a paper, through its curve and its dyes. With the paper's primaries
 // alone, the print is made as without a paper, its grade a power and its gloss, and only its dyes show it.
 static inline gboolean _paper_mode(const dt_iop_negadoctor_params_t *const p)
 {
@@ -671,7 +671,7 @@ static void _data_from_params(const dt_iop_negadoctor_params_t *const p, dt_iop_
   // v1 always does, -1 drops them, +1 doubles their power
   d->color_gamma = (p->version == DT_NEGADOCTOR_V2) ? d->gamma * (1.0f + p->offset) : d->gamma;
 
-  // a paper's curve and dyes in v2 on color film, or its dyes alone; a black and white film keeps its toning.
+  // a paper's curve and dyes in v2 on a color negative, or its dyes alone; a black and white negative keeps its toning.
   // A slide's film dyes take the paper's dyes' place, after its contrast; a slide printed takes the paper's.
   const gboolean slide_print = _slide_print(p);
   d->paper = _paper_mode(p);
@@ -957,7 +957,7 @@ void init_presets(dt_iop_module_so_t *self)
                                                                  .print = DT_NEGADOCTOR_PRINT_PAPER };
 
 
-  dt_gui_presets_add_generic(_("color film"), self->op,
+  dt_gui_presets_add_generic(_("color negative"), self->op,
                              self->version(), &tmp, sizeof(tmp), 1);
 
   dt_iop_negadoctor_params_t tmq = (dt_iop_negadoctor_params_t){ .film_stock = DT_FILMSTOCK_NB,
@@ -973,7 +973,7 @@ void init_presets(dt_iop_module_so_t *self)
                                                                  .version = DT_NEGADOCTOR_V2 };
 
 
-  dt_gui_presets_add_generic(_("black and white film"), self->op,
+  dt_gui_presets_add_generic(_("black and white negative"), self->op,
                              self->version(), &tmq, sizeof(tmq), 1);
 
   // the light through the slide as it is, at contrast 1 and without its film's dyes, which an LED scan picks:
@@ -2257,7 +2257,7 @@ void gui_init(dt_iop_module_t *self)
   GtkWidget *page3 = self->gui->widget = dt_ui_notebook_page(g->notebook, N_("print properties"), NULL);
 
   // the paper first: it decides what the sliders below do, which of them show and what the wand aims for.
-  // Only v2's color film prints on one, and gui_changed() hides the section otherwise.
+  // Only v2's color negative prints on one, and gui_changed() hides the section otherwise.
   g->paper_section = dt_ui_section_label_new(_("Virtual paper properties"));
   gtk_box_pack_start(GTK_BOX(page3), g->paper_section, FALSE, FALSE, 0);
 
@@ -2505,7 +2505,7 @@ void gui_changed(dt_iop_module_t *self, GtkWidget *w, void *previous)
     _auto_print_tooltip_update(g, !v1);
   }
 
-  // a paper prints only v2's color film, and only when the print goes through it
+  // a paper prints only v2's color negative, and only when the print goes through it
   if(IS_NULL_PTR(w) || w == g->version || w == g->film_stock || w == g->print)
   {
     const gboolean color_v2 = p->version == DT_NEGADOCTOR_V2 && p->film_stock == DT_FILMSTOCK_COLOR;

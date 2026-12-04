@@ -33,7 +33,7 @@ expression as `process()`. A picker that rebuilds the formula from the params by
 the render. The exposure picker used to leave `wb_high` out of the black point term, an error of
 `(wb_high[c] − 1) · B[c]` in corrected density, nil only with `wb_high` at 1: replayed on the module
 input of 20250921_0007 (v2, bias 0.135) with `wb_high` 1/1.1/1.25, its densest pixel printed at 0.953
-instead of 0.96, and at 0.96 once the term is in. On black and white film,
+instead of 0.96, and at 0.96 once the term is in. On a black and white negative,
 every picker used the three `Dmin` components that the Dmin picker stores, while the render uses only
 the first. Measured on 2026-11-12, on top of `6a9005ef9c`, by replaying both versions in Python on a
 black and white pick with `Dmin` stored as (1, 0.45, 0.25): with the D max picker built from the
@@ -274,7 +274,7 @@ that line.
 *On top of `8d9a4a2c83`, 2026-12-03; Ultra Endura, Ektacolor Edge and the generic paper on top of the same commit,
 2026-12-03.*
 
-In v2 on color film, `paper profile` (the `print` param) chooses how the print is made, and `paper` which paper:
+In v2 on a color negative, `paper profile` (the `print` param) chooses how the print is made, and `paper` which paper:
 
 - **none (working RGB primaries)**: the print above, its grade a power, its channels the working RGB's primaries.
 - **paper primaries only**: the same print, then the paper's dyes alone, before the gloss.
@@ -488,7 +488,7 @@ Measured with `ansel-cli` on the synthetic TIFF, CPU and OpenCL:
 - contrast 2 squares the light, within 1.2e-7;
 - Provia, and Kodachrome at contrast 2, match `10^-(M · D)` computed from the contrast 1 render within 1.3e-7
   (2.1e-7 on OpenCL);
-- a colour film whose paper field holds a slide film prints bit for bit as without a paper;
+- a colour negative whose paper field holds a slide film prints bit for bit as without a paper;
 - the two negative settings still render bit for bit as before the slide existed.
 
 ### Measured on a scanned IT8
