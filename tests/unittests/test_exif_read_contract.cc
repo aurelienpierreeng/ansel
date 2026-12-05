@@ -1189,6 +1189,81 @@ static void test_generic_read_keeps_exif_rating_when_xmp_rating_is_malformed()
   assert_int_equal(dt_image_get_xmp_rating(&image), 4);
 }
 
+static void test_color_calibration_requires_complete_matrix()
+{
+#if EXIV2_TEST_VERSION(0, 27, 4)
+  const int calibration_count = 3;
+#else
+  const int calibration_count = 2;
+#endif
+  // Exercise each numbered pair, including a present illuminant with no usable matrix.
+  for(int number = 1; number <= calibration_count; ++number)
+  {
+    Exiv2::ExifData data;
+    float matrix[9] = { NAN };
+    const std::string suffix = std::to_string(number);
+    const std::string matrix_key = "Exif.Image.ColorMatrix" + suffix;
+    const std::string illuminant_key = "Exif.Image.CalibrationIlluminant" + suffix;
+    data[illuminant_key] = uint16_t(DT_LS_D65);
+    assert_int_equal(_exif_read_color_calibration(data, number, matrix), DT_LS_Unknown);
+    assert_true(isnan(matrix[0]));
+
+    data[matrix_key] = "1/1 0/1";
+    assert_int_equal(_exif_read_color_calibration(data, number, matrix), DT_LS_Unknown);
+    assert_true(isnan(matrix[0]));
+
+    data[matrix_key] = "2/1 0/1 0/1 0/1 2/1 0/1 0/1 0/1 2/1";
+    assert_int_equal(_exif_read_color_calibration(data, number, matrix), DT_LS_D65);
+    assert_float_equal(matrix[0], 2.0f, 1e-6);
+    assert_float_equal(matrix[8], 2.0f, 1e-6);
+
+    data.erase(data.findKey(Exiv2::ExifKey(illuminant_key)));
+    assert_int_equal(_exif_read_color_calibration(data, number, matrix), DT_LS_Unknown);
+    assert_float_equal(matrix[0], 2.0f, 1e-6);
+  }
+}
+
+static void test_color_matrix_preserves_selection_and_unknown_fallback()
+{
+  const float below_weight = (1.0f / 6500 - 1.0f / 7500) / (1.0f / 5000 - 1.0f / 7500);
+  const struct
+  {
+    dt_dng_illuminant_t first;
+    dt_dng_illuminant_t second;
+    float expected;
+  } cases[] = {
+    { DT_LS_Unknown, DT_LS_Unknown, 2.0f },
+    { DT_LS_Other, DT_LS_Unknown, 4.0f },
+    { DT_LS_Other, DT_LS_Other, NAN },
+    { DT_LS_D50, DT_LS_Unknown, 2.0f },
+    { DT_LS_Unknown, DT_LS_D75, 4.0f },
+    { DT_LS_D65, DT_LS_D75, 2.0f },
+    { DT_LS_D50, DT_LS_D75, below_weight * 2.0f + (1.0f - below_weight) * 4.0f },
+  };
+  // Check known-temperature selection separately from the legacy unknown-illuminant fallback.
+  for(const auto &sample : cases)
+  {
+    dt_image_t image;
+    dt_image_init(&image);
+    Exiv2::ExifData data;
+    data["Exif.Image.ColorMatrix1"] = "2/1 0/1 0/1 0/1 2/1 0/1 0/1 0/1 2/1";
+    data["Exif.Image.ColorMatrix2"] = "4/1 0/1 0/1 0/1 4/1 0/1 0/1 0/1 4/1";
+    data["Exif.Image.CalibrationIlluminant1"] = uint16_t(sample.first);
+    data["Exif.Image.CalibrationIlluminant2"] = uint16_t(sample.second);
+    _exif_decode_color_matrix(&image, data);
+    if(isnan(sample.expected))
+    {
+      assert_true(isnan(image.d65_color_matrix[0]));
+      continue;
+    }
+    for(int i = 0; i < 9; ++i)
+    {
+      const float expected = i % 4 == 0 ? sample.expected : 0.0f;
+      assert_float_equal(image.d65_color_matrix[i], expected, 1e-6);
+    }
+  }
+}
+
 static void test_scratch_exif_preserves_camera_fields()
 {
   dt_image_t image;
@@ -1253,7 +1328,11 @@ int main(int argc, char *argv[])
   if(!IS_NULL_PTR(source)) g_object_unref(source);
   dt_free(cameras);
   if(copied) dt_loc_init_datadir(nullptr, fixture.rawspeed_datadir);
-  const std::array<CMUnitTest, 26> tests = { {
+  const std::array<CMUnitTest, 28> tests = { {
+      cmocka_unit_test_setup_teardown(run_cmocka_test<test_color_calibration_requires_complete_matrix>,
+                                      run_cmocka_fixture<setup_fixture>, run_cmocka_fixture<teardown_fixture>),
+      cmocka_unit_test_setup_teardown(run_cmocka_test<test_color_matrix_preserves_selection_and_unknown_fallback>,
+                                      run_cmocka_fixture<setup_fixture>, run_cmocka_fixture<teardown_fixture>),
       cmocka_unit_test_setup_teardown(run_cmocka_test<test_no_argument_integer_result_is_logged_then_called_once>,
                                       run_cmocka_fixture<setup_fixture>, run_cmocka_fixture<teardown_fixture>),
       cmocka_unit_test_setup_teardown(run_cmocka_test<test_scratch_exif_preserves_camera_fields>,

@@ -1838,44 +1838,43 @@ static void _exif_normalize_lens_name(dt_image_t *img, Exiv2::ExifData &exifData
 }
 
 /**
+ * Read one numbered DNG calibration, accepting its illuminant only when the
+ * corresponding matrix has all nine coefficients.
+ */
+static dt_dng_illuminant_t _exif_read_color_calibration(Exiv2::ExifData &exifData, const int number,
+                                                     float *matrix)
+{
+  const std::string suffix = std::to_string(number);
+  const auto calibration = exifData.findKey(Exiv2::ExifKey("Exif.Image.ColorMatrix" + suffix));
+  if(calibration == exifData.end() || calibration->count() != 9) return DT_LS_Unknown;
+
+  // Read the nine XYZ-to-camera coefficients without changing their stored order.
+  for(int i = 0; i < 9; ++i) matrix[i] = calibration->toFloat(i);
+  Exiv2::ExifData::const_iterator pos;
+  if(dt_exif_read_exif_tag(exifData, &pos, "Exif.Image.CalibrationIlluminant" + suffix))
+    return (dt_dng_illuminant_t)pos->toLong();
+  return DT_LS_Unknown;
+}
+
+/**
  * Decode DNG color calibration by interpolating the unadapted camera matrices
  * around D65 in inverse-temperature space.
  */
 static void _exif_decode_color_matrix(dt_image_t *img, Exiv2::ExifData &exifData)
 {
-  Exiv2::ExifData::const_iterator pos;
   {
     float colmatrix[3][12];
     colmatrix[0][0] = colmatrix[1][0] = colmatrix[2][0] = NAN;
     dt_dng_illuminant_t illu[3] = { DT_LS_Unknown, DT_LS_Unknown, DT_LS_Unknown };
     img->d65_color_matrix[0] = NAN; // make sure for later testing
 
-    Exiv2::ExifData::const_iterator cm1_pos = exifData.findKey(Exiv2::ExifKey("Exif.Image.ColorMatrix1"));
-    if((cm1_pos != exifData.end()) && (cm1_pos->count() == 9))
-    {
-      for(int i = 0; i < 9; i++) colmatrix[0][i] = cm1_pos->toFloat(i);
-
-      if(FIND_EXIF_TAG("Exif.Image.CalibrationIlluminant1")) illu[0] = (dt_dng_illuminant_t)pos->toLong();
-    }
-
-    Exiv2::ExifData::const_iterator cm2_pos = exifData.findKey(Exiv2::ExifKey("Exif.Image.ColorMatrix2"));
-    if((cm2_pos != exifData.end()) && (cm2_pos->count() == 9))
-    {
-      for(int i = 0; i < 9; i++) colmatrix[1][i] = cm2_pos->toFloat(i);
-
-      if(FIND_EXIF_TAG("Exif.Image.CalibrationIlluminant2")) illu[1] = (dt_dng_illuminant_t)pos->toLong();
-    }
+    illu[0] = _exif_read_color_calibration(exifData, 1, colmatrix[0]);
+    illu[1] = _exif_read_color_calibration(exifData, 2, colmatrix[1]);
 
     // So far the Exif.Image.CalibrationIlluminant3 tag and friends have not been implemented and there are no
     // images to test
 #if EXIV2_TEST_VERSION(0, 27, 4)
-    Exiv2::ExifData::const_iterator cm3_pos = exifData.findKey(Exiv2::ExifKey("Exif.Image.ColorMatrix3"));
-    if((cm3_pos != exifData.end()) && (cm3_pos->count() == 9))
-    {
-      for(int i = 0; i < 9; i++) colmatrix[2][i] = cm3_pos->toFloat(i);
-
-      if(FIND_EXIF_TAG("Exif.Image.CalibrationIlluminant3")) illu[2] = (dt_dng_illuminant_t)pos->toLong();
-    }
+    illu[2] = _exif_read_color_calibration(exifData, 3, colmatrix[2]);
 #endif
 
     /* Build the XYZ(D65) -> camera matrix the rest of the tree expects from the ColorMatrixN
@@ -1912,19 +1911,19 @@ static void _exif_decode_color_matrix(dt_image_t *img, Exiv2::ExifData &exifData
     // No usable illuminant: take the first matrix of unknown illuminant as D65 (dt < 3.8
     // behaviour). Without any, d65_color_matrix stays NAN and colorin falls back on its own.
     int unknown = -1;
-    if(lo < 0)
-      for(int i = 0; i < 3; ++i)
-        if(illu[i] == DT_LS_Unknown && !isnan(colmatrix[i][0]))
-        {
-          unknown = i;
-          break;
-        }
+    // Search only when no temperature-bearing calibration was selected.
+    for(int i = 0; lo < 0 && i < 3; ++i)
+      if(illu[i] == DT_LS_Unknown && !isnan(colmatrix[i][0]))
+      {
+        unknown = i;
+        break;
+      }
 
     if(lo >= 0)
       for(int i = 0; i < 9; i++)
         img->d65_color_matrix[i] = w * colmatrix[lo][i] + (1.0f - w) * colmatrix[hi][i];
     else if(unknown >= 0)
-      for(int i = 0; i < 9; i++) img->d65_color_matrix[i] = colmatrix[unknown][i];
+      memcpy(img->d65_color_matrix, colmatrix[unknown], sizeof(img->d65_color_matrix));
 
     // matrices numbered from 1 as in the tags, 0 for none
     dt_print(DT_DEBUG_IMAGEIO,
