@@ -1200,25 +1200,25 @@ static void test_color_calibration_requires_complete_matrix()
   for(int number = 1; number <= calibration_count; ++number)
   {
     Exiv2::ExifData data;
-    float matrix[9] = { NAN };
+    std::array<float, 9> matrix = { NAN };
     const std::string suffix = std::to_string(number);
     const std::string matrix_key = "Exif.Image.ColorMatrix" + suffix;
     const std::string illuminant_key = "Exif.Image.CalibrationIlluminant" + suffix;
     data[illuminant_key] = uint16_t(DT_LS_D65);
-    assert_int_equal(_exif_read_color_calibration(data, number, matrix), DT_LS_Unknown);
+    assert_int_equal(_exif_read_color_calibration(data, number, matrix.data()), DT_LS_Unknown);
     assert_true(isnan(matrix[0]));
 
     data[matrix_key] = "1/1 0/1";
-    assert_int_equal(_exif_read_color_calibration(data, number, matrix), DT_LS_Unknown);
+    assert_int_equal(_exif_read_color_calibration(data, number, matrix.data()), DT_LS_Unknown);
     assert_true(isnan(matrix[0]));
 
     data[matrix_key] = "2/1 0/1 0/1 0/1 2/1 0/1 0/1 0/1 2/1";
-    assert_int_equal(_exif_read_color_calibration(data, number, matrix), DT_LS_D65);
+    assert_int_equal(_exif_read_color_calibration(data, number, matrix.data()), DT_LS_D65);
     assert_float_equal(matrix[0], 2.0f, 1e-6);
     assert_float_equal(matrix[8], 2.0f, 1e-6);
 
     data.erase(data.findKey(Exiv2::ExifKey(illuminant_key)));
-    assert_int_equal(_exif_read_color_calibration(data, number, matrix), DT_LS_Unknown);
+    assert_int_equal(_exif_read_color_calibration(data, number, matrix.data()), DT_LS_Unknown);
     assert_float_equal(matrix[0], 2.0f, 1e-6);
   }
 }
@@ -1226,12 +1226,13 @@ static void test_color_calibration_requires_complete_matrix()
 static void test_color_matrix_preserves_selection_and_unknown_fallback()
 {
   const float below_weight = (1.0f / 6500 - 1.0f / 7500) / (1.0f / 5000 - 1.0f / 7500);
-  const struct
+  struct calibration_case_t
   {
     dt_dng_illuminant_t first;
     dt_dng_illuminant_t second;
     float expected;
-  } cases[] = {
+  };
+  const std::array<calibration_case_t, 7> cases = {{
     { DT_LS_Unknown, DT_LS_Unknown, 2.0f },
     { DT_LS_Other, DT_LS_Unknown, 4.0f },
     { DT_LS_Other, DT_LS_Other, NAN },
@@ -1239,7 +1240,7 @@ static void test_color_matrix_preserves_selection_and_unknown_fallback()
     { DT_LS_Unknown, DT_LS_D75, 4.0f },
     { DT_LS_D65, DT_LS_D75, 2.0f },
     { DT_LS_D50, DT_LS_D75, below_weight * 2.0f + (1.0f - below_weight) * 4.0f },
-  };
+  }};
   // Check known-temperature selection separately from the legacy unknown-illuminant fallback.
   for(const auto &sample : cases)
   {
