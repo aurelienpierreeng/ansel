@@ -128,7 +128,7 @@ static int _preview_count = 0;
 * Forward declaration*/
 static void _preview_redraw(gpointer instance, gpointer user_data);
 
-static void _preview_window_store_geometry(GtkWidget *dialog);
+static void _preview_window_store_geometry(GtkWidget *dialog, const dt_preview_window_t *preview);
 
 /* ============================================================================
  * GEOMETRY PERSISTENCE
@@ -146,7 +146,7 @@ static void _preview_window_store_geometry(GtkWidget *dialog);
  * CRITICAL FIX: Previously, the maximized early-return skipped setting
  * valid = TRUE, causing the next spawn to lose all placement state.
  */
-static void _preview_window_store_geometry(GtkWidget *dialog)
+static void _preview_window_store_geometry(GtkWidget *dialog, const dt_preview_window_t *preview)
 {
   GdkWindow *gdk_win = gtk_widget_get_window(dialog);
   if(!IS_NULL_PTR(gdk_win))
@@ -155,11 +155,10 @@ static void _preview_window_store_geometry(GtkWidget *dialog)
     _preview_geometry.session_monitor = gdk_display_get_monitor_at_window(display, gdk_win);
   }
 
-  if(_preview_geometry.is_maximized)
+  /* Use the window's own maximized flag, never the global one, so a stale
+   * global value cannot misclassify a normal window as maximized. */
+  if(preview->maximized)
   {
-    /* Even though position/size are meaningless while maximized, we must
-     * mark the state as valid so the next spawn knows to restore maximized
-     * mode on the correct monitor. */
     _preview_geometry.valid = TRUE;
     return;
   }
@@ -176,13 +175,21 @@ static void _preview_window_store_geometry(GtkWidget *dialog)
 static gboolean _preview_window_state_changed(GtkWidget *dialog, GdkEventWindowState *event, gpointer user_data)
 {
   dt_preview_window_t *preview = (dt_preview_window_t *)user_data;
-  GdkWindow *gdk_win = gtk_widget_get_window(dialog);
 
+  /* Track the maximized flag on the window itself unconditionally — it is
+   * per-window state and other code may read it. */
   preview->maximized = (event->new_window_state & GDK_WINDOW_STATE_MAXIMIZED) != 0;
+
+  /* Only the most recently opened preview owns the global restore slot.
+   * Without this gate, clicking a background preview (which fires this
+   * handler for the FOCUSED state change) would overwrite the remembered
+   * monitor/maximized state, so the next spawn would inherit the wrong
+   * window's geometry. */
+  if(preview != _last_opened_preview) return FALSE;
+
   _preview_geometry.is_maximized = preview->maximized;
 
-  /* Update monitor identity on every state change — the window may have
-   * been dragged to a different monitor before being maximized. */
+  GdkWindow *gdk_win = gtk_widget_get_window(dialog);
   if(!IS_NULL_PTR(gdk_win))
   {
     GdkDisplay *display = gtk_widget_get_display(dialog);
@@ -265,7 +272,7 @@ static void _preview_window_prepare_close(GtkWidget *dialog, dt_preview_window_t
 
   if(preview == _last_opened_preview)
   {
-    _preview_window_store_geometry(dialog);
+    _preview_window_store_geometry(dialog, preview);
     _last_opened_preview = preview->prev_preview;
     if(!IS_NULL_PTR(_last_opened_preview) && !IS_NULL_PTR(_last_opened_preview->dialog))
       gtk_window_present_with_time(GTK_WINDOW(_last_opened_preview->dialog), gtk_get_current_event_time());
