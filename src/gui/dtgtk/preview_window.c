@@ -124,7 +124,10 @@ static dt_preview_window_geometry_t _preview_geometry = { 0 };
 static dt_preview_window_t *_last_opened_preview = NULL;
 static int _preview_count = 0;
 
-void _preview_redraw(gpointer instance, int signal, gpointer user_data);
+/*signature compatible with VOID__VOID
+* Forward declaration*/
+static void _preview_redraw(gpointer instance, gpointer user_data);
+
 static void _preview_window_store_geometry(GtkWidget *dialog);
 
 /* ============================================================================
@@ -291,8 +294,9 @@ static void _preview_window_prepare_close(GtkWidget *dialog, dt_preview_window_t
 static void _preview_window_destroy(GtkWidget *dialog, gpointer user_data)
 {
   dt_preview_window_t *preview = (dt_preview_window_t *)user_data;
-  _preview_window_prepare_close(dialog, preview);
-
+  // Disconnect from DARKROOM_UI_CHANGED before freeing: otherwise the handler keeps
+  // firing with a dangling `preview` pointer and crashes on the next UI change
+  // (e.g. moving the border-size slider).
   DT_DEBUG_CONTROL_SIGNAL_DISCONNECT(dt_control_signal_get_global(), G_CALLBACK(_preview_redraw), preview);
 
   /* Disconnect both monitor handlers separately (they were split to handle
@@ -354,11 +358,16 @@ static void _preview_window_size_allocate(GtkWidget *widget, GtkAllocation *allo
   preview->width = allocation->width;
   preview->height = allocation->height;
 
+  /* The async fetcher can stop its current pixelpipe through the request-owned
+   * shutdown flag. Trigger that as soon as the popup size changes so we don't
+   * keep rendering a surface for an obsolete allocation. */
   dt_view_image_surface_fetcher_invalidate(&preview->fetcher, &preview->surface);
   gtk_widget_queue_draw(widget);
 }
 
-static void _colormanage_ui_color(const float L, const float a, const float b, dt_aligned_pixel_t RGB)
+// TODO: we color-manage the preview window assuming it sits on the same screen as the main window
+// Will need to grab the color profile of the actual monitor where it sits.
+void _colormanage_ui_color(const float L, const float a, const float b, dt_aligned_pixel_t RGB)
 {
   dt_aligned_pixel_t Lab = { L, a, b, 1.f };
   dt_aligned_pixel_t XYZ = { 0.f, 0.f, 0.f, 1.f };
@@ -377,6 +386,7 @@ _thumb_draw_image(GtkWidget *widget, cairo_t *cr, gpointer user_data)
   int w = gtk_widget_get_allocated_width(widget);
   int h = gtk_widget_get_allocated_height(widget);
 
+  // Paint background
   dt_aligned_pixel_t bg_color;
   _colormanage_ui_color((float)dt_conf_get_int("display/brightness"), 0.f, 0.f, bg_color);
 
@@ -387,11 +397,14 @@ _thumb_draw_image(GtkWidget *widget, cairo_t *cr, gpointer user_data)
   w -= 2 * borders;
   h -= 2 * borders;
 
+  // FIXME: this gets the color-managed image surface using the color profile of the monitor
+  // where the main window sits. Need to detect the monitor of the preview window instead.
   const dt_view_surface_value_t res =
       dt_view_image_get_surface_async(&preview->fetcher, preview->imgid, w, h, &preview->surface, widget, 0);
 
   if(!IS_NULL_PTR(preview->surface) && res == DT_VIEW_SURFACE_OK)
   {
+    // The image is immediately available
     int width = cairo_image_surface_get_width(preview->surface);
     int height = cairo_image_surface_get_height(preview->surface);
     double sx = 1.0, sy = 1.0;
@@ -399,16 +412,19 @@ _thumb_draw_image(GtkWidget *widget, cairo_t *cr, gpointer user_data)
     const double logical_width = width / sx;
     const double logical_height = height / sy;
 
+    // we draw the image
     cairo_save(cr);
     double x_offset = (w - logical_width) / 2. + borders;
     double y_offset = (h - logical_height) / 2. + borders;
     cairo_set_source_surface(cr, preview->surface, x_offset, y_offset);
 
+    // get the transparency value
     GdkRGBA im_color;
     GtkStyleContext *context = gtk_widget_get_style_context(widget);
     gtk_style_context_get_color(context, gtk_widget_get_state_flags(widget), &im_color);
     cairo_paint_with_alpha(cr, im_color.alpha);
 
+    // and eventually the image border
     gtk_render_frame(context, cr, borders, borders, w, h);
     cairo_restore(cr);
   }
@@ -422,7 +438,8 @@ _thumb_draw_image(GtkWidget *widget, cairo_t *cr, gpointer user_data)
 
   return TRUE;
 }
-void _preview_redraw(G_GNUC_UNUSED gpointer instance, G_GNUC_UNUSED int signal, gpointer user_data)
+/* Definition, compatible with VOID__VOID*/
+static void _preview_redraw(gpointer instance __attribute__((unused)), gpointer user_data)
 {
   dt_preview_window_t *preview = (dt_preview_window_t *)user_data;
   if(!IS_NULL_PTR(preview) && !IS_NULL_PTR(preview->area))
