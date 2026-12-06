@@ -528,28 +528,24 @@ static void _apply_window_placement(GtkWindow *window, const dt_preview_window_g
   const gboolean is_wayland = _preview_backend_is_wayland();
 
   if(geo->valid && geo->is_maximized)
-  {
-    /* --- MAXIMIZED RESTORATION --- */
-
-    /* Both backends nudge the center onto the target monitor: on X11/Win32/
-     * Quartz this guarantees the WM maximizes on the right output; on Wayland
-     * it is the only available placement hint before the maximize request. */
-    const int cx = geometry.x + geometry.width / 2;
-    const int cy = geometry.y + geometry.height / 2;
-    gtk_window_move(window, cx, cy);
-    gtk_window_set_default_size(window, geometry.width, geometry.height);
-    /* NOTE: gtk_window_maximize() is called by the caller AFTER show_all(),
-     * because maximizing before mapping can cause the WM to ignore the
-     * monitor assignment on some backends (particularly X11 WMs). */
-  }
+{
+  /* --- MAXIMIZED RESTORATION ---
+   * Place the top-left at the monitor origin so that, with the default size
+   * set to the full monitor geometry, the window exactly overlays the target
+   * monitor. Its center is then the monitor center — unambiguously on the
+   * intended output. (Placing the top-left at the monitor center instead, as
+   * an earlier version did, pushed the window's center onto the bottom-right
+   * seam and let the WM maximize onto the neighbouring monitor.) */
+  gtk_window_move(window, geometry.x, geometry.y);
+  gtk_window_set_default_size(window, geometry.width, geometry.height);
+}
   else if(geo->valid)
   {
     /* --- NORMAL (RESTORED) WINDOW --- */
 
     if(is_wayland)
     {
-      /* Wayland: gtk_window_move() is a no-op for top-level surfaces.
-       * We can only control the size. The compositor decides placement. */
+    /*The compositor decides placement; we restore only the dimensions. */
       gtk_window_set_default_size(window, geo->width, geo->height);
     }
     else
