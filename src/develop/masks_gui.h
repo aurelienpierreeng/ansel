@@ -703,6 +703,9 @@ void dt_masks_gui_form_test_create(dt_masks_form_t *form, dt_masks_form_gui_t *g
  */
 void dt_masks_gui_form_save_creation(dt_develop_t *dev, struct dt_iop_module_t *module, dt_masks_form_t *form,
                                      dt_masks_form_gui_t *gui);
+
+/** @brief Append the shapes of @p grp, its subgroups flattened, to @p dest_grp: the group the image shows.
+ * A member with DT_MASKS_STATE_HIDDEN is left out, with everything it holds. */
 void dt_masks_group_ungroup(dt_develop_t *dev, dt_masks_form_t *dest_grp, dt_masks_form_t *grp);
 void dt_masks_group_update_name(dt_iop_module_t *module);
 dt_masks_form_group_t *dt_masks_group_add_form(dt_develop_t *dev, dt_masks_form_t *grp, dt_masks_form_t *form);
@@ -732,6 +735,11 @@ dt_masks_form_group_t *dt_masks_group_add_form_with_state(dt_develop_t *dev, dt_
 
 /** allow to select a shape inside an iop */
 void dt_masks_select_form(dt_develop_t *dev, struct dt_iop_module_t *module, dt_masks_form_t *sel);
+
+/** Select a member of the group shown on the image, as a click on it does, without telling the module:
+ *  the module asks. Every other part of the shape stops being selected or dragged.
+ *  @return FALSE when no group is shown or the shape is not one of its members. */
+gboolean dt_masks_gui_select_member(dt_develop_t *dev, int formid);
 
 /** utils for selecting the source of a clone mask while creating it */
 void dt_masks_set_source_pos_initial_state(dt_masks_form_gui_t *gui, const uint32_t state);

@@ -2356,28 +2356,9 @@ gboolean dt_masks_form_exit_creation(dt_iop_module_t *module, dt_masks_form_gui_
 
       if(last_formid > 0 && !IS_NULL_PTR(dev) && !IS_NULL_PTR(dev->form_gui))
       {
-        dt_masks_form_gui_t *current_gui = dev->form_gui;
-        dt_masks_form_t *visible_form = dt_masks_get_visible_form(dev);
-        const int selected_index = dt_masks_group_index_from_formid(visible_form, last_formid);
-        if(selected_index >= 0)
-        {
-          // The displayed overlay is the module group; select the last completed
-          // form inside that group once creation is closed.
-          current_gui->group_selected = selected_index;
-          current_gui->form_selected = TRUE;
-          // reset other variables
-          current_gui->border_selected = FALSE;
-          current_gui->source_selected = FALSE;
-          current_gui->node_selected = FALSE;
-          current_gui->handle_selected = FALSE;
-          current_gui->seg_selected = FALSE;
-          current_gui->handle_border_selected = FALSE;
-          current_gui->node_selected_idx = -1;
-          current_gui->form_dragging = FALSE;
-          current_gui->source_dragging = FALSE;
-          current_gui->form_rotating = FALSE;
-          current_gui->pivot_selected = FALSE;
-        }
+        // The displayed overlay is the module group; select the last completed
+        // form inside that group once creation is closed.
+        dt_masks_gui_select_member(dev, last_formid);
       }
     }
     else if(last_formid > 0)
@@ -5405,6 +5386,8 @@ void dt_masks_group_ungroup(dt_develop_t *dev, dt_masks_form_t *dest_group, dt_m
   for(GList *group_node = group_form->points; group_node; group_node = g_list_next(group_node))
   {
     dt_masks_form_group_t *group_entry = (dt_masks_form_group_t *)group_node->data;
+    // the flat group is what the image shows: a hidden member stays out of it, with all it holds
+    if(group_entry->state & DT_MASKS_STATE_HIDDEN) continue;
     dt_masks_form_t *mask_form = dt_masks_get_from_id(dev, group_entry->formid);
     if(mask_form)
     {
@@ -5572,6 +5555,30 @@ void dt_masks_select_form(dt_develop_t *dev, struct dt_iop_module_t *module, dt_
 
   if(!IS_NULL_PTR(module) && module->masks_selection_changed)
     module->masks_selection_changed(module, selected_formid);
+}
+
+gboolean dt_masks_gui_select_member(dt_develop_t *dev, const int formid)
+{
+  if(IS_NULL_PTR(dev) || IS_NULL_PTR(dev->form_gui)) return FALSE;
+  const int selected_index = dt_masks_group_index_from_formid(dt_masks_get_visible_form(dev), formid);
+  if(selected_index < 0) return FALSE;
+
+  dt_masks_form_gui_t *gui = dev->form_gui;
+  gui->group_selected = selected_index;
+  gui->form_selected = TRUE;
+  gui->border_selected = FALSE;
+  gui->source_selected = FALSE;
+  gui->node_selected = FALSE;
+  gui->handle_selected = FALSE;
+  gui->seg_selected = FALSE;
+  gui->handle_border_selected = FALSE;
+  gui->node_selected_idx = -1;
+  gui->form_dragging = FALSE;
+  gui->source_dragging = FALSE;
+  gui->form_rotating = FALSE;
+  gui->pivot_selected = FALSE;
+  dt_control_queue_redraw_center();
+  return TRUE;
 }
 
 /**

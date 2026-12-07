@@ -2160,28 +2160,7 @@ static void _blendop_masks_group_selection_changed(GtkTreeSelection *selection, 
   dt_dev_masks_selection_change(module->dev, module, formid, FALSE);
 
   // Mark the selected shape as active in the central mask GUI state.
-  if(module->dev && module->dev->form_gui)
-  {
-    gui = module->dev->form_gui;
-    visible_form = dt_masks_get_visible_form(module->dev);
-    const int selected_index = dt_masks_group_index_from_formid(visible_form, formid);
-    if(selected_index >= 0)
-    {
-      gui->group_selected = selected_index;
-      gui->form_selected = TRUE;
-      gui->border_selected = FALSE;
-      gui->source_selected = FALSE;
-      gui->node_selected = FALSE;
-      gui->handle_selected = FALSE;
-      gui->seg_selected = FALSE;
-      gui->handle_border_selected = FALSE;
-      gui->node_selected_idx = -1;
-      gui->form_dragging = FALSE;
-      gui->source_dragging = FALSE;
-      gui->form_rotating = FALSE;
-      gui->pivot_selected = FALSE;
-    }
-  }
+  dt_masks_gui_select_member(module->dev, formid);
   dt_masks_center_view_on_form(module->dev, mask_form);
 }
 

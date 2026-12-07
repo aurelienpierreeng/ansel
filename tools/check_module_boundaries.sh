@@ -480,9 +480,10 @@ masks_group_include_baseline=4
 # 75 -> 73 when the shape manager's "Add shape ..." menu took a shape's id and kind from
 # dt_masks_form_get_info() instead of reading them off the form. 73 -> 68 when retouch's ROI
 # planning and its CPU/OpenCL shape loops read group members through rt_pipe_member_form() /
-# rt_prepare_shape().
-masks_member_baseline=68
-masks_write_baseline=16
+# rt_prepare_shape(). 68 -> 59, and 16 -> 7 writes, when blend_gui.c selected a shape on the image through
+# dt_masks_gui_select_member() instead of setting the form GUI's selection fields itself.
+masks_member_baseline=59
+masks_write_baseline=7
 masks_alloc_baseline=1
 # 73 -> 67 when the pipe's snapshot release went through dt_masks_forms_snapshot_release() and
 # retouch resolved every pipeline-side shape through dt_masks_get_from_id_in_pipe().

@@ -104,6 +104,9 @@ typedef enum dt_masks_state_t
   DT_MASKS_STATE_DIFFERENCE = 1 << 5,
   DT_MASKS_STATE_EXCLUSION = 1 << 6,
   DT_MASKS_STATE_NOOP = 1 << 7,
+  // Left out of the shapes shown on the image, and so out of reach of the pointer. Rendering a group
+  // does not read it: what a hidden shape does to the image is for the module that owns it to decide.
+  DT_MASKS_STATE_HIDDEN = 1 << 8,
 
   DT_MASKS_STATE_IS_COMBINE_OP = DT_MASKS_STATE_UNION | DT_MASKS_STATE_INTERSECTION | DT_MASKS_STATE_DIFFERENCE | DT_MASKS_STATE_EXCLUSION
 } dt_masks_state_t;

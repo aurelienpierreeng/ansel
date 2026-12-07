@@ -123,9 +123,9 @@ const char *dt_masks_type_name(dt_masks_type_t type);
  * An id-keyed signature is the only shape that cannot get this wrong, which is why it takes ids
  * and hands the result back rather than letting anyone hold a row.
  *
- * @param operation DT_MASKS_STATE_INVERSE toggles inversion; any of UNION / INTERSECTION /
- *                  DIFFERENCE / EXCLUSION replaces the combination operator. Anything else is
- *                  INVALID.
+ * @param operation DT_MASKS_STATE_INVERSE toggles inversion and DT_MASKS_STATE_HIDDEN whether the
+ *                  shape shows on the image; any of UNION / INTERSECTION / DIFFERENCE / EXCLUSION
+ *                  replaces the combination operator. Anything else is INVALID.
  * @param out (may be NULL) receives the row AFTER the change, including its index -- the caller
  *            usually needs both to refresh its own view, and this is the only pointer-free way to
  *            get them.
