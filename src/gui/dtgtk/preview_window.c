@@ -587,11 +587,11 @@ void dt_preview_window_spawn(const int32_t imgid)
   const dt_image_t *img = dt_image_cache_get(imgid, 'r');
   if(IS_NULL_PTR(img))
   {
-    dt_control_log("No image to open !");
+    dt_control_log(_("No image to open !"));
     return;
   }
 
-  gchar *name = g_strdup_printf("Ansel - Preview : %s [%d]", img->filename, img->version);
+  gchar *name = g_strdup_printf(_("Ansel - Preview : %s [%d]"), img->filename, img->version);
   dt_image_cache_read_release(img);
 
   /* Repository convention: g_malloc0() returns zero-initialized memory and is
@@ -614,8 +614,7 @@ void dt_preview_window_spawn(const int32_t imgid)
   /* macOS: prevent native fullscreen mode (green button) which would
    * conflict with our own maximize logic and break monitor targeting. */
   dt_osx_disallow_fullscreen(dialog);
-  /* On macOS, CENTER_ON_PARENT gives the best initial placement. */
-  gtk_window_set_position(GTK_WINDOW(dialog), GTK_WIN_POS_CENTER_ON_PARENT);
+
 #endif
 
   gtk_window_set_modal(GTK_WINDOW(dialog), FALSE);
@@ -649,7 +648,7 @@ void dt_preview_window_spawn(const int32_t imgid)
   gtk_widget_set_vexpand(preview->area, TRUE);
   gtk_widget_set_halign(preview->area, GTK_ALIGN_FILL);
   gtk_widget_set_valign(preview->area, GTK_ALIGN_FILL);
-  gtk_widget_set_size_request(preview->area, DT_PIXEL_APPLY_DPI(420), DT_PIXEL_APPLY_DPI(420));
+  gtk_widget_set_size_request(preview->area, DT_PIXEL_APPLY_DPI(350), DT_PIXEL_APPLY_DPI(350));
   gtk_box_pack_start(GTK_BOX(main_box), preview->area, TRUE, TRUE, 0);
 
   g_signal_connect(G_OBJECT(preview->area), "draw", G_CALLBACK(_thumb_draw_image), preview);
@@ -668,7 +667,14 @@ void dt_preview_window_spawn(const int32_t imgid)
   GdkWindow *gdk_win = gtk_widget_get_window(dialog);
   if(!IS_NULL_PTR(gdk_win))
   {
-    /* Record decorations (portable across all backends via GDK). */
+  /* Record decorations (portable across all backends via GDK). 
+   * Remove the minimize button while keeping the window resizable and maximizable.
+   * On Windows (Win32) and macOS (Quartz), omitting GDK_DECOR_MINIMIZE hides the
+   * minimize button directly. On Linux (X11/Wayland), window managers treat
+  *  GDK_DECOR_* as advisory hints and may still display the button unless the
+  *  window is marked as a transient dialog—which we deliberately avoid here so
+  *  the preview window behaves properly as an independent window on dual-monitor setups. */ 
+   
     gdk_window_set_decorations(gdk_win,
         GDK_DECOR_BORDER | GDK_DECOR_TITLE | GDK_DECOR_RESIZEH | GDK_DECOR_MENU | GDK_DECOR_MAXIMIZE);
 
