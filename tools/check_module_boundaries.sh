@@ -470,13 +470,19 @@ fi
 # so a test moving out of src/ lowers it -- but nothing about the module's enclosure changed,
 # and the test still names those types. Lowered because the rule is that a count which falls
 # is written down, not because ground was won here.
-masks_include_baseline=18
+# 18 -> 19 with iop/negadoctor/dodge.c: dodge and burn draws its shapes in negadoctor's own mask group and
+# renders them into its map, through the module's functions, by id and by value.
+masks_include_baseline=19
 # 11 -> 12 when develop/dev_history_gui.c started ending a shape creation session: every widget
 # commit and every history reload goes through it, and it asks dt_masks_form_exit_creation(),
 # naming no masks struct member.
-masks_gui_include_baseline=12
+# 12 -> 13 with iop/negadoctor/dodge.c, for its shape buttons, edit mode and the selection of a shape on the
+# image, which it asks dt_masks_gui_select_member() for.
+masks_gui_include_baseline=13
 masks_types_include_baseline=4
-masks_group_include_baseline=4
+# 4 -> 5 with iop/negadoctor/dodge.c, which reads its shapes through dt_masks_group_copy_members() and
+# dt_masks_form_get_info(): by value, the interface this header is there for.
+masks_group_include_baseline=5
 # 75 -> 73 when the shape manager's "Add shape ..." menu took a shape's id and kind from
 # dt_masks_form_get_info() instead of reading them off the form. 73 -> 68 when retouch's ROI
 # planning and its CPU/OpenCL shape loops read group members through rt_pipe_member_form() /
@@ -590,7 +596,7 @@ findings=$((findings + masks_findings))
 # metric. So the property those 50 edges were standing in for gets its own gate here.
 #
 # It is a ratchet because the tranche that lowers it is the IOP operator/panel split: an IOP is
-# currently one file holding both the pixel math and its GTK panel, and 97 of src/iop's 164
+# currently one file holding both the pixel math and its GTK panel, and 98 of src/iop's 171
 # files name a toolkit type. Each split module lowers the iop count by one. src/pixel (0/39),
 # src/caches (0/11) and src/database (0/31) are already free and are pinned at zero so they
 # stay that way.
@@ -608,7 +614,9 @@ findings=$((findings + masks_findings))
 # NAMES a toolkit symbol", not "IOP objects no longer link against GTK". Both are worth having;
 # they are not the same claim.
 toolkit_develop_baseline=20
-toolkit_iop_baseline=97
+# 98 since iop/negadoctor/dodge.c: negadoctor's dodge and burn tab, its panel with its pixel math, as the
+# module's own file holds both.
+toolkit_iop_baseline=98
 toolkit_imageio_baseline=12
 toolkit_pixel_baseline=0
 toolkit_caches_baseline=0

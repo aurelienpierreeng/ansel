@@ -30,8 +30,16 @@ g are the gains the neutral wand sets, which make the film's D50 neutral read eq
 channels, and M a 3 × 3 whose rows sum to 1, so that equal densities stay neutral and keep their density: the
 neutral wands and the white point keep their meaning. The film base, the clear film, is the white.
 
-The LEDs are Gaussians, their peaks and widths given on the command line; the defaults are a Cree J 2835 RGB
-light, 665, 525 and 455 nm, 25 nm wide. The matrices change with them: measure them if you can.
+The LEDs are Gaussians, their peaks and widths given on the command line. negadoctor has one table per light,
+indexed by its `dt_scan_lightsource_t`:
+
+- the Scanlight, v4 and big (jackw01, Honglitronic HL-AS-2835D15FC red, Tongjia TJ-S2835UG5W8TLC2G green and
+  TJ-S2835UG5W8TLC6B blue): the defaults, 665, 525 and 455 nm, their widths, which no data sheet found gives,
+  25 nm;
+- CineStill's CS-LITE+: --led 626 538 460 --fwhm 25 27 27, read from a published spectrometer plot of it;
+- Cute New Design's RGB lights: --led 650 540 450, their published peaks, 25 nm wide.
+
+The matrices change with the LEDs, the green's peak the most and the red's the least: measure them if you can.
 
 The fit minimises CIEDE2000 on dye amounts around the film's neutral (visual densities 0.1 to 2, 0.35 off it),
 and the report checks it on a second draw, against the balanced scan shown without a matrix.
@@ -213,14 +221,14 @@ def main():
         without, with_m = check(film, m)
         print("// %s: CIEDE2000 %s without, %s with; neutral wand gains %s"
               % (name, stats(without), stats(with_m), np.array2string(1.0 / film.neutral_scan, precision=3)))
-        print("[DT_NEGADOCTOR_FILM_%s] = { %s }," % (name, matrix(m)))
+        print("[DT_SLIDE_FILM_%s] = { %s }," % (name, matrix(m)))
     print("\n// printed on Ilfochrome Classic")
     for name, film in films.items():
         p = fit_print(film)
         without, with_p = check_print(film, p)
         print("// %s: rms D of the paper's layers R G B %s without, %s with"
               % (name, np.array2string(without, precision=3), np.array2string(with_p, precision=3)))
-        print("[DT_NEGADOCTOR_FILM_%s] = { %s }," % (name, matrix(p)))
+        print("[DT_SLIDE_FILM_%s] = { %s }," % (name, matrix(p)))
 
 
 if __name__ == "__main__":

@@ -285,7 +285,7 @@ The papers are Kodak Endura Premier, Portra Endura, Supra Endura, Ultra Endura, 
 Crystal Archive Type II, and the print films Vision 2383 and Vision Premier 2393: every printing stock spektrafilm
 has a profile for, as of its `3bb2c2d`, and a generic paper, which is none of them. The list puts the generic
 paper first, then the others by brand then name, the order of the enum's declaration, while the values keep their
-numbers. `DT_NEGADOCTOR_PAPER_NONE` stays in the enum without a
+numbers. `DT_PRINT_PAPER_NONE` stays in the enum without a
 description, as the identity the print without a paper takes, so the paper list does not offer it.
 `legacy_params()` gives older edits `print` none: v1 and v2 params, and version 3 blobs without `paper` and
 `print`, the one other size version 3 has had on master.
@@ -296,7 +296,7 @@ white at D50, then converted to the working RGB (`_paper_to_work()`). The rows o
 keeps its density. `tools/derive_negadoctor_paper_matrices.py` fits each `M` to the spectral print of the dyes
 under D50 in CIEDE2000, NegPy's data, and spektrafilm's own for Ultra Endura and Ektacolor Edge, which NegPy does
 not have; read from spektrafilm, Portra Endura gives NegPy's matrix to 1e-4. The fit's errors are in the comment
-above `_paper_density`: 0.75 to 1.12 mean, but 3.17 for Ultra Endura, whose spectral grey drifts with its density
+above `_paper_density` (`src/iop/negadoctor/film.c`): 0.75 to 1.12 mean, but 3.17 for Ultra Endura, whose spectral grey drifts with its density
 when its dyes keep one ratio, to C* 7.1 at 2 D, against 0.9 for Portra Endura; the model keeps the neutral grey.
 Against a spectral print balanced to neutral at every density (a diagnostic, not the script's reference) Ultra
 Endura is 1.44 mean, 3.85 at the 95th percentile, and its matrix moves by 0.013 at most. In
@@ -362,6 +362,100 @@ as much as without a paper. On a full paper profile, Ultra Endura, Ektacolor Edg
 9.3e-4, 7.6e-4 and 6.2e-4; in paper primaries only, Ultra Endura and the generic paper by 1.8e-3 and 1.9e-3, both
 at the same pixel of Merlin 0021, mean error 9e-8. No NaN in either mode. The generic paper leaves the other
 papers' renders bit for bit as they were (Endura Premier, full profile).
+
+### A black and white negative printed on Ilford MULTIGRADE
+
+*On top of `51185caa90`, 2026-12-07.*
+
+In v2 on a black and white negative, *print on* (`g->bw_paper`, the `paper` param) offers none, Ilford
+MULTIGRADE FB Classic and Ilford MULTIGRADE RC Deluxe (the 2020 emulsion), `DT_PRINT_PAPER_ILFORD_MULTIGRADE_*`
+12 and 13, which have no description in the enum, so the color papers' list does not offer them. Any other value
+prints without a paper, as before: an older black and white edit holds Endura Premier, the default, and keeps its
+look. `_multigrade()` says which paper; the print is then `_paper_print()`'s, its dyes the identity and no layer
+matrix, so the three channels print alike and the toning of `wb_high` stays.
+`src/iop/negadoctor/multigrade.c` holds the papers.
+
+**The model.** Ilford describes MULTIGRADE ("Contrast control for ILFORD MULTIGRADE", 2010) as three emulsions of
+one contrast and one speed to blue light, sensitised to green in different amounts: blue light exposes them
+together and prints hard, green light exposes them in turn and prints soft, and the filter sets the mix. Through
+filter F, emulsion i gets the light `b_F + k_i g_F`, and the paper prints, over its base,
+`D(x; F) = Σ_i A_i · (1 + erf((x + log10(b_F + k_i g_F) − m) · s)) / 2`. At one filter that is three normal CDFs
+of the log exposure, centred at `m − log10(b_F + k_i g_F)`: the other papers' form, so `_paper_curve_density()`
+and the kernel print it unchanged, and only `_paper_at_grade()` fills the curve.
+
+**The fit.** `tools/derive_negadoctor_multigrade.py` fits `A_i`, `k_i` (`k_0 = 1`), `m`, `s`, the base and the
+blue and green light of filters 00 to 5 to Ilford's curves, kept in `tools/negadoctor_multigrade_curves.json`: FB
+Classic's data sheet of October 2013, whose curves are vector paths read from the PDF's drawing; RC Deluxe's of
+October 2020, page 3, whose curves are lossless images read from their pixels at 1/129 log exposure and 1/134 D.
+Residuals: FB Classic 0.024 D rms, 0.079 D at most on filter 00's shoulder; RC Deluxe 0.019 D rms, 0.11 D at most
+on filter 3's toe. The curves of the different filters cross near the speed point, so their order in the toe is the reverse of
+their order in the shoulder: that is Ilford's chart, not a reading error.
+
+**The grade is the filter.** On these papers the grade param holds the filter's number + 2
+(`DT_NEGADOCTOR_MULTIGRADE_GRADE_000` 0, filter 00 at 1, to `_GRADE_5` 7), so grade 4 stays filter 2, the paper's
+normal grade, and a change of paper keeps the print near its contrast. The print's grade slider and the shapes'
+split grade show the filters' numbers: offset `DT_NEGADOCTOR_MULTIGRADE_SHOWN` (−2), hard range 0 to 7, and
+`dt_negadoctor_multigrade_filter_text()`, which writes 000 for −2 and 00 for −1, as the slider's text
+(`dt_bauhaus_slider_set_text_func()`, which a slider calls in place of its format); typed, 000 is −2 and 00 is
+−1. Without a MULTIGRADE paper the sliders go back to grades, 1 to 20, and the module reads a grade below 1, left
+by a MULTIGRADE paper, as 1: the params' range starts at 0 for filter 000 alone. Between two filters,
+`dt_negadoctor_multigrade_light()` mixes their blue and green light linearly, as a half grade or a colour head
+gives; beyond 000 or 5 it keeps that filter's light.
+
+**Filter 000** is not Ilford's: filter 00's blue with the most green at which the paper still prints 90 % of its
+density range 2 log exposure past its toe (0.04 D), its green 2.10 times filter 00's on FB Classic and 4.31 times
+on RC Deluxe. Both papers' range is then 2.00 log exposure, against 1.69 and 1.45 at 00. More green buys little:
+the emulsion only blue light exposes falls behind, and the black turns grey (1.38 D 2 log exposure past the toe on
+FB Classic at 10 times filter 00's green, 1.31 on RC Deluxe), as with an LED head lit green alone.
+The range filter 000 gains is a shelf, not a softer paper: the two emulsions green light exposes are black before
+the third starts, and the curve flattens between them. Measured on the model's curve, between the toe and 90 % of
+D max, its least gradient over its mean gradient is, on FB Classic, 61 % at filter 0, 33 % at 00 (already a dip,
+where the fit misses Ilford's curve most), 13 % at 1.5 times filter 00's green and 5 % at 000, at 1.38 D; on RC
+Deluxe 55 %, 48 %, 31 % and 2 %, at 1.31 D. Its steepest gradient stays 1.79 on FB Classic and 1.83 on RC Deluxe
+from 00 to 000: the mid tones do not soften. On the Stouffer T2115 on FB Classic (0.15 D a step), the dark greys
+print flat at 000. A grade between 000 and 00 mixes their light, and its shelf lies between theirs. Filter 000 is
+kept for those grades.
+Ilford's curves do not pin filter 000's light: they do not tell how much blue filter 00 lets through. A refit of
+RC Deluxe of the same residuals, 0.019 D rms, gave filter 00 almost no blue, and so no softer light;
+`tools/derive_negadoctor_multigrade.py` then says so and repeats filter 00. The table keeps the fit whose filter 00
+lets through 0.24 blue for 3.07 green. Where filter 000 exists, its range came out at 2.00 log exposure in each fit
+tried.
+
+The fitted log exposure ranges, as ISO 6846 measures them, from 0.04 above the base to 90 % of the density range,
+against the ISO R Ilford gives:
+
+| filter | 000 | 00 | 0 | 1 | 2 | 3 | 4 | 5 |
+|---|---|---|---|---|---|---|---|---|
+| FB Classic, R fitted (Ilford's ISO R) | 2.00 (none) | 1.69 (170) | 1.38 (140) | 1.10 (110) | 0.90 (95) | 0.75 (80) | 0.59 (60) | 0.57 (50) |
+| RC Deluxe, R fitted (Ilford's ISO R) | 2.00 (none) | 1.45 (160) | 1.27 (130) | 1.01 (110) | 0.81 (90) | 0.72 (70) | 0.59 (60) | 0.52 (50) |
+
+**The film's densities, unscaled.** The filter gives the contrast, and the film prints one density as one log
+exposure whatever its D max, as under an enlarger: `paper_contrast` is `film_density`, `D_max / wb_high[1]`, the
+film density per corrected density, and `paper_grade` is 4, so one EV of print exposure is 0.30 log exposure. On
+the other papers and without one, the corrected density is the film's over D max, and the grade compensates it.
+A negative of a longer density range than the softest filter's, 000, has no filter soft enough: on a black and
+white IT8 whose white is 2.72 D over the base (a slide target read as a negative), the
+wand set filter 1.8 at −3.9 EV (before filter 000 existed), the white at 90 % and the grey at 18 %, and the patches more than about 1 D
+clearer than the white print black. The print exposure ranges from −5 to +5 EV, in every mode, for such negatives
+on a paper: this one needed −3.9.
+
+**The white stays.** Each filter's log exposure moves by the gap between its white and filter 2's,
+`paper_white_gap`: the white a filter prints at 90 % prints there through every filter, as the grade turns the
+other papers' print about their white, and `_paper_exposure_for()`, the exposure picker's inverse, adds it back.
+Without it, changing the filter moved the white by up to 0.45 log exposure (1.5 EV) between 00 and 5, the print
+lightened as the filter hardened, and the wand, which bisects the grade with the white held, ran to its highest
+grade.
+
+**Split grade** on these papers uses their own three emulsions (see *Dodge and burn*). On the GPU, `paper` is 2,
+and `emulsion[0]` carries the three green shares.
+
+**Checks.** With `ansel-cli` on a black and white IT8 (v2), CPU and OpenCL differ by at most 6.1e-4 on FB Classic
+at filters 00, 2 and 5 and 8.1e-4 on RC Deluxe at filter 2, against 0.020 without a paper; no OpenCL error. On
+the Stouffer T2115 (a scanned DNG, on top of `51185caa90`, 2026-12-07), at most 4.8e-6 at filters 000, 00, 2.4
+and 5. On FB
+Classic the white patch prints at 251 (8 bits) through filters 00, 2 and 5, and a mid patch at 85, 62 and 30. At grade 2.59 before the white was
+held and the densities unscaled, pixels more than 80 levels from their 5 × 5 median lie only on edges and text, and the noise inside a patch grows with the step
+between patches, by the paper's contrast: none 2.4 for a 30-level step, FB Classic 3.9 for 81.
 
 ## How far a scan reads densities, measured on a step wedge
 
@@ -429,7 +523,7 @@ drops out: a channel shows `T / Dmin` raised to its layer contrast and multiplie
 not a film base: on a slide, *on top of `e580837db2`*, its section and sliders are named **color of the bare
 light** and **bare light red / green / blue**.
 The black points become the densities shown at white. The black is a veil taken off the light, keeping the
-white. There is no D max or print wand. The paper grade is a contrast: `gamma / NEGADOCTOR_SLIDE_GRADE`
+white. There is no D max, and no print wand unless the slide is printed (below). The paper grade is a contrast: `gamma / DT_SLIDE_GRADE`
 (4, the papers' normal grade, so a film stock switched from a negative keeps its contrast) raises the light to
 its power, which scales the densities about the white. The slider shows it divided by 4. The OpenCL kernel
 takes the slide unchanged: `process_cl()` passes it the scaled coefficients and the sign folded into
@@ -470,14 +564,14 @@ change, so they must be fitted to the LEDs actually used. A scan under white lig
 matrices: the camera's input profile already sees the dyes as colours.
 
 *On top of `9d3c1731cd`, 2026-12-04.* The four films' matrices are in `_film_shown` (in `_paper_density` until
-`e580837db2`), fitted by `tools/derive_negadoctor_slide_matrices.py` for those LEDs. Each row sums to 1 and the
+`e580837db2`; in `src/iop/negadoctor/film.c` since 2026-12-07, below), fitted by `tools/derive_negadoctor_slide_matrices.py` for those LEDs. Each row sums to 1 and the
 matrix acts on the densities the neutral wand balances, which make the film's D50 neutral read equal densities in
 the three channels. Equal densities therefore stay neutral and the neutral wands keep their meaning. With that
 constraint the fit loses almost nothing: on a second draw, Provia 0.74 / 1.75, Velvia 1.36 / 3.14, Ektachrome 1.08
 / 2.50 and Kodachrome 1.26 / 3.09, against 5.9–6.6 / 10.4–11.7 balanced without one.
 
 *On top of `e580837db2`, 2026-12-04.* A slide's film is the trailing `film` field,
-`dt_iop_negadoctor_film_t`, which the **film** list under the film stock writes; only a slide shows it. A slide
+`dt_slide_film_t`, which the **film** list under the film stock writes; only a slide shows it. A slide
 also prints on a paper (below), and the film is needed for that too, so the two are separate lists. Until
 `e580837db2` the film was values 10 to 13 of the `paper` field, in one list with the print, because a new trailing
 field gives version 3 a third size, which `legacy_params()` cannot tell from the other two: it is not given the
@@ -493,6 +587,102 @@ Measured with `ansel-cli` on the synthetic TIFF, CPU and OpenCL:
   (2.1e-7 on OpenCL);
 - a colour negative whose paper field holds a slide film prints bit for bit as without a paper;
 - the two negative settings still render bit for bit as before the slide existed.
+
+### The light source
+
+*On top of `51185caa90`, 2026-12-05.* The film's matrices hold for one set of LEDs only, so a slide also names
+the light it is scanned under: the `lightsource` field, `dt_scan_lightsource_t`, before `film`. It takes four
+values: white light (the default), the Scanlight, CineStill's CS-LITE+ and Cute New Design's RGB lights.
+`_film_shown` and `_film_print` are indexed `[lightsource][film]`. `dt_slide_film_known()`, which `_slide_film()`
+calls, gives no film under white light, because the camera's input profile already sees the dyes as colours; it
+also gives none for a light or a film this build does not know. A version 3 blob with the film but not the light
+has a fourth size, which `legacy_params()` cannot tell from the others either. It loses its paper, its print and
+its film.
+
+`src/iop/negadoctor/film.c` and `film.h` hold what negadoctor knows of the slide films and of the papers, as a
+small library: the `film`, `lightsource` and `paper` enums of the params, the two film matrix tables with
+`dt_slide_film_shown()` and `dt_slide_film_print()`, which give the identity where the film is not known,
+the slide's grey above its white, the papers' dyes, `_paper_density`, with `dt_print_paper_dyes()`, which
+gives the identity for none, a MULTIGRADE paper and a paper this build does not know, their characteristic
+curves, `_paper_curve`, with `dt_print_paper_curve()`, which gives the flat curve at 0 D for the same, and the
+constants of how a paper is exposed at a grade: `DT_PRINT_LOG_EXPOSURE_PER_GRADE`, its grey density,
+exposure, white and speed point, the black without a paper, `DT_SLIDE_GRADE` and
+`DT_CIBACHROME_MASK`. `NEGADOCTOR_SLIDE_FLOOR`, the veil wand's aim, `NEGADOCTOR_PAPER_FLOOR`, the
+saturation's bound, and `_rec2020_to_xyz_d50` stay in `negadoctor.c`: they describe no film and no paper. The
+library's names do not name the module: `dt_slide_film_*`, `dt_scan_lightsource_*`, `dt_print_paper_*`, `DT_PRINT_*`,
+`DT_SLIDE_*` and `DT_CIBACHROME_MASK`; `dt_film_*` is taken, by the film rolls of `src/common/film.h`. The
+MULTIGRADE curves, which the filter changes, stay in `multigrade.c`, and `_paper_curve_density()` and
+`_paper_log_exposure()` in `negadoctor.c`: they read whichever curve `d` holds, a paper's or a MULTIGRADE filter's, and the first runs per pixel.
+The introspection scanner follows the header's include, so the enums keep their lists. The film tables moved on
+top of `51185caa90`, 2026-12-07: `ansel-cli` exports of the Velvia IT8, shown under the Scanlight with Velvia and
+under the CS-LITE+ with Kodachrome, shown under white light with a film set, and printed on both Cibachromes with
+three films, are identical before and after (`oiiotool --diff`, CPU). The curves moved the same day: CPU exports of
+a colour negative on Endura Premier, Ektacolor Edge, the generic paper, Vision Premier 2393 and
+Crystal Archive with its primaries only, of a slide on both Cibachromes and of a black and white negative on both
+MULTIGRADE papers are identical before and after too. The dyes moved last: the same exports, with Ultra Endura and
+the generic paper on their primaries only and a slide shown with Kodachrome under the CS-LITE+ added, are
+identical to those before the film tables moved, and so are they once the constants had moved too.
+
+What each light is, as far as published:
+
+| light | R / G / B peaks, nm | widths, nm | source |
+|---|---|---|---|
+| Scanlight, v4 and big (jackw01) | 665 / 525 / 455 | 25, assumed | the project's pages; its BOM names Honglitronic HL-AS-2835D15FC, Tongjia TJ-S2835UG5W8TLC2G and TJ-S2835UG5W8TLC6B, whose data sheets were not found |
+| CineStill CS-LITE+ SpectraColor | 626 / 538 / 460 | 25 / 27 / 27 | read from a spectrometer plot of its "50000K" setting, published by a user (0.5 nm a pixel); CineStill publishes none |
+| Cute New Design RGB Pro and RGB Light Air | 650 / 540 / 450 | 25, assumed | the maker's pages, ±2 nm |
+
+The CS-LITE+ plot shows three narrow peaks, despite its "multispectral" description. The blue trails toward
+480–500 nm, and the trough at 510 nm stays at 4 % of the blue peak. Neither is modelled. Valoi's lights, the
+Skier Sunray, Negative Supply's and Kaiser's panels are white light.
+
+**How much a matrix carries from one light to another**, measured with `derive_negadoctor_slide_matrices.py`'s
+own `fit()`, `check()`, `fit_print()` and `check_print()`. Each light's films were fitted on draw 1 and checked
+on draw 2, against the scan under another light. Shown, CIEDE2000 mean over the four films:
+
+| scanned under | no matrix | its own | the Scanlight's | the CS-LITE+'s | Cute New's |
+|---|---|---|---|---|---|
+| Scanlight | 5.9–6.6 | 0.74–1.36 | | 1.85–2.24 | 1.46–1.75 |
+| CS-LITE+ | 4.2–5.3 | 0.73–1.33 | 1.63–2.26 | | 1.08–1.60 |
+| Cute New | 5.2–6.4 | 0.76–1.41 | 1.49–2.03 | 1.28–1.78 | |
+
+Next, the Scanlight's matrices were kept while one parameter of the light moved, against matrices refitted to the
+moved light. The CIEDE2000 mean they add:
+
+| moved | added |
+|---|---|
+| red to 645, 655 or 675 nm | 0.00–0.08 |
+| red to 635 nm | 0.07–0.22 |
+| all widths to 15 or 35 nm | 0.07–0.19 |
+| blue to 445 or 465 nm | 0.03–0.32 |
+| green to 535 nm | 0.20–0.52 |
+| green to 515 nm | 0.52–0.95 |
+
+The green's peak moves the matrices the most and the red's the least. Earlier in this work it was guessed that
+the red mattered most, since it is the LED that misses the magenta's tail; the measurement says otherwise. The
+light list's tooltip therefore says to choose, for another RGB light, the one whose green is closest.
+
+The print, rms density of the paper's worst layer against `check_print()`'s target:
+
+| scanned under | no P | its own | the Scanlight's | the CS-LITE+'s | Cute New's |
+|---|---|---|---|---|---|
+| Scanlight | 0.035–0.045 | 0.019–0.036 | | 0.062–0.085 | 0.023–0.035 |
+| CS-LITE+ | 0.035–0.052 | 0.025–0.041 | 0.042–0.062 | | 0.034–0.050 |
+| Cute New | 0.038–0.057 | 0.026–0.045 | 0.045–0.064 | 0.049–0.070 | |
+
+On most pairs of lights and films, another light's P prints further from the target than no P at all. The worst
+case is the CS-LITE+'s P on the Scanlight's scan of Ektachrome, 0.043 D worse. Cute New's P on the Scanlight's
+scans is the exception. A P is therefore only useful under its own light. All of this is simulated (spektrafilm's
+dyes, Gaussian LEDs); only the Scanlight has been checked on a real IT8 (below).
+
+Measured with `ansel-cli` on a synthetic float TIFF (32 × 32 patches of transmittance `10^-D`, D up to 2.5),
+each build reading blobs in its own layout:
+- the Scanlight with Velvia or Kodachrome, shown, and with Velvia or Provia printed on either Cibachrome, render
+  bit for bit as the same film did before the light existed;
+- white light with Velvia set renders bit for bit as no film, shown and printed;
+- the slide and print without a film, and a colour negative on Endura, render bit for bit as before;
+- a blob with the film but not the light renders as no film, as `legacy_params()` intends;
+- on OpenCL, the CS-LITE+ shown and Cute New printed differ from the CPU by 6.0e-7 and 5.2e-7 at most;
+- the CS-LITE+'s Velvia differs from the Scanlight's by up to 0.066 (0.011 mean).
 
 ### Measured on a scanned IT8
 
@@ -545,16 +735,58 @@ a lower exposure. Such a setting is a rendering choice, not an error of the mode
 `e580837db2`, the same day.* A slide can be printed on Ilfochrome Classic (Cibachrome), the positive paper made for
 slides. On top of `e580837db2`, the slide's **print on** list chooses it, under the paper's section, next to the
 **film** list (above): none, or two entries, the second with a soft toe and shoulder (below). The list writes the
-`paper` field, where the print is `DT_NEGADOCTOR_PAPER_ILFOCHROME_CLASSIC`, value 10, or
-`DT_NEGADOCTOR_PAPER_ILFOCHROME_CLASSIC_SOFT`, value 11 (14 and 15 until then), without a `$DESCRIPTION`, so that
+`paper` field, where the print is `DT_PRINT_PAPER_ILFOCHROME_CLASSIC`, value 10, or
+`DT_PRINT_PAPER_ILFOCHROME_CLASSIC_SOFT`, value 11 (14 and 15 until then), without a `$DESCRIPTION`, so that
 the negative's paper list does not offer them; a slide leaves the `print` field alone. The paper's curve and dyes
-are that value in `_paper_curve` and `_paper_density`. `_is_paper()` keeps it out of a negative's print, and
+are that value in `_paper_curve` and `_paper_density` (`film.c`). `_is_paper()` keeps it out of a negative's print, and
 leaving the slide puts the default paper back. The print goes through the papers' path, `_paper_print()`. The log
-exposure is `contrast · (P · D) + log10(exposure) + x_white`. Here `D` is the slide's density, unscaled, `P` the
+exposure is `x_white + contrast · (P · D + log10(exposure))`. Here `D` is the slide's density, unscaled, `P` the
 film's matrix to the paper's layers (below), and `x_white` the log exposure at which the paper prints 90 %, so the
 slide's white prints at the paper's white. The curve falls with the exposure: its CDFs have negative widths, and
 `_paper_log_exposure()` finds which way the curve goes before bisecting. The veil and exposure wands take the
-paper's branch.
+paper's branch, and so does the print wand, which a slide has only printed: `_paper_at_grade()` gives the slide's
+log exposure for a contrast and an exposure as it gives a negative's paper for a grade, so the wand's bisections run
+unchanged. Its white is the brightest point of its area, each channel's clearest value, taken as a 90 % white, and
+its grey the density `DT_SLIDE_GREY_ABOVE_WHITE` = 0.75 above it in each channel: where a normally
+exposed slide shows the scene's mid grey, 18 % (below). The Cineon aims a negative's wand takes are densities of a
+normally exposed negative, which a slide is not. It sets the veil first, as its picker does, and the saturation to
+0, as on a negative's paper.
+
+**The slide's grey, from the films' data sheets.** *On top of `51185caa90`, 2026-12-07.* The wand first took the
+grey at `log10(0.90 / 0.18)` = 0.70 above the white, the density the slide shows at 18 % when it shows its white
+at 90 %: the print matched the slide as it is seen, not the scene. The data sheets put the scene's grey 0.71 to
+0.78 above its white. ISO 2240 rates a reversal film between the points 0.20 and 2.00 above its minimum density,
+with a slope of 1.4 to 1.8 between them, at the exposure halfway between them in log, `H_m`, the speed being
+`10 / H_m`. Kodak's Ektachrome 100D sheet marks the 18 % grey card's normal exposure on its curves, 0.03 in log
+from that sheet's `H_m`, and the white card 2 1/3 stops (0.70 in log) above it. Taking the grey at `H_m` and the
+white 0.70 above, on the curves digitized from the sheets (Status A, the median of the three on the monochrome
+plots):
+
+| Film (sheet) | white 90 % | grey 18 % | grey − white | grey − clear film |
+|---|---|---|---|---|
+| Ektachrome 100D (5294/7294), green (red / blue) | 0.35 | 1.07 | 0.73 (0.74 / 0.66) | 0.84 |
+| Ektachrome E100VS (E-163) | 0.27 | 0.98 | 0.71 | 0.82 |
+| Ektachrome E100G (E-4024) | 0.28 | 0.99 | 0.71 | 0.84 |
+| Provia 100F (RDP III bulletin) | 0.22 | 0.99 | 0.77 | 0.90 |
+| Velvia (RVP, AF3-960E) | 0.28 | 1.06 | 0.78 | 0.93 |
+| Velvia 50 (RVP 50 bulletin) | 0.29 | 1.06 | 0.77 | 0.92 |
+| Kodachrome 64 (E-55) | 0.35 | 1.11 | 0.75 | 0.91 |
+
+The mean is 0.75, within 0.04 of each film; a grey placed a third of a stop off moves the gap by about 0.1, more
+than the films differ, so one value serves every film. Velvia 100's and the current E100's sheets were not found:
+Velvia 50 and RVP, E100G and E100VS stand for them. The clear film, 0.82 to 0.93 under the grey, is not a 90 %
+white, and the tooltip asks for an area without it.
+
+The exposure moves the slide's densities before the contrast, as it moves a negative's before the grade on a
+paper, so the contrast turns the print about the white the exposure set. It used to come after the contrast,
+`contrast · (P · D) + log10(exposure) + x_white`, which turned the print about the bare light, and the tooltip
+asked for the exposure to be set again after each change of contrast. Measured on top of `51185caa90`,
+2026-12-07, with `ansel-cli` on the Velvia IT8 (exposure +1 EV, linear Rec. 2020): the pixels that print at
+0.907 (luminance) at contrast 1 print at 0.944 / 0.794 at contrasts 0.75 / 1.5 before, +0.06 / −0.19 EV, and
+at 0.908 / 0.901 after. At contrast 1, or at an exposure of 0 EV, the print is bit for bit as before, and so is a
+slide without a print, whose exposure already came before the contrast, inside its power: there the pixels at
+0.890 print at 0.914 / 0.848, as a negative's print without a paper turns about 1 rather than 0.90. CPU and
+OpenCL agree within 1.1e-4.
 
 It is approximate because Ilford publishes Classic's dyes, but not its curve:
 - **The dyes are those of Ilford's technical data sheets** of November 1992 for four Classic papers: TDS 300
@@ -636,7 +868,7 @@ Rendering regressions:
 ### Printed on Cibachrome with a soft toe and shoulder
 
 *On top of `e580837db2`, 2026-12-04.* The slide's **print on** list has a second Cibachrome, **Cibachrome, soft toe
-and shoulder (approximate)**: value 11, `DT_NEGADOCTOR_PAPER_ILFOCHROME_CLASSIC_SOFT`. It is the same paper: its
+and shoulder (approximate)**: value 11, `DT_PRINT_PAPER_ILFOCHROME_CLASSIC_SOFT`. It is the same paper: its
 row in `_paper_density` repeats value 10's, and `_slide_print()` takes either value. Only its curve differs.
 
 That curve keeps Ilford's three figures and reads the copy range between other points. TDS 302 does not say
@@ -691,7 +923,7 @@ Rendering regressions:
 
 *On top of `e580837db2`, 2026-12-04.* With a film in the **film** list, the print takes the scan to the paper's
 layers first: `D_paper = P · D` in `_paper_print()`, and in the OpenCL kernel, before the paper's curve; `P` is
-`_film_print`, the identity without a film, so the print without one is unchanged. Each LED reads its own dye and a
+`dt_slide_film_print()`, the identity without a film, so the print without one is unchanged. Each LED reads its own dye and a
 part of the other two, which absorb at its wavelength too, and each layer of the paper reads its own part of them:
 per unit of each Velvia dye, the green LED reads 0.085 of the cyan and 0.091 of the yellow, the paper's green layer
 0.125 and 0.065; the red LED 0.009 of the magenta, the paper's red layer 0.048. The gains of the layer calibration
@@ -789,7 +1021,7 @@ as it brings up the blues. On the soft curve the green's share fits at −0.274 
 paper's and not its curve's, so one value serves both: k = −0.254 minimises the sum of the two means, 2.78 / 7.01
 on the short curve and 3.66 / 8.23 on the soft one, within 0.01 of each curve's own.
 
-`NEGADOCTOR_CIBACHROME_MASK` is that k. `_data_from_params()` folds the mask into the print's dye matrix, `M · K`
+`DT_CIBACHROME_MASK` is that k. `_data_from_params()` folds the mask into the print's dye matrix, `M · K`
 with `K` the identity whose yellow row is `(0, k, 1 − k)`: the print's yellow layer takes `(1 − k) · D_blue + k ·
 D_green`. The mask needs nothing in the OpenCL kernel. It comes after the paper's saturation, which
 `_paper_print()` applies before the dyes; at a saturation of 0, as fitted.
@@ -820,3 +1052,111 @@ Rendering regressions, against the build of "The film in the print": the slide w
 Velvia film and two negative settings render bit for bit as before; the prints without a film render bit for bit as
 the single list's with the mask, in its layout. CPU and OpenCL differ on the Velvia prints by up to 2.7e-3 on the
 short curve and 3.8e-3 on the soft one, by more than 1e-3 on 5 pixels each.
+
+## Dodge and burn
+
+*On top of `51185caa90`, 2026-12-06.*
+
+The fourth tab, *dodge and burn*, does what a hand or a card does under the enlarger: it changes the light a
+part of the print gets, and nothing else. `src/iop/negadoctor/dodge.c` holds it, its map and its panel;
+`negadoctor.c` only reads the map.
+
+**The model.** Each shape multiplies the light of its area by `k_c = 2^±EV · 10^-filter_c`, + to burn, − to
+dodge, `filter_c` the density of a color filter held over it on layer `c` (cyan on the red-sensitive layer,
+magenta on the green, yellow on the blue), set in CC (10 CC = 0.10 D) or as a hue and a density. Shapes add
+their light, `F_c = 1 + Σ opacity · mask · (k_c − 1)`, as two hands do over the same paper, the feathered
+edges included; a hand never takes all the light away, `F_c ≥ 10^-3`. The map holds `log10 F_c`.
+
+**Where the light goes.** Exactly where the print exposure goes, so a burn of 1 EV is the print exposure
+lowered by 1 EV in its area:
+
+- on a negative's paper, the paper's log exposure `x_c` moves by `0.25 · grade · log10 F_c`, as
+  `_paper_offset()` moves it with the exposure — the grade stretches the log exposure about the white, grade 4
+  being 1 — and with the opposite sign, the exposure slider lightening the print;
+- on Cibachrome, `x_c` moves by `contrast · log10 F_c`, as the exposure moves it there;
+- without a paper (a black and white negative, a color negative through the dyes alone or neither, a slide
+  shown), the corrected density moves by `log10 F_c` before the print, `−(exposure · 10^(corrected + log10 F)
+  + black)`: more light darkens a negative's print and lightens a slide.
+
+An exposure module before negadoctor is not the same: it scales the scan's transmission, which the
+corrected density reads through `wb_high[c] / D_max`, a different factor in each channel — a color cast — and
+its pickers read the shifted scan.
+
+**The shapes.** They are drawn in the module's own mask group (`blend_params->mask_id`, as retouch does):
+`IOP_FLAGS_SUPPORTS_BLENDING | IOP_FLAGS_NO_MASKS | IOP_FLAGS_INTERNAL_MASKS`, which also shows the blending
+modes and opacity under the module. A shape is `DT_MASKS_NON_CLONE`, so no other module's mask shows it. Its
+member's opacity and inversion apply; the group's union, intersection and difference do not, each shape
+adding its own light. What each does lives in `p->dodge.shapes[]`, 64 slots in the group's order, matched by
+form id.
+
+**A hidden shape.** The eye in the list toggles `DT_MASKS_STATE_HIDDEN` on the shape's member of the group,
+with `dt_masks_group_set_member_operation()`; it is the forms' state, so history and undo carry it with
+them, and it enters the masks hash, so the pipe recomputes. `dt_masks_group_ungroup()`, which builds the group
+the image shows for every caller of `dt_masks_set_edit_mode()`, leaves a hidden member out: it is not drawn
+and the pointer cannot take it. Rendering a group does not read the bit; the dodge map skips a hidden member,
+which is what hides its effect.
+
+**Split-grade.** A shape with `own_grade` (the *split grade* box) gives or takes its light through a grade of its own, as a
+multigrade filter does. One curve stretched by the grade cannot add two exposures made at two grades, so the
+paper is taken as two emulsions, soft at grade `NEGADOCTOR_DODGE_SOFT_GRADE` (2) and hard at
+`NEGADOCTOR_DODGE_HARD_GRADE` (8), in the print's grade units. A filter of grade `g` gives the hard one the share
+`w(g) = ln(g/2) / ln(8/2)`, held in [0.02, 0.98], and the soft one `1 − w`; each share is doubled, so that at
+equal shares each emulsion gets the print's light. The light adds up in each emulsion on its own:
+`M_e,c = 1 + Σ opacity · mask · (k_c − 1) · r_e`, `r_e = share_e(g) / share_e(G)`, `G` the print's grade. Light
+held back takes `min(r_e, 1)`: a dodge holds back light while that grade's light is given, and takes from an
+emulsion no more than that light gave it. Each emulsion is the paper at its own grade, turned about the paper's
+ISO speed point, the log exposure at which it prints 0.6 over its base, where the filters of the normal range
+keep their speed: `x_e = x_p + (g_e/G) · (x + scale · (s + log10 2·share_e(G)) − x_p)`. Without a paper there is
+no toe to turn about, and each emulsion is the print at its grade. The densities of the two emulsions add up,
+and `_split_shift()` finds by bisection, between the two emulsions' shifts, the shift that prints the same sum
+at the print's grade. That shift goes where `log10 F` goes. Where both emulsions get the same light, the shift is
+theirs: without a shape of its own grade, or with one at the print's grade, the print is the one of a single
+grade, and `dodge_split` is false so neither the hard emulsion's map nor the bisection runs. On the GPU,
+`dodged` is 2 and the kernel solves the same equation.
+
+**Split grade on MULTIGRADE.** These papers have three emulsions of their own, so the two virtual ones give way to
+the filter's two lights: the soft map is the factor on the green light, the hard map the one on the blue, and a
+shape's ratio on each is its filter's light over the print's, `dt_negadoctor_dodge_emulsions()` returning the
+filter's green and blue light. A slower filter gives less light at the same EV, as under the enlarger. Emulsion
+`i` gets `share_i · 10^ls + (1 − share_i) · 10^lh` times the print's light, `share_i` the green part of what the
+print's filter gives it, and `_split_shift()` finds the shift `s` at which the paper, lit `10^s` alike, prints the
+same density. Each emulsion's light lies between `10^ls` and `10^lh`, so the target lies between the densities at
+the two ends and the curve rises with `s`: the bisection has no pole to fall into.
+
+The emulsions' grades and the speed point are modelling choices, not measurements of a paper. What they give,
+on the generic paper at grade 4, computed with a Python replica of `_data_from_params()` and `_split_shift()`, as the change of the
+print's density for one shape of 1 EV at the shape's grade 2, 4 and 8:
+
+| base density | burn at 2 | at 4 | at 8 | dodge at 2 | at 4 | at 8 |
+|---|---|---|---|---|---|---|
+| 0.00 | +0.106 | +0.029 | +0.001 | −0.001 | −0.001 | −0.000 |
+| 0.07 | +0.336 | +0.387 | +0.681 | −0.069 | −0.069 | −0.006 |
+| 0.28 | +0.337 | +0.785 | +0.924 | −0.182 | −0.245 | −0.077 |
+| 0.74 | +0.362 | +1.027 | +0.696 | −0.154 | −0.587 | −0.377 |
+| 1.46 | +0.752 | +0.730 | +0.271 | −0.287 | −0.970 | −0.790 |
+| 2.03 | +0.352 | +0.310 | +0.049 | −0.501 | −0.928 | −0.648 |
+
+A soft burn greys the paper's white where the print's grade leaves it, and a hard one leaves it white and
+darkens the midtones. A print at grade 4 already gives the hard emulsion enough light to block the deep
+shadows, so a hard burn darkens them little: on a softer print it darkens them more.
+
+**A shape the params do not know yet takes the tool.** A shape drawn is committed to history with the forms
+before `post_history_commit()` runs, which is where the module's params take it in: the history item made by
+the drawing has no slot for it. The map, and the panel, give such a shape the tool's settings (`dodge.tool`,
+`dodge.ev`, `dodge.filter`), which are what it was drawn with, so the history item and the next one agree.
+A slot whose shape left the group is ignored, and dropped at the next resync.
+
+**The panel.** Selecting a shape, in the list or on the image, loads its settings into the tool; a change
+of the tool then goes to that shape only for the setting that changed (`shown` keeps what the widgets last
+showed). Starting to draw deselects it, so the tool sets the shapes about to be drawn. While a creation is
+armed, a tool setting is committed with `dt_dev_history_commit_item_from_gui()` (the sliders carry
+`"dt-masks-tool-setting"`), which keeps the creation armed. The canvas selection from the list goes through
+`dt_masks_gui_select_member()`, which blend_gui.c and the end of a creation session use too.
+
+**The map on the GPU.** The masks are rasterised on the CPU; `process_cl()` draws the map in a host buffer
+and uploads it, and the kernel reads it only when `dodged` is set. `tiling_callback()` counts the map and
+one mask only when the group has shapes.
+
+**Stored params.** `dodge` is appended to version 3, which had not shipped: a version 3 blob without it is
+read by `legacy_params()` as one from before the paper, as the other two intermediate sizes are, and loses
+its paper.

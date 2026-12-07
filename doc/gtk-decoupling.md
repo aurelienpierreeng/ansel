@@ -222,8 +222,12 @@ X-macro headers with the same `FULL_API_H` discipline, so Phase 2's split applie
 watermark's.
 
 Baseline: `toolkit_imageio` 13 → ~1. (It reads **12** today, so one has already gone; the
-other two live counters are `toolkit_develop_baseline=20` and `toolkit_iop_baseline=97`,
+other two live counters are `toolkit_develop_baseline=20` and `toolkit_iop_baseline=98`,
 unmoved — Phases 3 and 5 have not started.)
+
+> **Raised to 98 on top of `51185caa90`, 2026-12-07**, by `iop/negadoctor/dodge.c`, negadoctor's
+> dodge and burn tab, which holds its panel with its pixel math as `negadoctor.c` does. Before
+> Phase 2 a module's panel has nowhere to live but its own file under `src/iop`.
 
 ### Phase 6 — the stragglers (1 PR)
 

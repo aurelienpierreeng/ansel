@@ -67,25 +67,25 @@ from scipy.optimize import brentq, least_squares  # noqa: E402
 from scipy.special import erf  # noqa: E402
 
 PAPERS = {
-    "DT_NEGADOCTOR_PAPER_KODAK_ENDURA_PREMIER": "kodak_endura_premier",
-    "DT_NEGADOCTOR_PAPER_KODAK_PORTRA_ENDURA": "kodak_portra_endura",
-    "DT_NEGADOCTOR_PAPER_FUJICOLOR_CRYSTAL_ARCHIVE": "fujifilm_crystal_archive_typeii",
-    "DT_NEGADOCTOR_PAPER_KODAK_VISION_2383": "kodak_2383",
-    "DT_NEGADOCTOR_PAPER_KODAK_VISION_PREMIER_2393": "kodak_2393",
-    "DT_NEGADOCTOR_PAPER_KODAK_SUPRA_ENDURA": "kodak_supra_endura",
-    "DT_NEGADOCTOR_PAPER_KODAK_ULTRA_ENDURA": "kodak_ultra_endura",
-    "DT_NEGADOCTOR_PAPER_KODAK_EKTACOLOR_EDGE": "kodak_ektacolor_edge",
+    "DT_PRINT_PAPER_KODAK_ENDURA_PREMIER": "kodak_endura_premier",
+    "DT_PRINT_PAPER_KODAK_PORTRA_ENDURA": "kodak_portra_endura",
+    "DT_PRINT_PAPER_FUJICOLOR_CRYSTAL_ARCHIVE": "fujifilm_crystal_archive_typeii",
+    "DT_PRINT_PAPER_KODAK_VISION_2383": "kodak_2383",
+    "DT_PRINT_PAPER_KODAK_VISION_PREMIER_2393": "kodak_2393",
+    "DT_PRINT_PAPER_KODAK_SUPRA_ENDURA": "kodak_supra_endura",
+    "DT_PRINT_PAPER_KODAK_ULTRA_ENDURA": "kodak_ultra_endura",
+    "DT_PRINT_PAPER_KODAK_EKTACOLOR_EDGE": "kodak_ektacolor_edge",
 }
-OTHER_NAMES = {"DT_NEGADOCTOR_PAPER_GENERIC": "generic paper",
-               "DT_NEGADOCTOR_PAPER_ILFOCHROME_CLASSIC": "Ilfochrome Classic",
-               "DT_NEGADOCTOR_PAPER_ILFOCHROME_CLASSIC_SOFT": "Ilfochrome Classic, soft toe and shoulder"}
+OTHER_NAMES = {"DT_PRINT_PAPER_GENERIC": "generic paper",
+               "DT_PRINT_PAPER_ILFOCHROME_CLASSIC": "Ilfochrome Classic",
+               "DT_PRINT_PAPER_ILFOCHROME_CLASSIC_SOFT": "Ilfochrome Classic, soft toe and shoulder"}
 OBSERVER = "CIE 1931 2 Degree Standard Observer"
 D50_XY = colour.CCS_ILLUMINANTS[OBSERVER]["D50"]
 GREY = -np.log10(0.18)
 # the papers whose mean curve the generic paper takes: the print films are projected, not viewed as a paper
-GENERIC_OF = ("DT_NEGADOCTOR_PAPER_KODAK_ENDURA_PREMIER", "DT_NEGADOCTOR_PAPER_KODAK_PORTRA_ENDURA",
-              "DT_NEGADOCTOR_PAPER_FUJICOLOR_CRYSTAL_ARCHIVE", "DT_NEGADOCTOR_PAPER_KODAK_SUPRA_ENDURA",
-              "DT_NEGADOCTOR_PAPER_KODAK_ULTRA_ENDURA", "DT_NEGADOCTOR_PAPER_KODAK_EKTACOLOR_EDGE")
+GENERIC_OF = ("DT_PRINT_PAPER_KODAK_ENDURA_PREMIER", "DT_PRINT_PAPER_KODAK_PORTRA_ENDURA",
+              "DT_PRINT_PAPER_FUJICOLOR_CRYSTAL_ARCHIVE", "DT_PRINT_PAPER_KODAK_SUPRA_ENDURA",
+              "DT_PRINT_PAPER_KODAK_ULTRA_ENDURA", "DT_PRINT_PAPER_KODAK_EKTACOLOR_EDGE")
 
 
 def neutral_curve(profile):
@@ -180,10 +180,10 @@ def main():
     curves = {}
     if args.profiles is not None:
         curves = {key: neutral_curve(args.profiles / f"{stock}.json") for key, stock in PAPERS.items()}
-        curves["DT_NEGADOCTOR_PAPER_GENERIC"] = generic_curve(curves)
+        curves["DT_PRINT_PAPER_GENERIC"] = generic_curve(curves)
     if args.ilfochrome:
-        curves["DT_NEGADOCTOR_PAPER_ILFOCHROME_CLASSIC"] = ilfochrome_curve()
-        curves["DT_NEGADOCTOR_PAPER_ILFOCHROME_CLASSIC_SOFT"] = ilfochrome_curve(soft=True)
+        curves["DT_PRINT_PAPER_ILFOCHROME_CLASSIC"] = ilfochrome_curve()
+        curves["DT_PRINT_PAPER_ILFOCHROME_CLASSIC_SOFT"] = ilfochrome_curve(soft=True)
     for key, (x, e) in curves.items():
         stock = PAPERS.get(key, OTHER_NAMES.get(key))
         falls = "ILFOCHROME" in key
