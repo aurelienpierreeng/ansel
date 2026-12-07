@@ -1723,6 +1723,7 @@ GtkWidget *dt_bauhaus_slider_from_widget(dt_bauhaus_t *bh, dt_bauhaus_widget_t *
   d->format = "";
   d->factor = 1.0f;
   d->offset = 0.0f;
+  d->text = NULL;
 
   d->last_committed_value = _bh_round_to_n_digits(w, defval);
 
@@ -3402,6 +3403,7 @@ float dt_bauhaus_slider_get_val(GtkWidget *widget)
 char *dt_bauhaus_slider_get_text(GtkWidget *w, float val)
 {
   const dt_bauhaus_slider_data_t *d = &DT_BAUHAUS_WIDGET(w)->data.slider;
+  if(d->text) return d->text(val * d->factor + d->offset);
   if((d->hard_max * d->factor + d->offset)*(d->hard_min * d->factor + d->offset) < 0)
     return g_strdup_printf("%+.*f%s", d->digits, val * d->factor + d->offset, d->format);
   else
@@ -3557,6 +3559,13 @@ void dt_bauhaus_slider_set_offset(GtkWidget *widget, float offset)
   struct dt_bauhaus_widget_t *w = DT_BAUHAUS_WIDGET(widget);
   dt_bauhaus_slider_data_t *d = &w->data.slider;
   d->offset = offset;
+}
+
+void dt_bauhaus_slider_set_text_func(GtkWidget *widget, char *(*text)(float shown))
+{
+  struct dt_bauhaus_widget_t *w = DT_BAUHAUS_WIDGET(widget);
+  dt_bauhaus_slider_data_t *d = &w->data.slider;
+  d->text = text;
 }
 
 static void _commit_slider_value(struct dt_bauhaus_widget_t *w)

@@ -119,6 +119,7 @@ typedef struct dt_bauhaus_slider_data_t
   const char *format;   // numeric value is printed with this format
   float factor;         // multiplication factor before printing
   float offset;         // addition before printing
+  char *(*text)(float shown); // the text of the value as shown, after factor and offset; NULL prints it with format
 
   gboolean is_dragging;      // indicates is mouse is dragging slider
 } dt_bauhaus_slider_data_t;
@@ -370,6 +371,9 @@ void dt_bauhaus_slider_reset(GtkWidget *widget);
 void dt_bauhaus_slider_set_format(GtkWidget *w, const char *format);
 void dt_bauhaus_slider_set_factor(GtkWidget *w, float factor);
 void dt_bauhaus_slider_set_offset(GtkWidget *w, float offset);
+// The text a slider shows for its value, after factor and offset, which @p text returns newly allocated; NULL
+// goes back to the number printed with the slider's digits and format.
+void dt_bauhaus_slider_set_text_func(GtkWidget *w, char *(*text)(float shown));
 void dt_bauhaus_slider_set_stop(GtkWidget *widget, float stop, float r, float g, float b);
 void dt_bauhaus_slider_clear_stops(GtkWidget *widget);
 void dt_bauhaus_slider_set_default(GtkWidget *widget, float def);
