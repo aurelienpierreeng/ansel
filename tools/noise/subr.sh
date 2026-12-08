@@ -15,6 +15,7 @@
 #   Copyright (C) 2022 Philipp Lutz.
 #   Copyright (C) 2022 Šarūnas Burdulis.
 #   Copyright (C) 2023 Alynx Zhou.
+#   Copyright (C) 2026 Guillaume Stutin.
 #   
 #   darktable is free software: you can redistribute it and/or modify
 #   it under the terms of the GNU General Public License as published by
@@ -37,9 +38,9 @@
 #   
 #   
 #   
- --------------------------------------------------------------------
- General purpose functions.
- --------------------------------------------------------------------
+# --------------------------------------------------------------------
+# General purpose functions.
+# --------------------------------------------------------------------
 #   
 color_ok=$'\033[32m'
 color_warning=$'\033[33m'
