@@ -40,47 +40,7 @@
 #include "osx/osx.h"
 #endif
 
-/* ============================================================================
- * PLATFORM ABSTRACTION LAYER
- *
- * Window positioning semantics differ fundamentally across backends:
- *
- *   X11:     gtk_window_move() works after realization. The WM may ignore
- *            initial placement but honors post-map requests.
- *
- *   Wayland: Absolute positioning is architecturally impossible (no global
- *            coordinate system). gtk_window_move() is a no-op for top-level
- *            surfaces. Compositors may honor it as a weak hint. The only
- *            reliable cross-monitor strategy is to move the window's center
- *            point onto the target monitor before maximizing, which most
- *            compositors (GNOME Shell, KWin) interpret as "place here".
- *
- *   Quartz:  GTK delegates to Cocoa. gtk_window_move() works but coordinates
- *            are in Cocoa's flipped Y-axis space. GTK handles the conversion
- *            internally, so we use the same API. The GTK_WIN_POS_CENTER_ON_PARENT
- *            hint is preferred for initial placement.
- *
- *   Win32:   gtk_window_move() works like X11. The DWM honors post-map moves.
- *            Monitor enumeration via gdk_display_get_monitor_* is reliable.
- *
- * Strategy:
- *   - Always store the monitor identity (GdkMonitor*) — this is portable.
- *   - On X11/Win32/Quartz: use absolute coordinates for normal windows.
- *   - On Wayland: for normal windows, set default size and rely on compositor
- *     placement (we cannot do better). For maximized windows, nudge the center
- *     toward the target monitor before maximizing — this is the best available
- *     hint for monitor selection.
- * ========================================================================== */
-
-/* Compile-time backend detection. GDK defines exactly one of these. */
-#if defined(GDK_WINDOWING_WAYLAND) && !defined(GDK_WINDOWING_X11)
-  #define PREVIEW_BACKEND_IS_WAYLAND_ONLY 1
-#else
-  #define PREVIEW_BACKEND_IS_WAYLAND_ONLY 0
-#endif
-
-/* Runtime backend check (handles multi-backend builds where both X11 and
- * Wayland are compiled in, which is the common case on modern Linux distros). */
+/* Return TRUE if the active GDK display uses the Wayland backend. */
 static gboolean _preview_backend_is_wayland(void)
 {
 #ifdef GDK_WINDOWING_WAYLAND
@@ -90,10 +50,6 @@ static gboolean _preview_backend_is_wayland(void)
 #endif
   return FALSE;
 }
-
-/* ============================================================================
- * DATA STRUCTURES
- * ========================================================================== */
 
 typedef struct dt_preview_window_t
 {
@@ -125,38 +81,30 @@ static dt_preview_window_t *_last_opened_preview = NULL;
 static int _preview_count = 0;
 
 /*signature compatible with VOID__VOID
-* Forward declaration*/
+ * Forward declaration*/
 static void _preview_redraw(gpointer instance, gpointer user_data);
 
 static void _preview_window_store_geometry(GtkWidget *dialog, const dt_preview_window_t *preview);
 
-/* ============================================================================
- * GEOMETRY PERSISTENCE
- * ========================================================================== */
+/* Return the GdkMonitor currently hosting widget, or NULL if unrealized. */
+static GdkMonitor *_preview_get_window_monitor(GtkWidget *widget)
+{
+  GdkWindow *gdk_win = gtk_widget_get_window(widget);
+  if(IS_NULL_PTR(gdk_win))
+    return NULL;
 
-/*
- * Stores the current window geometry for later restoration.
- *
- * The monitor identity (session_monitor) is always recorded regardless of
- * window state, because it is the only piece of information that is both
- * portable and meaningful across all backends. Position and size are only
- * recorded for non-maximized windows (maximized geometry is monitor-dependent
- * and transient).
- *
- * CRITICAL FIX: Previously, the maximized early-return skipped setting
- * valid = TRUE, causing the next spawn to lose all placement state.
- */
+  GdkDisplay *display = gtk_widget_get_display(widget);
+  return IS_NULL_PTR(display) ? NULL : gdk_display_get_monitor_at_window(display, gdk_win);
+}
+
+
+/* Record the window's monitor identity, plus position and size when not maximized. */
 static void _preview_window_store_geometry(GtkWidget *dialog, const dt_preview_window_t *preview)
 {
-  GdkWindow *gdk_win = gtk_widget_get_window(dialog);
-  if(!IS_NULL_PTR(gdk_win))
-  {
-    GdkDisplay *display = gtk_widget_get_display(dialog);
-    _preview_geometry.session_monitor = gdk_display_get_monitor_at_window(display, gdk_win);
-  }
+  GdkMonitor *mon = _preview_get_window_monitor(dialog);
+  if(!IS_NULL_PTR(mon))
+    _preview_geometry.session_monitor = mon;
 
-  /* Use the window's own maximized flag, never the global one, so a stale
-   * global value cannot misclassify a normal window as maximized. */
   if(preview->maximized)
   {
     _preview_geometry.valid = TRUE;
@@ -168,23 +116,14 @@ static void _preview_window_store_geometry(GtkWidget *dialog, const dt_preview_w
   _preview_geometry.valid = TRUE;
 }
 
-/* ============================================================================
- * WINDOW STATE & EVENT HANDLERS
- * ========================================================================== */
-
 static gboolean _preview_window_state_changed(GtkWidget *dialog, GdkEventWindowState *event, gpointer user_data)
 {
   dt_preview_window_t *preview = (dt_preview_window_t *)user_data;
 
-  /* Track the maximized flag on the window itself unconditionally — it is
-   * per-window state and other code may read it. */
+  /* Update this window's own maximized state unconditionally. */
   preview->maximized = (event->new_window_state & GDK_WINDOW_STATE_MAXIMIZED) != 0;
 
-  /* Only the most recently opened preview owns the global restore slot.
-   * Without this gate, clicking a background preview (which fires this
-   * handler for the FOCUSED state change) would overwrite the remembered
-   * monitor/maximized state, so the next spawn would inherit the wrong
-   * window's geometry. */
+  /* Only the most recently opened preview owns the global restore slot. */
   if(preview != _last_opened_preview) return FALSE;
 
   _preview_geometry.is_maximized = preview->maximized;
@@ -198,37 +137,23 @@ static gboolean _preview_window_state_changed(GtkWidget *dialog, GdkEventWindowS
 
   return FALSE;
 }
-
-/*
- * Handles a monitor hot-plug event.
- * Re-maximizes any maximized window so the compositor/WM can re-place it if
- * required (some Wayland compositors need this after a topology change).
- */
-static void _preview_window_monitor_added(G_GNUC_UNUSED GdkDisplay *display, G_GNUC_UNUSED GdkMonitor *monitor, gpointer user_data)
+/* Re-maximize a maximized preview window when a monitor is connected. */
+static void _preview_window_monitor_added(__attribute__((unused)) GdkDisplay *display,
+                                          __attribute__((unused)) GdkMonitor *monitor,
+                                          gpointer user_data)
 {
   dt_preview_window_t *preview = (dt_preview_window_t *)user_data;
   if(preview->maximized)
     gtk_window_maximize(GTK_WINDOW(preview->dialog));
 }
 
-/*
- * Handles a monitor hot-unplug event.
- *
- * CRITICAL: GdkMonitor objects are owned by GdkDisplay and are invalidated
- * (potentially freed) when a monitor is removed. The stored session_monitor
- * pointer must be nullified if it refers to the removed monitor, otherwise
- * _resolve_target_monitor() would later dereference a dangling pointer.
- *
- * Also re-maximizes affected windows so the WM/compositor re-assigns them to
- * a surviving output.
- */
-static void _preview_window_monitor_removed(G_GNUC_UNUSED GdkDisplay *display, GdkMonitor *monitor, gpointer user_data)
+/* Clear stale session_monitor reference and re-maximize if needed on monitor unplug. */
+static void _preview_window_monitor_removed(__attribute__((unused)) GdkDisplay *display,
+                                            GdkMonitor *monitor,
+                                            gpointer user_data)
 {
   dt_preview_window_t *preview = (dt_preview_window_t *)user_data;
 
-  /* Invalidate the stored monitor if it is the one being removed. After this
-   * point, _resolve_target_monitor() falls through to the next available
-   * monitor instead of dereferencing freed memory. */
   if(_preview_geometry.session_monitor == monitor)
     _preview_geometry.session_monitor = NULL;
 
@@ -236,35 +161,18 @@ static void _preview_window_monitor_removed(G_GNUC_UNUSED GdkDisplay *display, G
     gtk_window_maximize(GTK_WINDOW(preview->dialog));
 }
 
-/*
- * Configure event: fires on every resize/move.
- * We use this to keep session_monitor current and to record geometry for
- * normal (non-maximized) windows.
- */
-static gboolean _preview_window_configure(GtkWidget *dialog, GdkEventConfigure *event, gpointer user_data)
+/* Record geometry changes for the most recently opened preview window. */
+static gboolean _preview_window_configure(GtkWidget *dialog,
+                                          __attribute__((unused)) GdkEventConfigure *event,
+                                          gpointer user_data)
 {
   const dt_preview_window_t *preview = (dt_preview_window_t *)user_data;
-  if(preview != _last_opened_preview) return FALSE;
+  if(preview != _last_opened_preview)
+    return FALSE;
 
-  GdkWindow *gdk_win = gtk_widget_get_window(dialog);
-  if(!IS_NULL_PTR(gdk_win))
-  {
-    GdkDisplay *display = gtk_widget_get_display(dialog);
-    _preview_geometry.session_monitor = gdk_display_get_monitor_at_window(display, gdk_win);
-  }
-
-  if(_preview_geometry.is_maximized) return FALSE;
-
-  gtk_window_get_position(GTK_WINDOW(dialog), &_preview_geometry.x, &_preview_geometry.y);
-  _preview_geometry.width = event->width;
-  _preview_geometry.height = event->height;
-  _preview_geometry.valid = TRUE;
+  _preview_window_store_geometry(dialog, preview);
   return FALSE;
 }
-
-/* ============================================================================
- * LIFECYCLE MANAGEMENT
- * ========================================================================== */
 
 static void _preview_window_prepare_close(GtkWidget *dialog, dt_preview_window_t *preview)
 {
@@ -306,17 +214,13 @@ static void _preview_window_destroy(GtkWidget *dialog, gpointer user_data)
   // (e.g. moving the border-size slider).
   DT_DEBUG_CONTROL_SIGNAL_DISCONNECT(dt_control_signal_get_global(), G_CALLBACK(_preview_redraw), preview);
 
-  /* Disconnect both monitor handlers separately (they were split to handle
-   * the stale-pointer risk on hot-unplug). */
+  /* Disconnect both monitor handlers separately. */
   GdkDisplay *display = gtk_widget_get_display(dialog);
   g_signal_handlers_disconnect_by_func(display, G_CALLBACK(_preview_window_monitor_added), preview);
   g_signal_handlers_disconnect_by_func(display, G_CALLBACK(_preview_window_monitor_removed), preview);
   dt_view_image_surface_fetcher_cleanup(&preview->fetcher);
 
-  /* Repository convention: this dt_free() releases the GLib-allocated block
-   * created by g_malloc0() in dt_preview_window_spawn(). dt_free() routes
-   * through the project's tracking layer and is safe on GLib-allocated memory. */
-  dt_free(preview);
+   dt_free(preview);
 
   _preview_count--;
   if(_preview_count == 0)
@@ -335,7 +239,7 @@ static void _close_preview_popup(GtkWidget *dialog, gpointer data)
   gtk_widget_destroy(dialog);
 }
 
-static gboolean _preview_window_delete(GtkWidget *dialog, G_GNUC_UNUSED GdkEvent *event, gpointer user_data)
+static gboolean _preview_window_delete(GtkWidget *dialog, GdkEvent *event __attribute__((unused)), gpointer user_data)
 {
   _close_preview_popup(dialog, user_data);
   return TRUE;
@@ -350,10 +254,6 @@ static gboolean _preview_key_press_handler(GtkWidget *widget, GdkEventKey *event
   }
   return FALSE;
 }
-
-/* ============================================================================
- * RENDERING
- * ========================================================================== */
 
 static void _preview_window_size_allocate(GtkWidget *widget, GtkAllocation *allocation, gpointer user_data)
 {
@@ -453,27 +353,12 @@ static void _preview_redraw(gpointer instance __attribute__((unused)), gpointer 
     gtk_widget_queue_draw(preview->area);
 }
 
-/* ============================================================================
- * PLATFORM-SPECIFIC WINDOW PLACEMENT
- *
- * This is the core of the cross-platform abstraction. The function resolves
- * the target monitor and then applies backend-appropriate placement logic.
- * ========================================================================== */
-
-/*
- * Resolves the best target monitor from stored geometry.
- * Falls back through: stored monitor -> point-based lookup -> main window -> primary.
- * This logic is fully portable (gdk_display_get_monitor_at_* works on all backends).
- *
- * NOTE: session_monitor is only trusted here because _preview_window_monitor_removed
- * nullifies it the moment the underlying GdkMonitor is invalidated by GDK.
- */
-static GdkMonitor *_resolve_target_monitor(GtkWidget *window, const dt_preview_window_geometry_t *geo)
+/* Resolve the target monitor from stored geometry, falling back to the main window or primary output. */
+ static GdkMonitor *_resolve_target_monitor(GtkWidget *window, const dt_preview_window_geometry_t *geo)
 {
   GdkDisplay *display = gtk_widget_get_display(window);
 
-  /* Priority 1: The explicitly stored monitor handle from the last session.
-   * This is the most reliable identifier across all platforms. */
+  /* Priority 1: Stored monitor handle from the active session. */
   if(!IS_NULL_PTR(geo->session_monitor))
     return geo->session_monitor;
 
@@ -484,11 +369,11 @@ static GdkMonitor *_resolve_target_monitor(GtkWidget *window, const dt_preview_w
     if(!IS_NULL_PTR(m)) return m;
   }
 
-  /* Priority 3: Use the monitor hosting the main application window. */
+  /* Priority 3: Monitor hosting the main application window. */
   GtkWidget *main_win = dt_gui_main_window();
-  if(!IS_NULL_PTR(main_win) && !IS_NULL_PTR(gtk_widget_get_window(main_win)))
+  if(!IS_NULL_PTR(main_win))
   {
-    GdkMonitor *m = gdk_display_get_monitor_at_window(display, gtk_widget_get_window(main_win));
+    GdkMonitor *m = _preview_get_window_monitor(main_win);
     if(!IS_NULL_PTR(m)) return m;
   }
 
@@ -496,27 +381,7 @@ static GdkMonitor *_resolve_target_monitor(GtkWidget *window, const dt_preview_w
   return gdk_display_get_primary_monitor(display);
 }
 
-/*
- * Applies window placement using a strategy appropriate for the active backend.
- *
- * Called BEFORE gtk_widget_show_all(), so the window is not yet mapped.
- * The maximize call is deferred to AFTER show_all() by the caller.
- *
- * Backend-specific behavior:
- *
- *   X11 / Win32 / Quartz:
- *     - Normal windows: absolute move + resize (fully supported).
- *     - Maximized: move center to target monitor, set size to monitor geometry,
- *       then the caller will call gtk_window_maximize() after mapping.
- *
- *   Wayland:
- *     - Normal windows: we cannot control position. We set default_size only.
- *       The compositor chooses placement. We accept this limitation.
- *     - Maximized: we move the window center to the target monitor's center.
- *       Most Wayland compositors (GNOME Shell >=42, KWin >=5.27) use the
- *       window's current position as a hint for which output to maximize on.
- *       This is not guaranteed by the protocol but is de facto behavior.
- */
+/* Apply initial window position and default size before mapping (maximize is deferred until after mapping). */
 static void _apply_window_placement(GtkWindow *window, const dt_preview_window_geometry_t *geo)
 {
   GdkMonitor *target_monitor = _resolve_target_monitor(GTK_WIDGET(window), geo);
@@ -529,23 +394,16 @@ static void _apply_window_placement(GtkWindow *window, const dt_preview_window_g
 
   if(geo->valid && geo->is_maximized)
 {
-  /* --- MAXIMIZED RESTORATION ---
-   * Place the top-left at the monitor origin so that, with the default size
-   * set to the full monitor geometry, the window exactly overlays the target
-   * monitor. Its center is then the monitor center — unambiguously on the
-   * intended output. (Placing the top-left at the monitor center instead, as
-   * an earlier version did, pushed the window's center onto the bottom-right
-   * seam and let the WM maximize onto the neighbouring monitor.) */
-  gtk_window_move(window, geometry.x, geometry.y);
-  gtk_window_set_default_size(window, geometry.width, geometry.height);
+  /* Place top-left at the monitor origin with full monitor dimensions so the window center lies on the target monitor before maximizing. */
+   gtk_window_move(window, geometry.x, geometry.y);
+   gtk_window_set_default_size(window, geometry.width, geometry.height);
 }
   else if(geo->valid)
   {
-    /* --- NORMAL (RESTORED) WINDOW --- */
 
     if(is_wayland)
     {
-    /*The compositor decides placement; we restore only the dimensions. */
+      /*The compositor decides placement; we restore only the dimensions. */
       gtk_window_set_default_size(window, geo->width, geo->height);
     }
     else
@@ -557,8 +415,7 @@ static void _apply_window_placement(GtkWindow *window, const dt_preview_window_g
   }
   else
   {
-    /* --- FIRST LAUNCH / NO STORED STATE --- */
-
+    /* first launch / no stored state*/
     const int def_w = DT_PIXEL_APPLY_DPI(420);
     const int def_h = DT_PIXEL_APPLY_DPI(420);
 
@@ -578,10 +435,6 @@ static void _apply_window_placement(GtkWindow *window, const dt_preview_window_g
   }
 }
 
-/* ============================================================================
- * SPAWN
- * ========================================================================== */
-
 void dt_preview_window_spawn(const int32_t imgid)
 {
   const dt_image_t *img = dt_image_cache_get(imgid, 'r');
@@ -594,8 +447,6 @@ void dt_preview_window_spawn(const int32_t imgid)
   gchar *name = g_strdup_printf(_("Ansel - Preview : %s [%d]"), img->filename, img->version);
   dt_image_cache_read_release(img);
 
-  /* Repository convention: g_malloc0() returns zero-initialized memory and is
-   * paired with dt_free() in _preview_window_destroy(). */
   dt_preview_window_t *preview = g_malloc0(sizeof(dt_preview_window_t));
   preview->imgid = imgid;
   preview->prev_preview = _last_opened_preview;
@@ -608,22 +459,14 @@ void dt_preview_window_spawn(const int32_t imgid)
   gtk_window_set_title(GTK_WINDOW(dialog), name);
   dt_free(name);
 
-  /* --- PLATFORM-SPECIFIC WINDOW HINTS --- */
-
 #ifdef GDK_WINDOWING_QUARTZ
-  /* macOS: prevent native fullscreen mode (green button) which would
-   * conflict with our own maximize logic and break monitor targeting. */
+  /* Disable macOS native fullscreen so window maximize targets the chosen monitor. */
   dt_osx_disallow_fullscreen(dialog);
 
 #endif
 
-  gtk_window_set_modal(GTK_WINDOW(dialog), FALSE);
   gtk_window_set_transient_for(GTK_WINDOW(dialog), GTK_WINDOW(dt_gui_main_window()));
-  gtk_window_set_type_hint(GTK_WINDOW(dialog), GDK_WINDOW_TYPE_HINT_NORMAL);
-  gtk_window_set_decorated(GTK_WINDOW(dialog), TRUE);
-  gtk_window_set_resizable(GTK_WINDOW(dialog), TRUE);
-  g_object_set(G_OBJECT(dialog), "accept-focus", TRUE, NULL);
-
+ 
   /* Apply cross-platform placement strategy. */
   _apply_window_placement(GTK_WINDOW(dialog), &_preview_geometry);
 
@@ -639,7 +482,6 @@ void dt_preview_window_spawn(const int32_t imgid)
   g_signal_connect(display, "monitor-added", G_CALLBACK(_preview_window_monitor_added), preview);
   g_signal_connect(display, "monitor-removed", G_CALLBACK(_preview_window_monitor_removed), preview);
 
-  /* --- WIDGET CONSTRUCTION --- */
   GtkWidget *main_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
   gtk_container_add(GTK_CONTAINER(dialog), main_box);
 
@@ -650,45 +492,31 @@ void dt_preview_window_spawn(const int32_t imgid)
   gtk_widget_set_valign(preview->area, GTK_ALIGN_FILL);
   gtk_widget_set_size_request(preview->area, DT_PIXEL_APPLY_DPI(350), DT_PIXEL_APPLY_DPI(350));
   gtk_box_pack_start(GTK_BOX(main_box), preview->area, TRUE, TRUE, 0);
-
   g_signal_connect(G_OBJECT(preview->area), "draw", G_CALLBACK(_thumb_draw_image), preview);
   g_signal_connect(G_OBJECT(preview->area), "size-allocate", G_CALLBACK(_preview_window_size_allocate), preview);
-
   DT_DEBUG_CONTROL_SIGNAL_CONNECT(dt_control_signal_get_global(), DT_SIGNAL_DARKROOM_UI_CHANGED,
                                   G_CALLBACK(_preview_redraw), preview);
   gtk_widget_set_visible(preview->area, TRUE);
 
-  /* --- MAP & FINALIZE PLACEMENT --- */
   gtk_widget_show_all(dialog);
 
-  /* After mapping, update the monitor identity from the realized window.
-   * This is critical because the WM/compositor may have overridden our
-   * placement request (common on Wayland and some X11 WMs). */
+  /* After mapping, update the monitor identity from the realized window. */
   GdkWindow *gdk_win = gtk_widget_get_window(dialog);
   if(!IS_NULL_PTR(gdk_win))
   {
-  /* Record decorations (portable across all backends via GDK). 
-   * Remove the minimize button while keeping the window resizable and maximizable.
-   * On Windows (Win32) and macOS (Quartz), omitting GDK_DECOR_MINIMIZE hides the
-   * minimize button directly. On Linux (X11/Wayland), window managers treat
-  *  GDK_DECOR_* as advisory hints and may still display the button unless the
-  *  window is marked as a transient dialog—which we deliberately avoid here so
-  *  the preview window behaves properly as an independent window on dual-monitor setups. */ 
-   
-    gdk_window_set_decorations(gdk_win,
-        GDK_DECOR_BORDER | GDK_DECOR_TITLE | GDK_DECOR_RESIZEH | GDK_DECOR_MENU | GDK_DECOR_MAXIMIZE);
+  
+  /* Request window decorations without a minimize button (advisory hint; ignored by most Linux WMs). */
+  gdk_window_set_decorations(gdk_win,
+      GDK_DECOR_BORDER | GDK_DECOR_TITLE | GDK_DECOR_RESIZEH | GDK_DECOR_MENU | GDK_DECOR_MAXIMIZE);
 
-    /* If we had no prior monitor info, derive it from the realized window. */
-    if(IS_NULL_PTR(_preview_geometry.session_monitor))
-      _preview_geometry.session_monitor = gdk_display_get_monitor_at_window(display, gdk_win);
-  }
+  /* Derive monitor identity from the realized window if none was set yet. */
+  if(IS_NULL_PTR(_preview_geometry.session_monitor))
+    _preview_geometry.session_monitor = _preview_get_window_monitor(dialog);
+}
+
   gdk_display_flush(display);
 
-  /* Apply maximize AFTER mapping.
-   * Rationale: On X11, maximizing before the window is mapped causes the WM
-   * to assign it to an arbitrary monitor. On Wayland, the compositor needs
-   * the surface to exist before it can process the maximize request.
-   * On macOS, Cocoa requires the NSWindow to be visible before zoom/maximize. */
+  /* Maximize after mapping so the WM/compositor assigns the target monitor. */
   if(_preview_geometry.valid && _preview_geometry.is_maximized)
   {
     gtk_window_maximize(GTK_WINDOW(dialog));
