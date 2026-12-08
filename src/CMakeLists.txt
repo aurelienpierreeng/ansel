@@ -133,6 +133,7 @@ FILE(GLOB SOURCE_FILES
   "common/image_notify.c"
   "common/imagebuf.c"
   "imageio/imageio_core.c"
+  "imageio/imageio_dng.c"
   "imageio/imageio_jpeg.c"
   "imageio/imageio_png.c"
   "imageio/imageio_module.c"

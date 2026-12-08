@@ -1445,10 +1445,6 @@ void dt_masks_gui_cleanup(dt_develop_t *dev)
 {
   if(IS_NULL_PTR(dev) || IS_NULL_PTR(dev->form_gui)) return;
 
-  // If shutdown happens while a shape is being created, release the unfinished
-  // temporary visible form before clearing the GUI state.
-  dt_masks_form_exit_creation(NULL, dev->form_gui);
-  
   dt_masks_clear_form_gui(dev);
   dt_free(dev->form_gui);
   dt_masks_set_visible_form(dev, NULL);

@@ -9,6 +9,7 @@
     Copyright (C) 2019-2020, 2022 Philippe Weyland.
     Copyright (C) 2021 Hubert Kowalski.
     Copyright (C) 2023, 2025-2026 Aurélien PIERRE.
+    Copyright (C) 2026 Guillaume Stutin.
 
     darktable is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -33,7 +34,7 @@
  * own description. It reads and writes `Xmp.darktable.history`, `masks_history`,
  * `iop_order_list` and their neighbours, so it necessarily names `develop/` (layer 5) and
  * `imageio/` (layer 6) -- eleven `dt_ioppr_*` symbols, `dt_develop_blend_params_t`, and
- * `dt_imageio_dng_write_tiff_header`. That is precisely why it
+ * `dt_imageio_write_dng`. That is precisely why it
  * could not follow the tag half into `src/metadata` (layer 1), and why the metadata module
  * gate still reads zero without it.
  *

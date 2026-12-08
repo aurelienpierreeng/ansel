@@ -1,6 +1,7 @@
 /*
     This file is part of Ansel,
     Copyright (C) 2026 Aurélien PIERRE.
+    Copyright (C) 2026 Guillaume Stutin.
 
     Ansel is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -1658,7 +1659,7 @@ gboolean _hm_show_merge_report_popup(dt_develop_t *dev_dest, dt_develop_t *dev_s
 
 gboolean dt_gui_merge_options_dialog(const char *title, const char *mode_key,
                                      const char *iop_order_key, const char *ask_key,
-                                     const gboolean iop_order_available)
+                                     const gboolean iop_order_available, const char *duplicate_key)
 {
   if(IS_NULL_PTR(dt_gui_get_global())) return TRUE;
   if(!g_main_context_is_owner(g_main_context_default())) return TRUE;
@@ -1735,6 +1736,15 @@ gboolean dt_gui_merge_options_dialog(const char *title, const char *mode_key,
   }
   gtk_box_pack_start(GTK_BOX(content), iop_check, FALSE, FALSE, 0);
 
+  // --- Target: the image itself or a duplicate of it ---
+  GtkWidget *duplicate_check = gtk_check_button_new_with_label(_("Create duplicate"));
+  gtk_widget_set_tooltip_text(duplicate_check,
+      _("When checked, each image is duplicated with its history and the incoming edits go to the duplicate.\n"
+        "When unchecked, they go to the image itself."));
+  gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(duplicate_check), !IS_NULL_PTR(duplicate_key) && dt_conf_get_bool(duplicate_key));
+  gtk_widget_set_no_show_all(duplicate_check, IS_NULL_PTR(duplicate_key));
+  gtk_box_pack_start(GTK_BOX(content), duplicate_check, FALSE, FALSE, 0);
+
   gtk_box_pack_start(GTK_BOX(content), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), FALSE, FALSE, 6);
 
   // --- Remember choice ---
@@ -1760,6 +1770,8 @@ gboolean dt_gui_merge_options_dialog(const char *title, const char *mode_key,
     if(iop_order_available)
       dt_conf_set_bool(iop_order_key, gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(iop_check)));
     dt_conf_set_bool(ask_key, gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(ask_check)));
+    if(!IS_NULL_PTR(duplicate_key))
+      dt_conf_set_bool(duplicate_key, gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(duplicate_check)));
   }
 
   GtkWindow *dialog_parent = gtk_window_get_transient_for(GTK_WINDOW(dialog));

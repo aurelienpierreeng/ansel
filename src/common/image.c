@@ -145,11 +145,13 @@ typedef struct dt_undo_geotag_t
   dt_image_geoloc_t after;
 } dt_undo_geotag_t;
 
+/* snap_id is -1 while the duplicate exists, and names its staged rows once undone. */
 typedef struct dt_undo_duplicate_t
 {
   int32_t orig_imgid;
   int32_t version;
   int32_t new_imgid;
+  int snap_id;
 } dt_undo_duplicate_t;
 
 /* An image removed from the library holds nothing in memory worth keeping: the whole state
@@ -883,6 +885,42 @@ static int _set_datetime(const int32_t imgid, const char *datetime)
   return 0;
 }
 
+/* Put back the rows snapshot @p snap_id staged for @p imgid, and bring the image back into
+ * the caches and the grid. Shared by the undo of a removal and the redo of a duplicate. */
+static gboolean _image_restore_staged(const int snap_id, const int32_t imgid)
+{
+  if(!dt_removed_image_repository_restore(snap_id, imgid)) return FALSE;
+
+  GList *one = g_list_prepend(NULL, GINT_TO_POINTER(imgid));
+
+  /* DT_IMAGE_REMOVE is written to the row BEFORE the removal runs, so it is part of
+   * what was staged -- and every collection query filters that flag out, which would
+   * bring the image back into the database and into no view. The image is not marked
+   * for deletion any more, so the flag goes. */
+  dt_image_repository_clear_flag_among(one, DT_IMAGE_REMOVE);
+
+  /* The removal emptied the image cache and the mipmap cache of this image, and neither
+   * refills itself: the mipmap cache regenerates only on explicit removal, and the image
+   * cache's history_items -- the "altered" flag deciding raw processing over the unedited
+   * embedded JPEG -- would be whatever the entry held before. Without this the image comes
+   * back looking undeveloped, or as a thumbnail that never renders at all. Reloading also
+   * re-reads the flags cleared just above, so no stale cache entry can write DT_IMAGE_REMOVE
+   * back over the restored row. TRUE: this is a lighttable operation, the filmstrip may
+   * refresh with the grid. */
+  dt_image_history_changed(imgid, TRUE);
+
+  /* The collection is the last one: nothing about a restored row reaches the grid until
+   * the query is re-run. */
+  dt_collection_update_query(dt_collection_get_global(), DT_COLLECTION_CHANGE_RELOAD,
+                             DT_COLLECTION_PROP_UNDEF, g_list_copy(one));
+  /* Restoring the last image of a film roll brings the roll back with it, so the
+   * folder list has to be told; the notifier keeps that a layer-1 statement. */
+  dt_film_notify_rolls_changed();
+
+  g_list_free(one);
+  return TRUE;
+}
+
 static void _pop_undo(gpointer user_data, const dt_undo_type_t type, dt_undo_data_t data, const dt_undo_action_t action, GList **imgs)
 {
   if(type == DT_UNDO_GEOTAG)
@@ -931,13 +969,23 @@ static void _pop_undo(gpointer user_data, const dt_undo_type_t type, dt_undo_dat
 
     if(action == DT_ACTION_UNDO)
     {
-      // remove image
+      /* Staged before the removal, so redo brings back this very image -- same id, same rows.
+       * The history snapshots recorded after the duplication (style, pasted history) are keyed
+       * on that id and replay onto it. */
+      undo->snap_id = dt_removed_image_repository_create(undo->new_imgid);
       dt_image_remove(undo->new_imgid);
+      dt_collection_update_query(dt_collection_get_global(), DT_COLLECTION_CHANGE_RELOAD,
+                                 DT_COLLECTION_PROP_UNDEF, g_list_prepend(NULL, GINT_TO_POINTER(undo->new_imgid)));
+    }
+    else if(undo->snap_id >= 0 && _image_restore_staged(undo->snap_id, undo->new_imgid))
+    {
+      dt_removed_image_repository_clear(undo->snap_id, undo->new_imgid);
+      undo->snap_id = -1;
+      *imgs = g_list_prepend(*imgs, GINT_TO_POINTER(undo->new_imgid));
     }
     else
     {
-      // restore image, note that we record the new imgid created while
-      // restoring the duplicate.
+      // nothing staged to restore: duplicate afresh, under a new id
       undo->new_imgid = _image_duplicate_with_version(undo->orig_imgid, undo->version, FALSE, TRUE);
       *imgs = g_list_prepend(*imgs, GINT_TO_POINTER(undo->new_imgid));
     }
@@ -954,33 +1002,8 @@ static void _pop_undo(gpointer user_data, const dt_undo_type_t type, dt_undo_dat
 
     if(action == DT_ACTION_UNDO)
     {
-      if(dt_removed_image_repository_restore(undo->snap_id, undo->imgid))
-      {
-        /* DT_IMAGE_REMOVE is written to the row BEFORE the removal runs, so it is part of
-         * what was staged -- and every collection query filters that flag out, which would
-         * bring the image back into the database and into no view. The image is not marked
-         * for deletion any more, so the flag goes. */
-        dt_image_repository_clear_flag_among(one, DT_IMAGE_REMOVE);
-
-        /* The removal emptied the image cache and the mipmap cache of this image, and neither
-         * refills itself: the mipmap cache regenerates only on explicit removal, and the image
-         * cache's history_items -- the "altered" flag deciding raw processing over the unedited
-         * embedded JPEG -- would be whatever the entry held before. Without this the image comes
-         * back looking undeveloped, or as a thumbnail that never renders at all. Reloading also
-         * re-reads the flags cleared just above, so no stale cache entry can write DT_IMAGE_REMOVE
-         * back over the restored row. TRUE: this is a lighttable operation, the filmstrip may
-         * refresh with the grid. */
-        dt_image_history_changed(undo->imgid, TRUE);
-
-        /* The collection is the last one: nothing about a restored row reaches the grid until
-         * the query is re-run. */
-        dt_collection_update_query(dt_collection_get_global(), DT_COLLECTION_CHANGE_RELOAD,
-                                   DT_COLLECTION_PROP_UNDEF, g_list_copy(one));
-        /* Restoring the last image of a film roll brings the roll back with it, so the
-         * folder list has to be told; the notifier keeps that a layer-1 statement. */
-        dt_film_notify_rolls_changed();
+      if(_image_restore_staged(undo->snap_id, undo->imgid))
         *imgs = g_list_prepend(*imgs, GINT_TO_POINTER(undo->imgid));
-      }
       else
         fprintf(stderr, "[dt_image_remove] fails to restore image %" PRId32 "\n", undo->imgid);
     }
@@ -1401,6 +1424,17 @@ int32_t dt_image_duplicate(const int32_t imgid)
 
 
 
+static void _duplicate_undo_data_free(gpointer data)
+{
+  dt_undo_duplicate_t *undo = (dt_undo_duplicate_t *)data;
+
+  // an undone duplicate whose record goes stays removed; see _remove_undo_data_free()
+  if(undo->snap_id >= 0 && dt_database_is_open())
+    dt_removed_image_repository_clear(undo->snap_id, undo->new_imgid);
+
+  dt_free(undo);
+}
+
 static int32_t _image_duplicate_with_version(const int32_t imgid, const int32_t newversion, const gboolean undo,
                                              const gboolean reload)
 {
@@ -1410,11 +1444,13 @@ static int32_t _image_duplicate_with_version(const int32_t imgid, const int32_t 
   {
     if(undo)
     {
-      dt_undo_duplicate_t *dupundo = (dt_undo_duplicate_t *)malloc(sizeof(dt_undo_duplicate_t));
+      dt_undo_duplicate_t *dupundo = (dt_undo_duplicate_t *)g_malloc0(sizeof(dt_undo_duplicate_t));
       dupundo->orig_imgid = imgid;
       dupundo->version = newversion;
       dupundo->new_imgid = newid;
-      dt_undo_record(dt_undo_get_global(), NULL, DT_UNDO_DUPLICATE, dupundo, _pop_undo, NULL);
+      dupundo->snap_id = -1;
+      dt_undo_record(dt_undo_get_global(), NULL, DT_UNDO_DUPLICATE, dupundo, _pop_undo,
+                     _duplicate_undo_data_free);
     }
 
     // make sure that the duplicate doesn't have some magic darktable| tags

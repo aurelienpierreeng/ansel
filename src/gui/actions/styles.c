@@ -63,21 +63,23 @@ static gboolean _styles_apply_callback(GtkAccelGroup *group, GObject *accelerata
                                                     "history/style/mode",
                                                     "history/style/copy_iop_order",
                                                     "history/style/ask",
-                                                    dt_styles_has_module_order(style_name));
+                                                    dt_styles_has_module_order(style_name),
+                                                    "ui_last/styles_create_duplicate");
     dt_free(title);
     if(!ok) return FALSE;
   }
 
   GList *imgs = dt_act_on_get_images();
   const gboolean duplicate = dt_conf_get_bool("ui_last/styles_create_duplicate");
-  gboolean is_darkroom_image_in_list = dt_dev_history_is_image_in_dev(imgs);
 
-  if(is_darkroom_image_in_list)
+  // A duplicate leaves the darkroom image untouched: it is only the source, like the others,
+  // so it has no darkroom history to record or reload.
+  if(!duplicate && dt_dev_history_is_image_in_dev(imgs))
   {
     dt_develop_t *const dev = dt_dev_get_global();
     imgs = g_list_remove(imgs, GINT_TO_POINTER(dev->image_storage.id));
     dt_dev_undo_start_record(dev);
-    const gboolean applied = dt_history_style_on_image(dev->image_storage.id, style_name, duplicate);
+    const gboolean applied = dt_history_style_on_image(dev->image_storage.id, style_name, FALSE);
     dt_dev_undo_end_record(dev);
     if(applied)
       dt_apply_dev_history_update(dev);
@@ -280,6 +282,21 @@ static gboolean _styles_copy_iop_order_checked_callback(GtkWidget *widget)
   return dt_conf_get_bool("history/style/copy_iop_order");
 }
 
+static gboolean _styles_duplicate_callback(__attribute__((unused)) GtkAccelGroup *group,
+                                           __attribute__((unused)) GObject *acceleratable,
+                                           __attribute__((unused)) guint keyval,
+                                           __attribute__((unused)) GdkModifierType mods,
+                                           __attribute__((unused)) gpointer user_data)
+{
+  dt_conf_set_bool("ui_last/styles_create_duplicate", !dt_conf_get_bool("ui_last/styles_create_duplicate"));
+  return TRUE;
+}
+
+static gboolean _styles_duplicate_checked_callback(__attribute__((unused)) GtkWidget *widget)
+{
+  return dt_conf_get_bool("ui_last/styles_create_duplicate");
+}
+
 static gboolean _styles_ask_callback(GtkAccelGroup *group, GObject *acceleratable, guint keyval,
                                      GdkModifierType mods, gpointer user_data)
 {
@@ -428,6 +445,11 @@ void append_styles(GtkWidget **menus, GList **lists, const dt_menus_t index)
 
   add_sub_sub_menu_entry(menus, parent, lists, _("Copy module order"), index, NULL,
                          _styles_copy_iop_order_callback, _styles_copy_iop_order_checked_callback, NULL, NULL, 0, 0);
+
+  add_sub_menu_entry(menus, lists, _("Create duplicate"), index, NULL,
+                     _styles_duplicate_callback, _styles_duplicate_checked_callback, NULL, NULL, 0, 0);
+  gtk_widget_set_tooltip_text(get_last_widget(lists),
+                              _("Duplicate each image with its history and apply the style to the duplicate."));
 
   add_sub_menu_entry(menus, lists, _("Ask merge settings before apply"), index, NULL,
                      _styles_ask_callback, _styles_ask_checked_callback, NULL, NULL, 0, 0);

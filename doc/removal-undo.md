@@ -33,7 +33,29 @@ The rows are staged before they are deleted, and copied back to undo. Three piec
 `dt_undo_start_group()` / `dt_undo_end_group()` pair, so one Ctrl+Z takes a whole batch back.
 
 `dt_image_remove()` keeps its old behaviour and records nothing. It is what the
-delete-from-disk job and the duplicate-undo path call.
+delete-from-disk job and the duplicate-undo path call. It does not re-run the collection
+query either: its callers do, or the grid keeps a thumbnail whose row is gone.
+
+## Undoing a duplication stages the duplicate the same way
+
+Ctrl+Z on a duplication (`DT_UNDO_DUPLICATE`, `common/image.c`) stages the duplicate with
+`dt_removed_image_repository_create()` before calling `dt_image_remove()`, and Ctrl+Y restores
+those rows instead of duplicating afresh. What that buys is the id. A duplication is rarely
+alone in its undo group: applying a style to a duplicate, or the duplicate job copying the
+history, records `DT_UNDO_LT_HISTORY` snapshots keyed on the duplicate's id right after it.
+Duplicating afresh gave a new id, so those snapshots named an image that no longer existed —
+their restore failed on its foreign key — and the duplicate came back with no history at all.
+Restored under its own id, the snapshots replay onto it and redo lands on the exact state undo
+left.
+
+The snapshot lives only while the duplicate is undone: redo drops it after restoring, and
+`_duplicate_undo_data_free()` drops it with the record. A snapshot that could not be taken
+makes redo fall back to a fresh duplicate under a new id.
+
+*(Measured 2026-12-02 on top of `80012dcdbb` with a headless probe: a style applied to a
+duplicate, then undo and redo twice — the duplicate came back as id 3 with its 15 history rows
+each time, and one staged image at most. Before, redo gave a bare id 4 and
+`[_history_snapshot_undo_restore] fails to restore a snapshot for 3`.)*
 
 ## Things that are not obvious
 

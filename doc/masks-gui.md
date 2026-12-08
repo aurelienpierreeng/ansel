@@ -176,6 +176,28 @@ shapes. When the second stroke has no press, a Shift press, or a second release 
 release leaves the unfinished shape's `formid` and the count of `dev->forms` unchanged with
 `creation` still set, and the third stroke is saved. No run reads freed memory.
 
+**The darkroom ends the session first thing in `leave()`, long before `dt_masks_gui_cleanup()`.**
+*Found on top of `837703d410`, 2026-12-02.* A session names its module (`form_gui->creation_module`),
+and `dt_masks_form_exit_creation()` hands it to `dt_masks_set_edit_mode()`, which reads the module
+and its blending GUI. `leave()` frees `dev->iop` well before it frees the masks GUI: that order
+mirrors `enter()`, which sets the masks GUI up before loading the modules whose blending GUI needs
+it. So `leave()` calls `dt_masks_form_exit_creation()` next to its other interaction resets,
+before anything is torn down, and `dt_masks_gui_cleanup()` does not call it: from there it could
+only reach a freed module. `creation_module` is the only module pointer `form_gui` holds. The shape
+toolbars of the modules disconnect when their widgets are destroyed. The shape manager's
+`TREE_MODULE` rows keep the freed addresses until `DT_SIGNAL_VIEWMANAGER_VIEW_CHANGED` rebuilds them
+empty (see "Outside the darkroom the panel is empty" below); neither run below reported a read of
+them in between. Studio Capture tears down in the same order, but it loads its modules without a
+GUI and cannot arm a session.
+
+Measured under ASan (Debug, clang 19) with a `LD_PRELOAD` shim that arms the brush on exposure
+through `dt_masks_creation_mode_enter()` and then quits or switches to the lighttable: both runs are
+clean, LeakSanitizer reports nothing allocated by the masks code, and re-entering the darkroom finds
+`creation`, `creation_module` and `creation_formids` cleared. With the session ended from
+`dt_masks_gui_cleanup()` instead, both exits read freed memory: a heap-use-after-free READ in
+`dt_masks_set_edit_mode()` ← `dt_masks_form_exit_creation()` ← `dt_masks_gui_cleanup()` ← `leave()`,
+on a module block freed by `leave()`.
+
 ## A shape toolbar's pressed button is a view on the creation state, not a state of its own
 
 *Found `1083ebf27b`, 2026-09-01.*
