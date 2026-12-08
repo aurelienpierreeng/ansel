@@ -573,3 +573,38 @@ says, since guessing one architecture's prefix turns the load-command half into 
 `packaging/macosx/ansel.bundle` is a *second* macOS path — the MacPorts/gtk-mac-bundler route
 of `BUILD.txt`, used by no CI — and it is a manifest, so it does enumerate. It had the same
 omission. `src/apps/README.md` is the roster of what exists and what gates each one.
+
+### The AppImage chooses a program through a launcher that linuxdeploy can drop
+
+*Found 2026-12-08, on top of `8a99ec5795`.*
+
+`Ansel-*.AppImage ansel-cli input.raw output.tif` runs `ansel-cli`. The launcher written by
+`.ci/ci-script-appimage.sh` runs the packaged program named by the first argument (in `usr/bin`
+or `usr/libexec/ansel/tools`), or by the name of a symlink to the AppImage, which the AppImage
+runtime passes in `ARGV0`; anything else goes to `ansel`. A program runs from its own path,
+since `ansel-cltest` reads its `argv[0]`, with `usr/bin` first in `PATH`, since
+`ansel-gen-noiseprofile` calls `ansel-cli` from the `PATH`.
+
+linuxdeploy installs the launcher (`--custom-apprun`), but once a plugin has put a hook in
+`apprun-hooks/` — the GTK plugin does — it renames it `AppRun.wrapped` and writes an `AppRun`
+of its own, which sources the hooks and runs `AppRun.wrapped`. If `AppRun.wrapped` exists
+already, it keeps that one and deletes the launcher (`deployAppRunWrapperIfNecessary()` in
+linuxdeploy's `src/core/appdir_root_setup.cpp`): it prints `WARNING: Already found wrapped
+AppRun, using existing file/symlink` and succeeds. The first of the script's linuxdeploy calls,
+the one with the GTK plugin, leaves `AppRun.wrapped` as a symlink to `usr/bin/ansel`, so the
+script deletes it and `AppRun` before the last call. Left there, every argument goes to `ansel`,
+which takes `ansel-cli` for an image to open and reports it missing.
+
+Behind linuxdeploy's `AppRun`, the launcher always runs as `AppRun.wrapped`: a symlink in the
+AppDir root cannot pass it a program name, so the root holds none. As linuxdeploy does not fail
+when it drops the launcher, the build ends by running `ansel-cli --version` through the new
+AppImage (`APPIMAGE_EXTRACT_AND_RUN=1`, so the runner needs no FUSE) and fails when `ansel`
+answers instead.
+
+Measured by replaying the script from the launcher to the last linuxdeploy call, with
+linuxdeploy `07333c6` (build 375), on the AppDir extracted from the 5456 nightly. Without the
+deletion, the AppImage holds no launcher. With it, through the rebuilt AppImage, `ansel-cli`
+exports a NEF to a TIFF; `ansel-cltest`, `ansel-cmstest`, `ansel-generate-cache` and
+`ansel-noiseprofile` start; `--version` and `ansel --version` reach `ansel`; a symlink named
+`ansel-cli` runs `ansel-cli`; and an AppImage renamed `ansel` still takes `ansel-cli` as its
+first argument.
