@@ -2,6 +2,7 @@
 #   This file is part of the Ansel project.
 #   Copyright (C) 2022-2023, 2025-2026 Aurélien PIERRE.
 #   Copyright (C) 2023 Alynx Zhou.
+#   Copyright (C) 2026 Guillaume Stutin.
 #   
 #   Ansel is free software: you can redistribute it and/or modify
 #   it under the terms of the GNU General Public License as published by
@@ -257,92 +258,59 @@ find ../AppDir/usr -type f \
   \( -name 'libatk-bridge-2.0.so*' -o -name 'libatspi.so*' \) \
   -print -delete
 
-# Keep the AppImage entry point explicit so command-line arguments stay visible.
-# If the AppImage is called through a symlink named like one of our tools, run
-# that tool. Otherwise, if the first argument names one of our installed
-# binaries, route to its applet so argv[0] still points to the selected tool.
-# Fall back to the GUI entry point and forward every other argument to it.
+# The AppImage's launcher runs one of the packaged programs, chosen by
+# - the name the AppImage was called by, for a symlink to it named after one of
+#   them: the AppImage runtime passes that name in ARGV0;
+# - else the first argument, when it names one of them, as in
+#   `Ansel-*.AppImage ansel-cli input.raw output.tif`;
+# - else ansel, which gets every argument.
+# A program runs under its own path, since ansel-cltest reads its argv[0], and
+# with usr/bin first in PATH, so that ansel-gen-noiseprofile finds ansel-cli.
 CUSTOM_APPRUN_TEMPLATE="${PWD}/AppRun.ansel"
 cat > "${CUSTOM_APPRUN_TEMPLATE}" <<'EOF'
 #!/bin/sh
 
 set -eu
 
-APPDIR="${APPDIR:-$(dirname "$(readlink -f "$0")")}"
-BINDIR="${APPDIR}/usr/bin"
-TOOLDIR="${APPDIR}/usr/libexec/ansel/tools"
-APPLET="$(basename "$0")"
+APPDIR="$(dirname "$(readlink -f "$0")")"
+export PATH="${APPDIR}/usr/bin${PATH:+:${PATH}}"
 
-if [ -f "${APPDIR}/apprun-hooks/linuxdeploy-plugin-gtk.sh" ]; then
-  # linuxdeploy's GTK hook prepares loader, immodule and GTK search paths.
-  # Source it here so the final AppImage can keep Ansel's custom AppRun rather
-  # than being replaced by linuxdeploy's generated wrapper.
-  # shellcheck disable=SC1091
-  . "${APPDIR}/apprun-hooks/linuxdeploy-plugin-gtk.sh"
+# Prints the path of the packaged program named $1, or fails.
+program() {
+  case "$1" in
+    ''|*/*) return 1 ;;
+  esac
+  for dir in "${APPDIR}/usr/bin" "${APPDIR}/usr/libexec/ansel/tools"; do
+    if [ -f "${dir}/$1" ] && [ -x "${dir}/$1" ]; then
+      printf '%s\n' "${dir}/$1"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# An AppImage renamed ansel still takes a program as its first argument.
+NAME="${ARGV0:-}"
+NAME="${NAME##*/}"
+if [ "${NAME}" != "ansel" ] && PROGRAM="$(program "${NAME}")"; then
+  exec "${PROGRAM}" "$@"
 fi
 
-# Hard override: NEVER fall back to host first
-export LD_LIBRARY_PATH="$APPDIR/usr/lib:$APPDIR/usr/lib64:$APPDIR/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-export GDK_PIXBUF_MODULE_FILE="$APPDIR/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders.cache"
-export GSETTINGS_SCHEMA_DIR="$APPDIR/usr/share/glib-2.0/schemas"
-export XDG_DATA_DIRS="$APPDIR/usr/share${XDG_DATA_DIRS:+:$XDG_DATA_DIRS}"
-
-if [ "${APPLET}" != "AppRun" ] && [ -x "${BINDIR}/${APPLET}" ]; then
-  exec "${BINDIR}/${APPLET}" "$@"
-fi
-
-if [ "${APPLET}" != "AppRun" ] && [ -x "${TOOLDIR}/${APPLET}" ]; then
-  exec "${TOOLDIR}/${APPLET}" "$@"
-fi
-
-if [ "$#" -gt 0 ] && [ "$1" != "ansel" ] && [ -x "${APPDIR}/$1" ]; then
-  BINARY="$1"
+if [ "$#" -gt 0 ] && PROGRAM="$(program "$1")"; then
   shift
-  exec env --argv0="${APPDIR}/${BINARY}" "${APPDIR}/${BINARY}" "$@"
+  exec "${PROGRAM}" "$@"
 fi
 
-if [ "$#" -gt 0 ] && [ "$1" != "ansel" ] && [ -x "${TOOLDIR}/$1" ]; then
-  BINARY="$1"
-  shift
-  exec env --argv0="${TOOLDIR}/${BINARY}" "${TOOLDIR}/${BINARY}" "$@"
-fi
-
-if [ "$#" -gt 0 ] && [ "$1" = "ansel" ] && [ -x "${BINDIR}/ansel" ]; then
-  shift
-  exec env --argv0="${BINDIR}/ansel" "${BINDIR}/ansel" "$@"
-fi
-
-exec "${BINDIR}/ansel" "$@"
+exec "${APPDIR}/usr/bin/ansel" "$@"
 EOF
 chmod +x "${CUSTOM_APPRUN_TEMPLATE}"
-install -m 0755 "${CUSTOM_APPRUN_TEMPLATE}" ../AppDir/AppRun
 
-# Map every installed executable to AppRun so AppImage applets can dispatch to
-# the matching binary by argv[0] without hiding the selection logic elsewhere.
-for binary_path in ../AppDir/usr/bin/*; do
-  if [ ! -x "${binary_path}" ] || [ -d "${binary_path}" ]; then
-    continue
-  fi
-
-  binary_name="$(basename "${binary_path}")"
-  if [ "${binary_name}" = "ansel" ]; then
-    continue
-  fi
-
-  ln -sf AppRun "../AppDir/${binary_name}"
-done
-
-# Noise profiling tools are installed in libexec because they are auxiliary
-# binaries and scripts, but the AppImage still needs top-level applets so they
-# can be called directly from the command line.
-for binary_path in ../AppDir/usr/libexec/ansel/tools/*; do
-  if [ ! -x "${binary_path}" ] || [ -d "${binary_path}" ]; then
-    continue
-  fi
-
-  binary_name="$(basename "${binary_path}")"
-  ln -sf AppRun "../AppDir/${binary_name}"
-done
+# The first linuxdeploy call set up the AppDir root: an AppRun that sources
+# apprun-hooks/ (the GTK environment) then runs AppRun.wrapped, a symlink to
+# usr/bin/ansel. linuxdeploy keeps an AppRun.wrapped it finds and replaces the
+# AppRun, so the launcher would be dropped: once both are gone, it installs the
+# launcher as AppRun.wrapped, behind a new AppRun.
+rm -f ../AppDir/AppRun ../AppDir/AppRun.wrapped
 
 # Keep using the host OpenMP runtime. linuxdeploy may collect libgomp in either
 # lib or lib64 depending on the host layout, and mixing a bundled OpenMP runtime
@@ -354,3 +322,10 @@ find ../AppDir/usr -type f -name 'libgomp.so*' -print -delete
   --custom-apprun "${CUSTOM_APPRUN_TEMPLATE}" \
   --exclude-library 'libgomp.so*' \
   --output appimage
+
+# Without its launcher, the AppImage hands `ansel-cli --version` to ansel.
+if ! APPIMAGE_EXTRACT_AND_RUN=1 "./Ansel-${LINUXDEPLOY_OUTPUT_VERSION}-x86_64.AppImage" ansel-cli --version \
+    | grep -q '^this is ansel-cli '; then
+  echo "ERROR: the AppImage does not run ansel-cli." >&2
+  exit 1
+fi
