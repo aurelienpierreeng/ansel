@@ -1,6 +1,7 @@
 /*
     This file is part of Ansel,
     Copyright (C) 2026 Aurélien PIERRE.
+    Copyright (C) 2026 Guillaume Stutin.
 
     Ansel is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -216,8 +217,8 @@ int dt_masks_group_find_holder(struct dt_develop_t *dev, int formid);
  *
  * The catalogue a caller offers a destination group from -- the shape manager's "Attach to the
  * group" -- BY VALUE, so the caller neither walks dev->forms nor holds a pointer into a
- * refcounted form. Retouch and spot groups come too; a caller that must not offer them filters on
- * dt_masks_form_info_t.is_retouch.
+ * refcounted form. Private groups -- retouch's, spots', a module's own -- come too; a caller that
+ * must not offer them filters on dt_masks_form_info_t.is_private.
  *
  * Takes the masks lock for reading across the walk.
  *

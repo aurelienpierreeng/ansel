@@ -822,7 +822,7 @@ static int _ellipse_events_button_released(struct dt_iop_module_t *module, doubl
       ellipse->flags |= DT_MASKS_ELLIPSE_PROPORTIONAL;
     }
 
-    if(form->type & (DT_MASKS_CLONE|DT_MASKS_NON_CLONE))
+    if(form->type & DT_MASKS_IS_RETOUCHE)
     {
       dt_conf_set_int("plugins/darkroom/spots/ellipse/flags", ellipse->flags);
       dt_conf_set_float("plugins/darkroom/spots/ellipse/border", ellipse->border);
@@ -929,7 +929,7 @@ static int _ellipse_events_mouse_moved(struct dt_iop_module_t *module, double x,
     if(k == 1 || k == 2)
     {
       ellipse->radius[0] = MAX(0.0002f, ellipse->radius[0] * s);
-      if(form->type & (DT_MASKS_CLONE | DT_MASKS_NON_CLONE))
+      if(form->type & DT_MASKS_IS_RETOUCHE)
         dt_conf_set_float("plugins/darkroom/spots/ellipse/radius_a", ellipse->radius[0]);
       else
         dt_conf_set_float("plugins/darkroom/masks/ellipse/radius_a", ellipse->radius[0]);
@@ -937,7 +937,7 @@ static int _ellipse_events_mouse_moved(struct dt_iop_module_t *module, double x,
     else if(k == 3 || k == 4)
     {
       ellipse->radius[1] = MAX(0.0002f, ellipse->radius[1] * s);
-      if(form->type & (DT_MASKS_CLONE | DT_MASKS_NON_CLONE))
+      if(form->type & DT_MASKS_IS_RETOUCHE)
         dt_conf_set_float("plugins/darkroom/spots/ellipse/radius_b", ellipse->radius[1]);
       else
         dt_conf_set_float("plugins/darkroom/masks/ellipse/radius_b", ellipse->radius[1]);
@@ -1592,7 +1592,7 @@ static void _ellipse_sanitize_config(dt_masks_type_t type)
   float radius_a = 0.0f;
   float radius_b = 0.0f;
   float border = 0.0f;
-  if(type & (DT_MASKS_CLONE|DT_MASKS_NON_CLONE))
+  if(type & DT_MASKS_IS_RETOUCHE)
   {
     dt_conf_get_and_sanitize_float("plugins/darkroom/spots/ellipse/rotation", 0.0f, 360.f);
     flags = dt_conf_get_and_sanitize_int("plugins/darkroom/spots/ellipse/flags", DT_MASKS_ELLIPSE_EQUIDISTANT, DT_MASKS_ELLIPSE_PROPORTIONAL);
@@ -1625,7 +1625,7 @@ static void _ellipse_sanitize_config(dt_masks_type_t type)
   const float reference = (flags & DT_MASKS_ELLIPSE_PROPORTIONAL ? 1.0f / fmin(radius_a, radius_b) : 1.0f);
   border = CLAMPS(border, 0.001f * reference, reference);
 
-  if(type & (DT_MASKS_CLONE|DT_MASKS_NON_CLONE))
+  if(type & DT_MASKS_IS_RETOUCHE)
   {
     DT_CONF_SET_SANITIZED_FLOAT("plugins/darkroom/spots/ellipse/radius_a", radius_a, 0.001f, 0.5f)
       DT_CONF_SET_SANITIZED_FLOAT("plugins/darkroom/spots/ellipse/radius_b", radius_b, 0.001f, 0.5f);

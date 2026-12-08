@@ -138,10 +138,10 @@ static gboolean _masks_shape_button_is_current_creation(dt_develop_t *dev,
   if(!(visible_form->type & data->types[button_index])) return FALSE;
 
   /* A toolbar with no creation_module belongs to no module: it is the shape manager's, which lists
-   * every plain drawn shape whoever created it, so it reports any creation but a retouch/spot one,
+   * every plain drawn shape whoever created it, so it reports any creation but a private one,
    * whose shapes it never shows. Every other toolbar is a module's own and speaks only for it. */
   if(IS_NULL_PTR(data->config.creation_module))
-    return (visible_form->type & DT_MASKS_IS_RETOUCHE) == 0;
+    return (visible_form->type & DT_MASKS_IS_PRIVATE) == 0;
 
   return mask_gui->creation_module == data->config.creation_module;
 }
@@ -1027,7 +1027,7 @@ GtkWidget *dt_masks_create_menu(dt_masks_form_gui_t *gui, dt_masks_form_t *form,
 
   /*  Operation */
 
-  if(!gui->creation && !(form->type & DT_MASKS_IS_RETOUCHE) && (op_form) && !gui->node_selected)
+  if(!gui->creation && !(form->type & DT_MASKS_IS_PRIVATE) && (op_form) && !gui->node_selected)
   {
     menu_item = ctx_gtk_menu_item_new_with_markup(_("Operation"), menu, NULL, gui);
     GtkWidget *sub_menu = gtk_menu_new();
@@ -2631,7 +2631,7 @@ void dt_masks_gui_form_save_creation(dt_develop_t *develop, dt_iop_module_t *mod
     if(IS_NULL_PTR(group_form))
     {
       // we create a new group
-      if(mask_form->type & (DT_MASKS_CLONE | DT_MASKS_NON_CLONE))
+      if(mask_form->type & DT_MASKS_IS_PRIVATE)
         group_form = _group_create(develop, module, DT_MASKS_GROUP | DT_MASKS_CLONE);
       else
         group_form = _group_create(develop, module, DT_MASKS_GROUP);
@@ -5048,7 +5048,7 @@ void dt_masks_iop_combo_populate(GtkWidget *widget, void *data)
   for(GList *form_node = module->dev->forms; form_node; form_node = g_list_next(form_node))
   {
     dt_masks_form_t *mask_form = (dt_masks_form_t *)form_node->data;
-    if((mask_form->type & (DT_MASKS_CLONE|DT_MASKS_NON_CLONE))
+    if((mask_form->type & DT_MASKS_IS_PRIVATE)
        || mask_form->formid == module->blend_params->mask_id)
     {
       continue;
@@ -5273,8 +5273,9 @@ float dt_masks_form_set_interaction_value(dt_develop_t *dev, const int group_id,
 
 const char * _get_mask_plugin(dt_masks_form_t *mask_form)
 {
-  // Internal masks are used by spots removal and retouch modules
-  if(mask_form->type & (DT_MASKS_CLONE | DT_MASKS_NON_CLONE))
+  // Internal masks are used by spots removal and retouch modules; a module's own shapes
+  // (DT_MASKS_MODULE_OWNED) take the drawn masks' settings
+  if(mask_form->type & DT_MASKS_IS_RETOUCHE)
     return "spots";
   // Regular all-purpose masks
   else

@@ -2396,7 +2396,7 @@ static int _brush_events_button_released(struct dt_iop_module_t *module __attrib
 
       dt_masks_gui_form_save_creation(mask_gui->dev, creation_module, mask_form, mask_gui);
 
-      if(mask_form->type & (DT_MASKS_CLONE | DT_MASKS_NON_CLONE))
+      if(mask_form->type & DT_MASKS_IS_PRIVATE)
       {
         dt_masks_form_t *grp = dt_masks_get_visible_form(mask_gui->dev);
         if(IS_NULL_PTR(grp) || !(grp->type & DT_MASKS_GROUP)) return 1;

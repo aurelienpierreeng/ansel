@@ -1220,7 +1220,7 @@ void dt_masks_form_delete(dt_develop_t *dev, struct dt_iop_module_t *module, dt_
   int form_id = mask_form->formid;
   if(!IS_NULL_PTR(group_form) && !(group_form->type & DT_MASKS_GROUP)) return;
 
-  if(!(mask_form->type & (DT_MASKS_CLONE | DT_MASKS_NON_CLONE)) && !IS_NULL_PTR(group_form))
+  if(!(mask_form->type & DT_MASKS_IS_PRIVATE) && !IS_NULL_PTR(group_form))
   {
     group_form = dt_masks_cow_touch(dev, group_form);
     // we try to remove the form from the masks group
@@ -1689,7 +1689,7 @@ gboolean dt_masks_form_get_info(const dt_masks_form_t *form, dt_masks_form_info_
   out->type = form->type;
   out->version = form->version;
   out->is_group = (form->type & DT_MASKS_GROUP) != 0;
-  out->is_retouch = (form->type & DT_MASKS_IS_RETOUCHE) != 0;
+  out->is_private = (form->type & DT_MASKS_IS_PRIVATE) != 0;
   /* Not recursive: the group's own rows, which is what compositing order is defined over. */
   out->member_count = out->is_group ? g_list_length(form->points) : 0;
   g_strlcpy(out->name, form->name, sizeof(out->name));

@@ -1645,7 +1645,7 @@ static void _blendop_masks_refresh_lists(dt_iop_module_t *module)
   {
     dt_masks_form_t *mask_form = (dt_masks_form_t *)form_node->data;
     if(IS_NULL_PTR(mask_form)) continue;
-    if(mask_form->type & (DT_MASKS_CLONE | DT_MASKS_NON_CLONE)) continue;
+    if(mask_form->type & DT_MASKS_IS_PRIVATE) continue;
     if(!IS_NULL_PTR(group_form) && mask_form->formid == group_form->formid) continue;
     if(!_blendop_masks_is_group_with_shapes(module->dev, mask_form)) continue;
     // Skip groups containing only a single group
@@ -1669,7 +1669,7 @@ static void _blendop_masks_refresh_lists(dt_iop_module_t *module)
   {
     dt_masks_form_t *mask_form = (dt_masks_form_t *)form_node->data;
     if(IS_NULL_PTR(mask_form)) continue;
-    if(mask_form->type & (DT_MASKS_CLONE | DT_MASKS_NON_CLONE)) continue;
+    if(mask_form->type & DT_MASKS_IS_PRIVATE) continue;
     if(!IS_NULL_PTR(group_form) && mask_form->formid == group_form->formid) continue;
     if(_blendop_masks_is_group_with_shapes(module->dev, mask_form)) continue;
 
