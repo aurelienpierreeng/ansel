@@ -149,4 +149,6 @@ brew link --force libomp
 # linked at a time, so a libsoup@2 an image may still carry is unlinked first; it would leave
 # osmgpsmap-1.0 unresolvable by pkg-config (see doc/nightly-distribution.md).
 brew unlink libsoup@2 >/dev/null 2>&1 || true
-brew link --overwrite libsoup
+if [[ ! -L "$(brew --prefix)/var/homebrew/linked/libsoup" ]]; then
+  brew link --overwrite libsoup
+fi
