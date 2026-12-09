@@ -40,6 +40,10 @@ from the rest, and in Studio Capture as its buttons failing to pack flush
 left) — `view_enter()` now hides/shows `gtk_widget_get_parent()` of the
 button when that parent is a `GtkFlowBoxChild`.
 
+Right panel (*on top of `a75141979c`, 2026-12-09*): what is used while shooting. The view hid it
+until then. It holds **Scanning light** (`libs/studio_light.c`), which lights a scanning light and
+fires the camera through it, one shot per colour ([`scanlight.md`](scanlight.md)).
+
 Raw overexposed, clipping, soft-proof and gamut check, ISO 12646 and Picture
 display are built by `views/dev_toolbox.c`/`.h` — a shared unit extracted out
 of `darkroom.c`, designed so any future atelier with its own `dt_develop_t`

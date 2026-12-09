@@ -20,8 +20,9 @@
  *
  * The light is played by a thread on the master side of a pseudo-terminal, whose slave is the
  * "serial port" dt_scanlight_open() is given: it records every packet with the time it came in,
- * and answers the requests as the firmware does (automation/firmware_bsl1/protocol.c). POSIX
- * only: Windows has no pseudo-terminal to open as a COM port.
+ * and answers the requests as the firmware does (automation/firmware_bsl1/protocol.c). Those
+ * cases are POSIX only: Windows has no pseudo-terminal to open as a COM port. The features, the
+ * supply thresholds and the names need no light, and run everywhere.
  *
  * Checked against the defects, one at a time: the halves of the version word swapped fails
  * _open_reads_the_versions_and_the_settings(); a cancelled sequence not sending its end levels
@@ -269,6 +270,7 @@ static void _sequence_takes_one_shot_per_step_in_order(void **state __attribute_
     dt_scanlight_get_state(light, &s);
   } while(s.sequence_running && g_get_monotonic_time() < deadline);
   assert_false(s.sequence_running);
+  assert_int_equal(s.sequence_shots, 3);
   // A finished sequence leaves room for the next.
   assert_int_equal(dt_scanlight_run_sequence(light, &sequence), DT_SCANLIGHT_OK);
   dt_scanlight_close(light);
@@ -288,6 +290,10 @@ static void _cancel_skips_the_shot_and_leaves_the_end_levels(void **state __attr
   _expect(end, 0, 6);
   assert_memory_equal(end->data, sequence.end, DT_SCANLIGHT_CHANNELS);
   assert_null(_next(200));  // no pulse, no focus
+  dt_scanlight_state_t s;
+  dt_scanlight_get_state(light, &s);
+  assert_false(s.sequence_running);
+  assert_int_equal(s.sequence_shots, 0);
   dt_scanlight_close(light);
   g_free(first);
   g_free(end);
@@ -315,18 +321,61 @@ static void _unplugging_marks_the_light_lost(void **state __attribute__((unused)
 }
 #endif
 
+static dt_scanlight_supply_t _supply(const int hw, const int fw, const int32_t vbus_mv)
+{
+  const dt_scanlight_state_t state = { .hw_version = hw, .fw_version = fw, .vbus_mv = vbus_mv };
+  return dt_scanlight_supply(&state);
+}
+
+static void _supply_follows_the_thresholds_of_each_firmware(void **state __attribute__((unused)))
+{
+  // v1.0.0: off below 4.0 V, capped up to 8.0 V.
+  assert_int_equal(_supply(DT_SCANLIGHT_HW_BIG_V1, 0, 3999), DT_SCANLIGHT_SUPPLY_NONE);
+  assert_int_equal(_supply(DT_SCANLIGHT_HW_BIG_V1, 0, 4100), DT_SCANLIGHT_SUPPLY_REDUCED);
+  assert_int_equal(_supply(DT_SCANLIGHT_HW_BIG_V1, 0, 8000), DT_SCANLIGHT_SUPPLY_REDUCED);
+  assert_int_equal(_supply(DT_SCANLIGHT_HW_BIG_V1, 0, 8001), DT_SCANLIGHT_SUPPLY_FULL);
+  // Since v1.1.0: off below 4.4 V, capped up to 7.8 V.
+  assert_int_equal(_supply(DT_SCANLIGHT_HW_BIG_V1, 2, 4100), DT_SCANLIGHT_SUPPLY_NONE);
+  assert_int_equal(_supply(DT_SCANLIGHT_HW_BIG_V1_1, 3, 7800), DT_SCANLIGHT_SUPPLY_REDUCED);
+  assert_int_equal(_supply(DT_SCANLIGHT_HW_BIG_V1, 2, 7801), DT_SCANLIGHT_SUPPLY_FULL);
+  // A scanlight v4 is never capped; a v2/v3 reports nothing; nor does a light not heard yet.
+  assert_int_equal(_supply(DT_SCANLIGHT_HW_V4A, 2, 5000), DT_SCANLIGHT_SUPPLY_FULL);
+  assert_int_equal(_supply(DT_SCANLIGHT_HW_V4B, 2, 4000), DT_SCANLIGHT_SUPPLY_NONE);
+  assert_int_equal(_supply(DT_SCANLIGHT_HW_V2_V3, 2, 9000), DT_SCANLIGHT_SUPPLY_UNKNOWN);
+  assert_int_equal(_supply(DT_SCANLIGHT_HW_BIG_V1, 2, G_MININT32), DT_SCANLIGHT_SUPPLY_UNKNOWN);
+}
+
+static void _features_and_names_follow_the_ids(void **state __attribute__((unused)))
+{
+  const uint32_t big = dt_scanlight_features(DT_SCANLIGHT_HW_BIG_V1);
+  assert_true(big & DT_SCANLIGHT_FEATURE_IR);
+  assert_true(big & DT_SCANLIGHT_FEATURE_TRIM);
+  assert_false(big & DT_SCANLIGHT_FEATURE_FOCUS);
+  assert_true(dt_scanlight_features(DT_SCANLIGHT_HW_BIG_V1_1) & DT_SCANLIGHT_FEATURE_FOCUS);
+  assert_int_equal(dt_scanlight_features(DT_SCANLIGHT_HW_V2_V3), 0);
+  assert_int_equal(dt_scanlight_features(9), DT_SCANLIGHT_FEATURE_WHITE | DT_SCANLIGHT_FEATURE_SHUTTER
+                                                 | DT_SCANLIGHT_FEATURE_TELEMETRY);
+  assert_string_equal(dt_scanlight_hardware_name(DT_SCANLIGHT_HW_BIG_V1), "big scanlight v1");
+  assert_null(dt_scanlight_hardware_name(5));
+  assert_null(dt_scanlight_hardware_name(-1));
+  assert_string_equal(dt_scanlight_firmware_name(2), "v1.2.0");
+  assert_null(dt_scanlight_firmware_name(4));
+  assert_int_equal(dt_scanlight_cutoff_mdegc(0), 0);
+  assert_int_equal(dt_scanlight_cutoff_mdegc(2), 80000);
+}
+
 int main(void)
 {
-#ifdef _WIN32
-  return 0;
-#else
   const struct CMUnitTest tests[] = {
+    cmocka_unit_test(_supply_follows_the_thresholds_of_each_firmware),
+    cmocka_unit_test(_features_and_names_follow_the_ids),
+#ifndef _WIN32
     cmocka_unit_test_setup_teardown(_open_reads_the_versions_and_the_settings, _setup, _teardown),
     cmocka_unit_test_setup_teardown(_open_fails_when_nothing_answers, _setup, _teardown),
     cmocka_unit_test_setup_teardown(_sequence_takes_one_shot_per_step_in_order, _setup, _teardown),
     cmocka_unit_test_setup_teardown(_cancel_skips_the_shot_and_leaves_the_end_levels, _setup, _teardown),
     cmocka_unit_test_setup_teardown(_unplugging_marks_the_light_lost, _setup, _teardown),
+#endif
   };
   return cmocka_run_group_tests(tests, NULL, NULL);
-#endif
 }

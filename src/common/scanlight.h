@@ -49,6 +49,26 @@ typedef enum dt_scanlight_hardware_t
   DT_SCANLIGHT_HW_BIG_V1_1 = 4  // focus contact, jack isolated from USB
 } dt_scanlight_hardware_t;
 
+/** What a board can do, from its hardware id: dt_scanlight_features(). */
+typedef enum dt_scanlight_feature_t
+{
+  DT_SCANLIGHT_FEATURE_WHITE = 1 << 0,
+  DT_SCANLIGHT_FEATURE_IR = 1 << 1,
+  DT_SCANLIGHT_FEATURE_SHUTTER = 1 << 2,
+  DT_SCANLIGHT_FEATURE_FOCUS = 1 << 3,
+  DT_SCANLIGHT_FEATURE_TRIM = 1 << 4,       // two halves of the panel to balance
+  DT_SCANLIGHT_FEATURE_TELEMETRY = 1 << 5   // supply voltage and LED temperature
+} dt_scanlight_feature_t;
+
+/** What the supply lets the LEDs do, as the firmware decides it: dt_scanlight_supply(). */
+typedef enum dt_scanlight_supply_t
+{
+  DT_SCANLIGHT_SUPPLY_UNKNOWN = 0,  // no telemetry, or none received yet
+  DT_SCANLIGHT_SUPPLY_NONE,         // too low: the firmware keeps the LEDs off
+  DT_SCANLIGHT_SUPPLY_REDUCED,      // the firmware caps the levels
+  DT_SCANLIGHT_SUPPLY_FULL
+} dt_scanlight_supply_t;
+
 typedef enum dt_scanlight_error_t
 {
   DT_SCANLIGHT_OK = 0,
@@ -74,6 +94,7 @@ typedef struct dt_scanlight_state_t
   gboolean has_trim;
   gboolean lost;                 // a read or a write failed, unplugged: every command will fail
   gboolean sequence_running;
+  int sequence_shots;            // pulses sent by the running sequence, or by the last one
 } dt_scanlight_state_t;
 
 /** One shot per step: the light is set to the step's levels, then the camera is fired. */
@@ -87,6 +108,25 @@ typedef struct dt_scanlight_sequence_t
   uint8_t end[DT_SCANLIGHT_CHANNELS];  // the levels left once the sequence ends or is cancelled
   gboolean focus; // hold the focus contact (half-press) through the sequence
 } dt_scanlight_sequence_t;
+
+/** @brief What a board with hardware id @p hw_version can do, as the web app decides it. An
+ * unknown id gets what every board but the scanlight v2/v3 has: white, shutter, telemetry.
+ * @return a mask of dt_scanlight_feature_t. */
+uint32_t dt_scanlight_features(const int hw_version);
+
+/** @brief Whether the supply lets the LEDs light, from the last voltage and the thresholds of the
+ * light's firmware: they changed after v1.0.0. */
+dt_scanlight_supply_t dt_scanlight_supply(const dt_scanlight_state_t *state);
+
+/** @brief The LED temperature at which firmware @p fw_version switches the LEDs off, in m°C;
+ * 0 when it does not: v1.0.0. */
+int32_t dt_scanlight_cutoff_mdegc(const int fw_version);
+
+/** @brief The board's product name, untranslated; NULL for an id this code does not know. */
+const char *dt_scanlight_hardware_name(const int hw_version);
+
+/** @brief The firmware's release name, "v1.2.0"; NULL for an id this code does not know. */
+const char *dt_scanlight_firmware_name(const int fw_version);
 
 /** @brief The serial ports the light may be on: `/dev/ttyACM*` on Linux, `/dev/cu.usbmodem*` on
  * macOS, `COMn` on Windows. Only dt_scanlight_open() tells which one is the light.
@@ -109,6 +149,10 @@ void dt_scanlight_get_state(dt_scanlight_t *light, dt_scanlight_state_t *state);
  * @param save_default also write red, green and blue to its flash, as what its button lights. */
 dt_scanlight_error_t dt_scanlight_set_color(dt_scanlight_t *light, const uint8_t levels[DT_SCANLIGHT_CHANNELS],
                                             const gboolean save_default);
+
+/** @brief Ask the light again for the settings in its flash, its default R, G, B and its trim:
+ * their answers update the state. dt_scanlight_open() asks them once. */
+dt_scanlight_error_t dt_scanlight_request_settings(dt_scanlight_t *light);
 
 /** @brief Close the shutter contact for @p ms, rounded to 10 ms, 10 to 2550. */
 dt_scanlight_error_t dt_scanlight_shutter_pulse(dt_scanlight_t *light, const int ms);

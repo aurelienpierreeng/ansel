@@ -180,6 +180,6 @@ remain right for what is fine to miss: progress, confirmation, a passing state.
 | [`doc/telemetry.md`](doc/telemetry.md) | what is collected |
 | [`doc/static-iop.md`](doc/static-iop.md) | static IOP linking |
 | [`doc/exiv2.md`](doc/exiv2.md) | the bundled Exiv2 |
-| [`doc/scanlight.md`](doc/scanlight.md) | the RGB scanning light over USB serial: its protocol, the capture sequence, the port on each system |
+| [`doc/scanlight.md`](doc/scanlight.md) | the RGB scanning light over USB serial: its protocol, the capture sequence, the port on each system, and the Studio Capture module that drives it |
 
 The full index, including everything not listed here, is [`doc/README.md`](doc/README.md).

@@ -359,18 +359,17 @@ dt_scanlight_error_t dt_scanlight_open(const char *path, dt_scanlight_t **light)
     if(!g_cond_wait_until(&l->changed, &l->lock, deadline)) break;
   if(!error && l->state.fw_version < 0) error = DT_SCANLIGHT_ERROR_NO_ANSWER;
   const int hw = l->state.hw_version;
+  const int fw = l->state.fw_version;
   g_mutex_unlock(&l->lock);
 
-  if(!error) error = _send(l, H2D_GET_DEFAULT_RGB, NULL, 0);
-  if(!error && (hw == DT_SCANLIGHT_HW_BIG_V1 || hw == DT_SCANLIGHT_HW_BIG_V1_1))
-    error = _send(l, H2D_GET_TRIM, NULL, 0);
+  if(!error) error = dt_scanlight_request_settings(l);
   if(error)
   {
     dt_scanlight_close(l);
     return error;
   }
 
-  dt_print(DT_DEBUG_CONTROL, "[scanlight] %s: firmware %d, hardware %d\n", path, l->state.fw_version, hw);
+  dt_print(DT_DEBUG_CONTROL, "[scanlight] %s: firmware %d, hardware %d\n", path, fw, hw);
   *light = l;
   return DT_SCANLIGHT_OK;
 }
@@ -389,6 +388,18 @@ dt_scanlight_error_t dt_scanlight_set_color(dt_scanlight_t *light, const uint8_t
   memcpy(data, levels, DT_SCANLIGHT_CHANNELS);
   data[DT_SCANLIGHT_CHANNELS] = save_default ? 1 : 0;
   return _send(light, H2D_SET_COLOR, data, sizeof(data));
+}
+
+dt_scanlight_error_t dt_scanlight_request_settings(dt_scanlight_t *light)
+{
+  g_mutex_lock(&light->lock);
+  const int hw = light->state.hw_version;
+  g_mutex_unlock(&light->lock);
+
+  // The web app asks the trim only of the boards that have one; so do we.
+  dt_scanlight_error_t error = _send(light, H2D_GET_DEFAULT_RGB, NULL, 0);
+  if(!error && (dt_scanlight_features(hw) & DT_SCANLIGHT_FEATURE_TRIM)) error = _send(light, H2D_GET_TRIM, NULL, 0);
+  return error;
 }
 
 dt_scanlight_error_t dt_scanlight_shutter_pulse(dt_scanlight_t *light, const int ms)
@@ -427,6 +438,12 @@ static gpointer _sequencer(gpointer user_data)
     if(!error && sequence->focus) error = _send(light, H2D_SET_FOCUS, (const uint8_t[]){ 1 }, 1);
     if(error || _sequence_wait(light, sequence->pre_ms)) break;
     error = dt_scanlight_shutter_pulse(light, sequence->pulse_ms);
+    if(!error)
+    {
+      g_mutex_lock(&light->lock);
+      light->state.sequence_shots++;
+      g_mutex_unlock(&light->lock);
+    }
     if(error || _sequence_wait(light, sequence->pulse_ms + sequence->post_ms)) break;
   }
 
@@ -449,6 +466,7 @@ dt_scanlight_error_t dt_scanlight_run_sequence(dt_scanlight_t *light, const dt_s
   if(!running)
   {
     light->state.sequence_running = TRUE;
+    light->state.sequence_shots = 0;
     light->cancel = FALSE;
   }
   g_mutex_unlock(&light->lock);
@@ -470,4 +488,58 @@ void dt_scanlight_cancel_sequence(dt_scanlight_t *light)
   light->cancel = TRUE;
   g_cond_broadcast(&light->changed);
   g_mutex_unlock(&light->lock);
+}
+
+uint32_t dt_scanlight_features(const int hw_version)
+{
+  // From the web app's hwSupports*() (app_bsl/src/components/Main.vue).
+  const uint32_t all_but_v2 = DT_SCANLIGHT_FEATURE_WHITE | DT_SCANLIGHT_FEATURE_SHUTTER | DT_SCANLIGHT_FEATURE_TELEMETRY;
+  switch(hw_version)
+  {
+    case DT_SCANLIGHT_HW_V2_V3:
+      return 0;
+    case DT_SCANLIGHT_HW_BIG_V1:
+      return all_but_v2 | DT_SCANLIGHT_FEATURE_IR | DT_SCANLIGHT_FEATURE_TRIM;
+    case DT_SCANLIGHT_HW_BIG_V1_1:
+      return all_but_v2 | DT_SCANLIGHT_FEATURE_IR | DT_SCANLIGHT_FEATURE_TRIM | DT_SCANLIGHT_FEATURE_FOCUS;
+    case DT_SCANLIGHT_HW_V4B:
+      return all_but_v2 | DT_SCANLIGHT_FEATURE_FOCUS;
+    default:
+      return all_but_v2;
+  }
+}
+
+dt_scanlight_supply_t dt_scanlight_supply(const dt_scanlight_state_t *state)
+{
+  if(!(dt_scanlight_features(state->hw_version) & DT_SCANLIGHT_FEATURE_TELEMETRY) || state->vbus_mv == G_MININT32)
+    return DT_SCANLIGHT_SUPPLY_UNKNOWN;
+
+  // USBVBUSThreshold5V and USBVBUSThreshold9V of each firmware's config.h. Only the big scanlight
+  // caps its levels between the two; a scanlight v4 runs at full power above the first.
+  const gboolean v1_0 = state->fw_version == 0;
+  const int32_t off_below = v1_0 ? 4000 : 4400;
+  const int32_t full_above = v1_0 ? 8000 : 7800;
+  const gboolean big = state->hw_version == DT_SCANLIGHT_HW_BIG_V1 || state->hw_version == DT_SCANLIGHT_HW_BIG_V1_1;
+  if(state->vbus_mv < off_below) return DT_SCANLIGHT_SUPPLY_NONE;
+  if(big && state->vbus_mv <= full_above) return DT_SCANLIGHT_SUPPLY_REDUCED;
+  return DT_SCANLIGHT_SUPPLY_FULL;
+}
+
+int32_t dt_scanlight_cutoff_mdegc(const int fw_version)
+{
+  // OverTemperatureThresholdMdegc came with v1.1.0.
+  return fw_version >= 1 ? 80000 : 0;
+}
+
+const char *dt_scanlight_hardware_name(const int hw_version)
+{
+  static const char *const names[] = { "big scanlight v1", "scanlight v4a", "scanlight v2/v3", "scanlight v4b",
+                                       "big scanlight v1.1" };
+  return hw_version >= 0 && hw_version < (int)G_N_ELEMENTS(names) ? names[hw_version] : NULL;
+}
+
+const char *dt_scanlight_firmware_name(const int fw_version)
+{
+  static const char *const names[] = { "v1.0.0", "v1.1.0", "v1.2.0", "v1.3.0" };
+  return fw_version >= 0 && fw_version < (int)G_N_ELEMENTS(names) ? names[fw_version] : NULL;
 }
