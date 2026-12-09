@@ -9,7 +9,8 @@ The scanlight is an open-hardware light for scanning film with a camera: red (66
 jack that fires the camera, and an RP2040 that a computer drives over USB. Its author's web app
 (`automation/app_bsl`) lights it and takes the three shots of a frame, one per colour, which
 **File > Merge trichrome shots** turns into one raw ([`trichrome.md`](trichrome.md) on the branch
-that has it). `common/scanlight.c` does what the web app does, from Ansel.
+that has it). `common/scanlight.c` does what the web app does, from Ansel, and
+`libs/studio_light.c` puts it in Studio Capture's right panel.
 
 ## The protocol
 
@@ -116,10 +117,56 @@ handle, on which a write waits for the reader's `ReadFile()` to time out: the re
 - **macOS**: `/dev/cu.usbmodem*`, the call-out device, as `tty.*` waits for a carrier on open; the
   reader uses `select()`, as `poll()` does not work on ttys there. Not run on a Mac.
 
+## The module: Scanning light, in Studio Capture
+
+*On top of `a75141979c`, 2026-12-09; used on the same light, firmware v1.2.0: connection, status,
+telemetry and manual control.*
+
+`libs/studio_light.c` sits in Studio Capture's right panel, which the view used to hide: the left
+panel holds the session's settings, the right one what is used while shooting.
+
+- **The GUI thread never waits on the light.** An open waits up to 1.5 s for a port that does not
+  answer, so connecting runs on a thread of its own: the port saved in `studio_capture/light/port`
+  first, then every other. A 200 ms timer picks up the result (an atomic flag, then
+  `g_thread_join()`) and, while connected, copies the light's state. It removes itself when there
+  is neither a light nor an attempt. Nothing is queued with `g_idle_add()` or
+  `g_main_context_invoke()`, so nothing can run after `gui_cleanup()`, which joins the thread.
+- **A failure says why**, keeping the most telling outcome over all ports: a port held by another
+  program (the web app, `EBUSY`), then one that did not answer, then one that would not open (on
+  Linux, the `dialout` group). No port at all says to plug the light in by its control port.
+- **Connecting sends nothing.** The web app loads the light's default R, G, B into its sliders and
+  sends zeros. The module keeps its own levels (`studio_capture/light/{red,green,blue,white}`,
+  which are a film's balance and survive the session; a preset holds those four and nothing else),
+  and leaves alone a light that was lit with its button. **Load the light's default** copies the
+  default into the sliders on request.
+- **What a board can do is the web app's choice, by hardware id** (`dt_scanlight_features()`):
+  white, shutter and telemetry on every board but 2; infrared and trim on 0 and 4; focus on 3 and
+  4. An unknown id gets white, shutter and telemetry. Widgets a board lacks are hidden, and
+  `gtk_widget_set_no_show_all()` keeps them hidden: entering a view runs `gtk_widget_show_all()`
+  on every module's frame.
+- **The supply** (`dt_scanlight_supply()`, with each firmware's thresholds): below the lower one
+  every control is insensitive, as in the web app, and the module says to plug in a USB-C supply;
+  between the two, on boards 0 and 4 only, it says the brightness is reduced. Above 77 °C, the web
+  app's threshold, it warns of the heat, and says whether this firmware cuts off at 80 °C.
+- **What writes the flash asks first, or waits for a button.** **Store as default** opens a
+  question before `SET_COLOR` with its save flag, which also lights R, G, B (the firmware does,
+  and so does the web app). The trim sliders are written only by **Write to the light**. Both then
+  ask the light for what it stored.
+- **A light lost during a sequence is an alert** (rule 8): "Capture interrupted", with the item
+  `<sequence> on <port>: n of m shots taken`. The sequencer counts its pulses in
+  `dt_scanlight_state_t.sequence_shots`. Lost while idle, the module's status says it.
+- **Its sliders are given no module** (`DT_GUI_MODULE(NULL)`, as in the other utility modules).
+  Given the utility module, bauhaus takes them for a processing module's controls. It printed
+  `has an IOP module but doesn't use default callback` on every change (142 lines in one test
+  session), and would have registered their focus actions under `Darkroom/Modules`.
+  `studio_import.c`'s two comboboxes still pass their module.
+
 ## Tests
 
 `tests/unittests/test_scanlight.c` plays the light on the master side of a pseudo-terminal and
 gives its slave to `dt_scanlight_open()`: the handshake and what it reads back (a telemetry packet
 split across writes after junk), the silence of a port that is not the light (1.5 s), the order
-and spacing of a sequence's packets, a cancel, and the light unplugged (the master closed, the
-slave reading EIO as a `ttyACM` does). POSIX only.
+and spacing of a sequence's packets and its shot count, a cancel, and the light unplugged (the
+master closed, the slave reading EIO as a `ttyACM` does). Those are POSIX only. The supply
+thresholds of v1.0.0 and v1.1.0, the features and the names by id are plain functions and run on
+every system.

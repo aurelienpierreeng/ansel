@@ -8,7 +8,7 @@ add_definitions(-include libs/lib_api.h)
 
 
 # The modules
-set(MODULES export styles tagging collect metadata metadata_view navigation histogram history snapshots modulegroups backgroundjobs shape_manager blending duplicate ioporder textnotes studio_style studio_import)
+set(MODULES export styles tagging collect metadata metadata_view navigation histogram history snapshots modulegroups backgroundjobs shape_manager blending duplicate ioporder textnotes studio_style studio_import studio_light)
 
 # The tools
 set(MODULES ${MODULES} filter)
@@ -35,6 +35,7 @@ add_library(ioporder MODULE "ioporder.c")
 add_library(textnotes MODULE "textnotes.c")
 add_library(studio_style MODULE "studio_style.c")
 add_library(studio_import MODULE "studio_import.c")
+add_library(studio_light MODULE "studio_light.c")
 
 # tools
 add_library(filter MODULE "tools/filter.c")

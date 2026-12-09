@@ -916,6 +916,76 @@
     <shortdescription>file naming pattern for surveyed imports</shortdescription>
     <longdescription>file naming pattern used when surveyed images are copied before import</longdescription>
   </dtconfig>
+  <dtconfig>
+    <name>studio_capture/light/port</name>
+    <type>string</type>
+    <default></default>
+    <shortdescription>serial port of the scanning light</shortdescription>
+    <longdescription>the port the scanning light answered on last time, tried first on the next connection</longdescription>
+  </dtconfig>
+  <dtconfig>
+    <name>studio_capture/light/red</name>
+    <type min="0" max="255">int</type>
+    <default>255</default>
+    <shortdescription>scanning light red level</shortdescription>
+    <longdescription>level the scanning light's red LEDs are lit at, by hand and in the capture sequences</longdescription>
+  </dtconfig>
+  <dtconfig>
+    <name>studio_capture/light/green</name>
+    <type min="0" max="255">int</type>
+    <default>255</default>
+    <shortdescription>scanning light green level</shortdescription>
+    <longdescription>level the scanning light's green LEDs are lit at, by hand and in the capture sequences</longdescription>
+  </dtconfig>
+  <dtconfig>
+    <name>studio_capture/light/blue</name>
+    <type min="0" max="255">int</type>
+    <default>255</default>
+    <shortdescription>scanning light blue level</shortdescription>
+    <longdescription>level the scanning light's blue LEDs are lit at, by hand and in the capture sequences</longdescription>
+  </dtconfig>
+  <dtconfig>
+    <name>studio_capture/light/white</name>
+    <type min="0" max="255">int</type>
+    <default>255</default>
+    <shortdescription>scanning light white level</shortdescription>
+    <longdescription>level the scanning light's white LEDs are lit at, by hand and in the capture sequences</longdescription>
+  </dtconfig>
+  <dtconfig>
+    <name>studio_capture/light/pre_delay</name>
+    <type min="0.01" max="1.0">float</type>
+    <default>0.1</default>
+    <shortdescription>scanning light delay before the shot</shortdescription>
+    <longdescription>seconds from lighting a colour to firing the camera</longdescription>
+  </dtconfig>
+  <dtconfig>
+    <name>studio_capture/light/pulse</name>
+    <type min="0.01" max="0.5">float</type>
+    <default>0.1</default>
+    <shortdescription>scanning light shutter pulse</shortdescription>
+    <longdescription>seconds the camera's shutter release is held</longdescription>
+  </dtconfig>
+  <dtconfig>
+    <name>studio_capture/light/post_delay</name>
+    <type min="0.1" max="12.75">float</type>
+    <default>1.0</default>
+    <shortdescription>scanning light delay after the shot</shortdescription>
+    <longdescription>seconds from the end of the shutter pulse to the next colour</longdescription>
+  </dtconfig>
+  <dtconfig>
+    <name>studio_capture/light/keep_on</name>
+    <type>bool</type>
+    <default>false</default>
+    <shortdescription>keep the scanning light on after a sequence</shortdescription>
+    <longdescription>light RGB, or white after a W, IR sequence, once a capture sequence ends, instead of switching the LEDs off</longdescription>
+  </dtconfig>
+  <dtconfig>
+    <name>studio_capture/light/focus</name>
+    <type>bool</type>
+    <default>false</default>
+    <shortdescription>send the focus signal during a sequence</shortdescription>
+    <longdescription>hold the shutter release half-pressed while the LEDs are on, on lights that have the contact</longdescription>
+  </dtconfig>
   <dtconfig ui="yes">
     <name>ui_last/import_keep_open</name>
     <type>bool</type>
