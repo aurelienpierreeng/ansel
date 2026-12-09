@@ -159,6 +159,7 @@ FILE(GLOB SOURCE_FILES
   "common/pdf.c"
   "history/presets.c"
   "common/styles.c"
+  "common/scanlight.c"
   "common/selection.c"
   "gui/privacy_consent.c"
   "common/sentry.c"
