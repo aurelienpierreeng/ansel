@@ -103,7 +103,8 @@ negadoctor (read_only image2d_t in, write_only image2d_t out, int width, int hei
             const float paper_black, const int dyes,
             const float4 print_density0, const float4 print_density1, const float4 print_density2,
             read_only image2d_t dodge, const int dodged, const float dodge_scale,
-            read_only image2d_t dodge_hard, const float4 emulsion0, const float4 emulsion1)
+            read_only image2d_t dodge_hard, const float4 emulsion0, const float4 emulsion1, const float shift_scale,
+            const float input_power, const float input_gain)
 {
   const unsigned int x = get_global_id(0);
   const unsigned int y = get_global_id(1);
@@ -113,16 +114,19 @@ negadoctor (read_only image2d_t in, write_only image2d_t out, int width, int hei
   float4 i = read_imagef(in, sampleri, (int2)(x, y));
   float4 o;
 
-  // Convert transmission to density using Dmin as a fulcrum
-  o = -native_log10(Dmin / fmax(i, (float4)THRESHOLD));
+  // Convert transmission to density using Dmin as a fulcrum. A digital image is the scan of its virtual negative,
+  // gain · input^power.
+  const float4 clamped = fmax(i, (float4)THRESHOLD);
+  const float4 scan = (input_power == 1.0f) ? clamped : input_gain * pow(clamped, (float4)input_power);
+  o = -native_log10(Dmin / scan);
 
   // Correct density in log space
   o = wb_high * o + offset;
 
   // Dodge and burn: log10 of the factor on the light each layer gets here, the soft emulsion's when a shape of
   // its own grade lights the hard one apart
-  float4 shift = dodged ? read_imagef(dodge, sampleri, (int2)(x, y)) : (float4)0.0f;
-  const float4 hard = (dodged == 2) ? read_imagef(dodge_hard, sampleri, (int2)(x, y)) : shift;
+  float4 shift = dodged ? shift_scale * read_imagef(dodge, sampleri, (int2)(x, y)) : (float4)0.0f;
+  const float4 hard = (dodged == 2) ? shift_scale * read_imagef(dodge_hard, sampleri, (int2)(x, y)) : shift;
 
   if(paper)
   {

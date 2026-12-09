@@ -65,8 +65,6 @@ struct dt_negadoctor_dodge_gui_t
   GtkWidget *page; // the notebook page of the tab
   GtkWidget *edit; // show and edit the shapes
   GtkWidget *shape_buttons[DEVELOP_MASKS_NB_SHAPES];
-  GtkWidget *dodge;
-  GtkWidget *burn;
   GtkWidget *ev;
   GtkWidget *filter_mode;
   GtkWidget *filter[3]; // cyan, magenta, yellow
@@ -106,7 +104,7 @@ static dt_iop_negadoctor_dodge_shape_t _shape_settings(const dt_iop_negadoctor_d
   const int index = _shape_index(dodge, form_id);
   if(index >= 0) return dodge->shapes[index];
 
-  dt_iop_negadoctor_dodge_shape_t shape = { .form_id = form_id, .tool = dodge->tool, .ev = dodge->ev,
+  dt_iop_negadoctor_dodge_shape_t shape = { .form_id = form_id, .ev = dodge->ev,
                                             .own_grade = dodge->own_grade, .grade = dodge->grade };
   for(int c = 0; c < 3; c++) shape.filter[c] = dodge->filter[c];
   return shape;
@@ -161,10 +159,10 @@ gboolean dt_negadoctor_dodge_split(const dt_iop_negadoctor_dodge_params_t *const
   return FALSE;
 }
 
-// The factor on the light of each layer: 2^±EV, through the filter's transmission 10^-density
+// The factor on the light of each layer: 2^EV, through the filter's transmission 10^-density
 static void _shape_factor(const dt_iop_negadoctor_dodge_shape_t *const shape, float factor[3])
 {
-  const float light = exp2f(shape->tool == DT_NEGADOCTOR_BURN ? shape->ev : -shape->ev);
+  const float light = exp2f(shape->ev);
   for(int c = 0; c < 3; c++) factor[c] = light * powf(10.0f, -shape->filter[c]);
 }
 
@@ -358,7 +356,7 @@ static void _resync(dt_iop_module_t *self)
 
 static gchar *_shape_value(const dt_iop_negadoctor_dodge_shape_t *const shape)
 {
-  return g_strdup_printf(_("%+.2f EV"), shape->tool == DT_NEGADOCTOR_BURN ? shape->ev : -shape->ev);
+  return g_strdup_printf(_("%+.2f EV"), shape->ev);
 }
 
 static void _list_select_row(dt_negadoctor_dodge_gui_t *g, const int form_id)
@@ -432,8 +430,6 @@ static void _tool_show(dt_iop_module_t *self)
   const dt_iop_negadoctor_dodge_params_t *const dodge = dt_negadoctor_dodge_params(self);
 
   dt_gui_freeze_begin();
-  gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(g->dodge), dodge->tool == DT_NEGADOCTOR_DODGE);
-  gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(g->burn), dodge->tool == DT_NEGADOCTOR_BURN);
   dt_bauhaus_slider_set(g->ev, dodge->ev);
   for(int c = 0; c < 3; c++) dt_bauhaus_slider_set(g->filter[c], dodge->filter[c]);
   float hue = dt_bauhaus_slider_get(g->hue);
@@ -463,7 +459,6 @@ static void _select(dt_iop_module_t *self, const int form_id)
   g->selected = (index >= 0) ? form_id : 0;
   if(index >= 0)
   {
-    dodge->tool = dodge->shapes[index].tool;
     dodge->ev = dodge->shapes[index].ev;
     for(int c = 0; c < 3; c++) dodge->filter[c] = dodge->shapes[index].filter[c];
     dodge->own_grade = dodge->shapes[index].own_grade;
@@ -481,8 +476,13 @@ static void _shapes_show(dt_iop_module_t *self, const gboolean show)
 {
   dt_negadoctor_dodge_gui_t *g = dt_negadoctor_dodge_gui(self);
   const gboolean shown = show && _shapes_count(self) > 0;
+  const int clicked = g->selected;
+  // showing or hiding the shapes ends a creation of this module: as Esc does, which also releases the shape
+  // buttons and selects the last shape drawn
+  if(dt_masks_module_is_creating(self))
+    dt_masks_form_exit_creation(self, self->dev->form_gui);
   // clearing the shapes shown deselects, through masks_selection_changed(): the shape selected stays so
-  const int selected = g->selected;
+  const int selected = (clicked > 0) ? clicked : g->selected;
   dt_masks_set_edit_mode(self, shown ? DT_MASKS_EDIT_FULL : DT_MASKS_EDIT_OFF);
   if(g->selected != selected) _select(self, selected);
   if(shown && g->selected > 0) dt_masks_gui_select_member(self->dev, g->selected);
@@ -503,7 +503,6 @@ void dt_negadoctor_dodge_gui_changed(dt_iop_module_t *self)
   if(index >= 0)
   {
     dt_iop_negadoctor_dodge_shape_t *const shape = &dodge->shapes[index];
-    if(tool.tool != g->shown.tool) shape->tool = tool.tool;
     if(tool.ev != g->shown.ev) shape->ev = tool.ev;
     for(int c = 0; c < 3; c++)
       if(tool.filter[c] != g->shown.filter[c]) shape->filter[c] = tool.filter[c];
@@ -513,17 +512,6 @@ void dt_negadoctor_dodge_gui_changed(dt_iop_module_t *self)
 
   _tool_show(self);
   _list_refresh(self);
-}
-
-static gboolean _tool_callback(GtkWidget *button, GdkEventButton *event __attribute__((unused)),
-                               dt_iop_module_t *self)
-{
-  if(dt_gui_widgets_suppressed()) return FALSE;
-  const dt_negadoctor_dodge_gui_t *const g = dt_negadoctor_dodge_gui(self);
-  dt_negadoctor_dodge_params(self)->tool = (button == g->burn) ? DT_NEGADOCTOR_BURN : DT_NEGADOCTOR_DODGE;
-  dt_negadoctor_dodge_gui_changed(self);
-  _commit(self);
-  return TRUE;
 }
 
 static void _hue_callback(GtkWidget *slider __attribute__((unused)), dt_iop_module_t *self)
@@ -768,39 +756,6 @@ static void _page_switched(GtkNotebook *notebook __attribute__((unused)), GtkWid
   _shapes_show(self, page == dt_negadoctor_dodge_gui(self)->page);
 }
 
-// The icons of the tools: a dodger, a disc on a wire, and a card with a hole, to burn through it
-static void _paint_dodge(cairo_t *cr, gint x, gint y, gint w, gint h, gint flags __attribute__((unused)),
-                         void *data __attribute__((unused)))
-{
-  const double s = MIN(w, h);
-  cairo_save(cr);
-  cairo_translate(cr, x + (w - s) / 2.0, y + (h - s) / 2.0);
-  cairo_scale(cr, s, s);
-  cairo_set_line_width(cr, 0.1);
-  cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
-  cairo_arc(cr, 0.38, 0.38, 0.3, 0.0, 2.0 * M_PI);
-  cairo_fill(cr);
-  cairo_move_to(cr, 0.6, 0.6);
-  cairo_line_to(cr, 0.95, 0.95);
-  cairo_stroke(cr);
-  cairo_restore(cr);
-}
-
-static void _paint_burn(cairo_t *cr, gint x, gint y, gint w, gint h, gint flags __attribute__((unused)),
-                        void *data __attribute__((unused)))
-{
-  const double s = MIN(w, h);
-  cairo_save(cr);
-  cairo_translate(cr, x + (w - s) / 2.0, y + (h - s) / 2.0);
-  cairo_scale(cr, s, s);
-  cairo_set_fill_rule(cr, CAIRO_FILL_RULE_EVEN_ODD);
-  cairo_rectangle(cr, 0.05, 0.1, 0.9, 0.8);
-  cairo_new_sub_path(cr);
-  cairo_arc(cr, 0.5, 0.5, 0.2, 0.0, 2.0 * M_PI);
-  cairo_fill(cr);
-  cairo_restore(cr);
-}
-
 static GtkWidget *_filter_slider(dt_iop_module_t *self, const int c, const char *label)
 {
   gchar *param = g_strdup_printf("dodge.filter[%d]", c);
@@ -847,41 +802,27 @@ dt_negadoctor_dodge_gui_t *dt_negadoctor_dodge_gui_init(dt_iop_module_t *self)
     .exited = NULL,
   };
   gtk_box_pack_start(GTK_BOX(shapes_row), dt_masks_shape_buttons_create(&shape_buttons_config), FALSE, FALSE, 0);
-  gtk_widget_set_tooltip_text(shapes_row, _("Choose dodge or burn, then a shape, and draw it on the image.\n"
-                                            "The shapes drawn take the tool's settings."));
+  gtk_widget_set_tooltip_text(shapes_row, _("Set the strength, then choose a shape and draw it on the image.\n"
+                                            "The shapes drawn take the settings below."));
   gtk_box_pack_start(GTK_BOX(g->page), shapes_row, FALSE, FALSE, 0);
 
-  // the tool
-  GtkWidget *tool_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, DT_GUI_BOX_SPACING);
-  gtk_box_pack_start(GTK_BOX(tool_row), dt_ui_label_new(_("tool:")), TRUE, TRUE, 0);
-  g->dodge = dt_iop_togglebutton_new(self, N_("dodge and burn"), N_("Dodge"), NULL, G_CALLBACK(_tool_callback),
-                                     TRUE, 0, 0, _paint_dodge, tool_row);
-  gtk_widget_set_tooltip_text(g->dodge, _("Dodge: the shape holds back light from its area, as a hand or a\n"
-                                          "dodging tool under the enlarger. Clicked with a shape selected,\n"
-                                          "it makes that shape a dodge."));
-  g->burn = dt_iop_togglebutton_new(self, N_("dodge and burn"), N_("Burn"), NULL, G_CALLBACK(_tool_callback),
-                                    TRUE, 0, 0, _paint_burn, tool_row);
-  gtk_widget_set_tooltip_text(g->burn, _("Burn: the shape gives its area more light, as an exposure made\n"
-                                         "through a hole in a card. A negative's print darkens there;\n"
-                                         "a slide printed on Cibachrome, a positive paper, lightens.\n"
-                                         "Clicked with a shape selected, it makes that shape a burn."));
-  gtk_box_pack_start(GTK_BOX(g->page), tool_row, FALSE, FALSE, 0);
-
   g->ev = dt_bauhaus_slider_from_params(self, "dodge.ev");
-  dt_bauhaus_slider_set_soft_max(g->ev, 2.0f);
+  dt_bauhaus_slider_set_soft_range(g->ev, -2.0f, 2.0f);
   dt_bauhaus_slider_set_format(g->ev, _(" EV"));
   g_object_set_data(G_OBJECT(g->ev), "dt-masks-tool-setting", GINT_TO_POINTER(TRUE));
-  gtk_widget_set_tooltip_text(g->ev, _("How much light the shape takes away or adds, in EV:\n"
-                                       "1 EV halves or doubles the light of its area, as halving or\n"
-                                       "doubling its exposure time under the enlarger.\n"
-                                       "The light adds up where shapes overlap, and mixes along their\n"
-                                       "feathered edges as it does under a hand held above the paper."));
+  gtk_widget_set_tooltip_text(g->ev, _("Positive burns: the shape gives its area more light, as an exposure\n"
+                                       "made through a hole in a card. Negative dodges: it holds light back,\n"
+                                       "as a hand under the enlarger.\n"
+                                       "A negative's print darkens where burnt and lightens where dodged;\n"
+                                       "a slide does the opposite.\n"
+                                       "1 EV halves or doubles the light of the area. The light adds up\n"
+                                       "where shapes overlap, and mixes along their feathered edges."));
 
   // the filter, as an enlarger's color head sets it or as a color and its density
   g->filter_mode = dt_bauhaus_combobox_new(dt_bauhaus_get_global(), DT_GUI_MODULE(self));
   dt_bauhaus_widget_set_label(g->filter_mode, N_("filter"));
-  dt_bauhaus_combobox_add(g->filter_mode, _("yellow, magenta, cyan"));
-  dt_bauhaus_combobox_add(g->filter_mode, _("hue and density"));
+  dt_bauhaus_combobox_add(g->filter_mode, _("Yellow, magenta, cyan"));
+  dt_bauhaus_combobox_add(g->filter_mode, _("Hue and density"));
   dt_bauhaus_combobox_set(g->filter_mode, CLAMP(dt_conf_get_int(DODGE_FILTER_MODE_CONF), 0, 1));
   gtk_widget_set_tooltip_text(g->filter_mode, _("How the filter is set: its density on each layer, as an\n"
                                                 "enlarger's color head does, or the color it shows and its\n"
@@ -1045,8 +986,14 @@ void dt_negadoctor_dodge_gui_focus(dt_iop_module_t *self, const gboolean in)
 
 void masks_selection_changed(struct dt_iop_module_t *self, const int form_selected_id)
 {
-  if(IS_NULL_PTR(dt_negadoctor_dodge_gui(self))) return;
+  dt_negadoctor_dodge_gui_t *g = dt_negadoctor_dodge_gui(self);
+  if(IS_NULL_PTR(g)) return;
   _select(self, form_selected_id);
+  // the end of a creation shows the shapes without going through the button
+  dt_gui_freeze_begin();
+  gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(g->edit), !IS_NULL_PTR(self->dev->form_gui)
+                                                               && self->dev->form_gui->edit_mode != DT_MASKS_EDIT_OFF);
+  dt_gui_freeze_end();
 }
 
 void post_history_commit(dt_iop_module_t *self)

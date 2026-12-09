@@ -3,23 +3,76 @@
 # negadoctor (`src/iop/negadoctor.c`)
 
 > Findings about the negative inversion module that cost real work to establish: its densities and black
-> points, the wands, the print on a paper, and how far a scan reads densities. They moved here from
+> points, the wands, the print on a paper, how far a scan reads densities, and dodge and burn. They moved here from
 > [`iop-notes.md`](iop-notes.md) on 2026-12-03, on top of `8d9a4a2c83`, unchanged but for the headings.
 >
 > Each finding below is dated with the commit that established it. A finding is only as good as its hash:
 > before acting on one older than the code you are changing, re-measure it — and re-date it here when you
 > do. Where an earlier version of a claim was **wrong**, that is recorded rather than quietly corrected.
 
+## D max is v1's alone
+
+*On top of `5d562f394f`, 2026-12-08. Measured on `861669dc07`, the same commit before the branch was rebased onto
+`masks-module-owned-shapes`, which changed only the type flag of the dodge shapes, not what is rendered.*
+
+Only v1's print of a negative reads the `D_max` param. Everything else reads densities on the scale of
+`DT_PRINT_REFERENCE_D_MAX`, Cineon's 2.046 D (`film.h`), which the papers' contrasts and the wands' constants are
+written in. Two helpers say which:
+
+- `_black_point_unit()`: the density the black points (`B[c]`, `_black_point()`) are stored as fractions of, and
+  the densities are read in. `D_max` in v1 on a negative, 2.046 on a v2 negative and on any slide.
+- `_print_density_scale()`: what the corrected density is counted in. 1 on a negative, which is printed from the
+  fractions; the unit on a slide, which shows its densities as they are.
+
+`_data_from_params()` folds both into the coefficients, so that the corrected density `_corrected_density()`
+gives is `wb_high[c] · scale / unit · (B[c] · unit − D[c])`. `process()`, `process_cl()` and every picker go
+through the same `d->wb_high` and `d->offset`. Each picker that goes back from a corrected density to a black
+point (the black point and white balance pickers) divides by `wb_high[c] · scale`, and each one that reads a
+density as a fraction divides by the unit. The black point sliders' bauhaus factor is the unit too, so they show
+densities in D in either version.
+
+v2's `D_max` is not read at all. Its slider and section show with v1 on a negative alone. `toggle_stock_controls()`
+is called again when the version changes, and `_density_sliders_update()` runs again on a change of version or of
+film stock. Switching versions keeps the black points' densities: v1 → v2 multiplies the fractions by
+`D_max / 2.046`, v2 → v1 divides the farthest one by it for the bias and keeps the others' ratios to it as the
+shadows color cast.
+
+- MULTIGRADE's `paper_contrast` is `DT_PRINT_REFERENCE_D_MAX` (below, *The film's densities*).
+- Without a paper, dodge and burn moves the corrected density by `log10 F` on the same scale as the light:
+  `shift_scale` is `1 / 2.046` on a v2 negative, 1 on a slide, in v1 and on a paper, whose log exposure takes the
+  light itself. The kernel takes it as its last argument.
+- The wand's grey stays `wb_high[c] · 0.43` corrected density clearer than the white: 0.43 D of the film.
+
+Until this change, v2 stored its black points as fractions of the `D_max` param, its slider hidden: a colour
+negative's print moved with a value the user could no longer see. A v2 sidecar written then with `D_max` away
+from 2.046 and black points away from 0 now prints those black points at other densities. v2 had not shipped,
+so its params version stays.
+
+**Measured** with `ansel-cli` on a synthetic float TIFF (1024 × 768) rendered to linear Rec. 2020, the sidecars
+written by a script:
+- against a build of the same patch with `D_max` as the v2 unit, fifteen of seventeen settings render bit for
+  bit alike on the CPU: v2 colour negatives without a paper, with a saturation, on paper primaries and on two
+  full paper profiles; slides shown, under the Scanlight with Velvia, and on both Cibachromes; black and white
+  negatives without a paper and on MULTIGRADE at D max 1.6 to 2.4; a v1 negative;
+- a colour negative on Kodak Endura Premier with non-zero black points, at D max 1.6 and 2.4, moved by 0.028 and
+  0.022 at most, and now renders bit for bit as at D max 2.046;
+- that build against `5d562f394f` (measured on `35f423bcaa`, the same commit before two rebases) rendered
+  eleven v2 settings and a v1 negative bit for bit alike on the CPU at D max 2.046;
+- OpenCL on a GTX 1060 and the CPU differ by at most 9.8e-7 over the seventeen settings.
+
+The pickers were not run in the GUI, and dodge and burn was not rendered with shapes.
+
 ## The shadows color cast scales the bias in v1; v2 has one black point per channel
 
 *Found on top of `6a9005ef9c`, 2026-11-13; v2's black points on top of the same commit, 2026-11-14; the black point picker's pixel on top of `8e77b45cff`, 2026-11-14; what the black points and the illuminant gain do to each tone on top of `8e77b45cff`, 2026-11-15; v2's saturation, the layer contrast pickers and the split of the black points' color and level on top of `b13472e7f4`, 2026-11-16; the labels by the neutral and black point pickers, and the pair setting the gains alone, on top of `218e6d865f`, 2026-11-17; the wand on a white, on top of `cdfa91b84f`, 2026-11-18; the saturation from the gloss alone on top of `44bb51da9f`, 2026-11-18; the wand's paper black on top of `ca95c58d7e`, 2026-11-18; the wand's saturation at 0, no longer from the gloss, on top of `8d9a4a2c83`, 2026-12-03.*
 
 `process()` prints `exposure · (1 + black) − exposure · 10^(wb_high[c] · (B[c] − D[c] / D_max))`,
-`D[c]` being the density above the film base. The density printed at the paper black
+`D[c]` being the density above the film base, `D_max` standing for `_black_point_unit()` (above): the param in v1,
+2.046 in v2. The density printed at the paper black
 (`exposure · black`) is therefore `B[c] · D_max` in each channel, `B[c]` being `_black_point()`:
 `offset · wb_low[c]` in v1, `black_point[c]` in v2. The `version` param selects it.
 
-`D_max` is a scale, not a measurement. The density `D[c] = log10(Dmin[c] / pixel)` is read from the linear
+In v1, `D_max` is a scale, not a measurement; v2 does not read it (above). The density `D[c] = log10(Dmin[c] / pixel)` is read from the linear
 raw without it, and it only divides the layer contrast: `wb_high[c] / D_max` is the gain on the density
 (2026-11-29, on top of `fcb42e62cf`). Fixing it at 1 and letting the layer contrasts and the paper gamma absorb it
 gives the same image, so a measured `D_max` (2.01 on the blue channel of a trichrome merge, 2.046 by default,
@@ -215,9 +268,10 @@ single exponent corrects.
 
 Units: a density is the log10 of a transmission ratio, so 1 D = 10 dB = 3.32 EV; D max and the bias
 used to be labelled " dB", ten times off. `offset` and `black_point` are stored as fractions of
-D max and shown as densities through the bauhaus factor, in D or in printer points (0.025 log exposure, so
+`_black_point_unit()`, D max in v1 and 2.046 in v2, and shown as densities through the bauhaus factor, in D or in printer points (0.025 log exposure, so
 40 to the density unit), as `plugins/darkroom/negadoctor/density_unit` says. Both are true units of what the
-sliders hold: `process()` takes `10^corrected = (10^(B[c] · D_max) · 10^(−D[c]))^(wb_high[c] / D_max)`, so the
+sliders hold: `process()` takes `10^corrected = (10^(B[c] · D_max) · 10^(−D[c]))^(wb_high[c] / D_max)` in v1, and
+`/ 2.046` in place of `/ D_max` in v2 (above), so the
 black point multiplies the light through the negative as a printer's lamp does, and in D it is that
 printing log exposure. CC (Kodak color compensating filters, 0.01 D) was offered too and was removed: it
 counts the density of a colored filter, whereas the bias is the same in all channels (a neutral filter is
@@ -226,12 +280,14 @@ being removing filtration. The channels are those of the working RGB, which nega
 the input profile, not Kodak printing density: a value in points is a lab printer's only as far as these
 channels are the print stock's sensitivities. Neither the factor nor the unit is a param: whatever sets D max
 without its slider callback (its picker, under `dt_gui_freeze_begin()`) calls
-`_density_sliders_update()` itself.
+`_density_sliders_update()` itself, and `gui_changed()` calls it on a change of D max, version or film stock.
 
 The wand of print properties is an area picker ("Auto tune print"). It first sets the paper black as the paper
 black picker would, in that picker's area, the one it last had or the image less a 64 px border until it had
 one, which is not shown (`dt_iop_color_picker_measure_max_of_min()`, see
-[`color-picker.md`](color-picker.md)); if that area cannot be read, the black stays as it is. The black comes
+[`color-picker.md`](color-picker.md)); if that area cannot be read, the black stays as it is. On a full paper
+profile it reads no area: it takes the paper's D max to the screen's black ("Black, then exposure, then grade"
+below). The black comes
 first because the white and the grey print on it, and it does not depend on what the wand sets next, so a
 second pick of a white finds the same black. Measured in the GUI on top of `ca95c58d7e`, 2026-11-18, with
 `-d dev`: once the paper black picker had sampled a 7 × 8 px area of the preview, maximum 0.402525 / 0.16448 /
@@ -269,6 +325,50 @@ whatever its parameters, so no grade, exposure and black fit grey, white and a s
 line together. With the absolute aims, 0.30 D above the blacks printed at 0.001 to 0.003 against 0.033 on
 that line.
 
+## Black, then exposure, then grade
+
+*On top of `5d562f394f`, 2026-12-09. Written before any build: nothing below is measured yet.*
+
+In v2 the three print settings are set in that order, in every mode, and none of them moves what the ones before
+it set. The pickers and the wand follow it.
+
+- **The black depends on neither the exposure nor the grade.** Without a paper it acts on the light before
+  them, and they multiply that light and raise it to a power, which takes no light to 0. A negative's picker
+  leaves 0.1 of the light, as it always did. A slide's veil leaves `NEGADOCTOR_SLIDE_FLOOR`, 0.001, of the light
+  of its darkest point. It used to leave the root of that floor at the contrast of the moment, so that the point
+  showed at 0.001 after the contrast, which tied the veil to the contrast (the slide's print wand, below, has
+  what that did). On a paper the black is a veil over the print, after the curve. It used to take the darkest
+  point of the area to 0 at the exposure and grade of the moment. It now takes the paper's D max, the curve's
+  highest density, to the screen's black: `−10^(−D max)`, since the dyes' rows sum to 1 and keep that neutral.
+  It reads nothing from the image, and the exposure and the grade set how dark the print goes, as under an
+  enlarger. A MULTIGRADE filter moves the centres of the curve's three CDFs, not their amplitudes, so D max is the
+  same through every filter.
+- **The exposure picker aims as the wand does.** The brightest point of the area goes to 90 %. Without a paper,
+  that is in its lightest channel, before the gloss, through the film's or the paper's dyes. On a paper, it is in
+  luminance through curve, dyes and veil, by the wand's bisection (`_paper_ev_for_luminance()`). The picker used
+  to aim at 0.96 in the brightest channel: before the grade without a paper, ignoring the paper's dyes with its
+  primaries only, and through the veil in the paper's toe on a paper.
+- **The grade turns the print about that white.** On a paper it already did (`_paper_at_grade()`). Without a
+  paper, the print was `(exposure · light)^grade`, which turns about 1. In v2, `_data_from_params()` now puts the
+  factor `w^(1/grade − 1/normal)` on the light (`_log_pivot()`). Here `w` is the 90 % white before the gloss and
+  `normal` the normal grade, 4 on a negative and a contrast of 1 on a slide. The print is
+  `w · (exposure · light / w^(1/normal))^grade`: unchanged at the normal grade, and a white that the exposure shows
+  at `w` stays there at every grade. The factor is folded into the `exposure` and `black` coefficients, so
+  `process()` and the OpenCL kernel are unchanged. With a negative's default gloss of 0.75, `w` is 0.979 and the
+  factor at grade 8 is 1.003. On a slide without roll-off, `w` is 0.90 and the factor at a contrast of 1.5 is
+  1.036. v1 keeps its print.
+- **The wand runs the three steps.** It sets the black, then the exposure the exposure picker gives, then the
+  grade that puts the grey at 18 %. Without a paper the grade is the formula it had,
+  `(log w − log grey) / (shown grey − shown white)`, and the exposure is `10^(log w / grade − pivot + shown white)`,
+  which in v2 is `10^(log w / normal + shown white)` at every grade. A negative and a slide shown now go through one
+  function, `_auto_print_without_paper()`, on `_shown_density()`. On a paper the wand still bisects the grade and
+  solves the exposure again at each grade, so that the white keeps its aim exactly. The exposure it ends with is
+  the picker's at the grade found, and moves little with the grade, which turns the print about the paper's white.
+
+Without a paper the picker and the wand take each channel to the power of the grade, which leaves out v2's
+saturation: off the neutral, the saturation moves the white's lightest channel. In v1 the exposure picker aims
+at 90 % after the grade too, so there it depends on the grade, and the wand still solves the two together.
+
 ## Printing on a paper
 
 *On top of `8d9a4a2c83`, 2026-12-03; Ultra Endura, Ektacolor Edge and the generic paper on top of the same commit,
@@ -276,17 +376,22 @@ that line.
 
 In v2 on a color negative, `paper profile` (the `print` param) chooses how the print is made, and `paper` which paper:
 
-- **none (working RGB primaries)**: the print above, its grade a power, its channels the working RGB's primaries.
-- **paper primaries only**: the same print, then the paper's dyes alone, before the gloss.
-- **full paper profile**, the default: each channel through the paper's characteristic curve, then its dyes.
+- **None (working RGB primaries)**: the print above, its grade a power, its channels the working RGB's primaries.
+- **Paper primaries only**: the same print, then the paper's dyes alone, before the gloss.
+- **Full paper profile**, the default: each channel through the paper's characteristic curve, then its dyes.
   No gloss: the curve's toe takes the highlights to the paper white.
 
 The papers are Kodak Endura Premier, Portra Endura, Supra Endura, Ultra Endura, Ektacolor Edge, Fujicolor
 Crystal Archive Type II, and the print films Vision 2383 and Vision Premier 2393: every printing stock spektrafilm
 has a profile for, as of its `3bb2c2d`, and a generic paper, which is none of them. The list puts the generic
 paper first, then the others by brand then name, the order of the enum's declaration, while the values keep their
-numbers. `DT_PRINT_PAPER_NONE` stays in the enum without a
-description, as the identity the print without a paper takes, so the paper list does not offer it.
+numbers, under two section titles: *Negative paper* above the generic paper, *Print film* above the two Vision
+films. The black and white negative's list has its none and MULTIGRADE papers under *Negative paper*, the slide's
+its none and both Cibachromes under *Positive paper*. A title is a row of the combobox
+(`dt_bauhaus_combobox_insert_section()`, inserted before the entry of a value), which is never selected and does
+not count in its indexes, so those two lists fall back to none by value, not by index. `DT_PRINT_PAPER_NONE` stays
+in the enum without a description, as the identity the print without a paper takes, so the paper list does not
+offer it. Every entry of negadoctor's and dodge and burn's lists starts with a capital.
 `legacy_params()` gives older edits `print` none: v1 and v2 params, and version 3 blobs without `paper` and
 `print`, the one other size version 3 has had on master.
 
@@ -330,8 +435,8 @@ measured with `ansel-cli` on Merlin 0021 (Crystal Archive), grade 4 renders bit 
 that print at 0.90 at grade 4 print 0.896 / 0.887 at grades 3 / 6, against 0.747 / 0.992 about the grey.
 
 **The black.** On a full paper profile the paper black is a veil, `(print + black) / (1 + black)`: 0 leaves the
-paper's own D max, below 0 goes toward the screen's black. Its picker sets the veil that takes the darkest
-channel of the picked pixel to 0; its slider defaults to 0 there and to 0.0755 otherwise. In the other two
+paper's own D max, below 0 goes toward the screen's black. Its picker sets the veil that takes the paper's D max
+to 0, whatever the area (see "Black, then exposure, then grade" above); its slider defaults to 0 there and to 0.0755 otherwise. In the other two
 modes the black is the none print's; switching modes keeps every slider, so the wand is the way to set them again.
 
 **The wand on a paper** aims at luminances, all three channels through curve, dyes and veil:
@@ -429,10 +534,13 @@ against the ISO R Ilford gives:
 | FB Classic, R fitted (Ilford's ISO R) | 2.00 (none) | 1.69 (170) | 1.38 (140) | 1.10 (110) | 0.90 (95) | 0.75 (80) | 0.59 (60) | 0.57 (50) |
 | RC Deluxe, R fitted (Ilford's ISO R) | 2.00 (none) | 1.45 (160) | 1.27 (130) | 1.01 (110) | 0.81 (90) | 0.72 (70) | 0.59 (60) | 0.52 (50) |
 
-**The film's densities, unscaled.** The filter gives the contrast, and the film prints one density as one log
-exposure whatever its D max, as under an enlarger: `paper_contrast` is `film_density`, `D_max / wb_high[1]`, the
-film density per corrected density, and `paper_grade` is 4, so one EV of print exposure is 0.30 log exposure. On
-the other papers and without one, the corrected density is the film's over D max, and the grade compensates it.
+**The film's densities.** The filter gives the contrast. `paper_contrast` is `DT_PRINT_REFERENCE_D_MAX`, 2.046,
+which undoes v2's scale (above), and `paper_grade` is 4, so one EV of print exposure is 0.30 log exposure: one
+density of the film, its layer contrast `wb_high[1]` included, prints as one log exposure, as under an enlarger,
+whatever its D max. On the other papers and without one, the corrected density is the film's over 2.046, and the
+grade sets the contrast. Until `5d562f394f`, `paper_contrast` was `D_max / wb_high[1]`, which undid the layer
+contrast too, while the grey stayed anchored at a corrected density, so the print moved with D max (measured
+above).
 A negative of a longer density range than the softest filter's, 000, has no filter soft enough: on a black and
 white IT8 whose white is 2.72 D over the base (a slide target read as a negative), the
 wand set filter 1.8 at −3.9 EV (before filter 000 existed), the white at 90 % and the grey at 18 %, and the patches more than about 1 D
@@ -441,7 +549,8 @@ on a paper: this one needed −3.9.
 
 **The white stays.** Each filter's log exposure moves by the gap between its white and filter 2's,
 `paper_white_gap`: the white a filter prints at 90 % prints there through every filter, as the grade turns the
-other papers' print about their white, and `_paper_exposure_for()`, the exposure picker's inverse, adds it back.
+other papers' print about their white, and the exposure picker, which bisects the white's luminance through
+`_paper_at_grade()`, finds it there.
 Without it, changing the filter moved the white by up to 0.45 log exposure (1.5 EV) between 00 and 5, the print
 lightened as the filter hardened, and the wand, which bisects the grade with the white held, ran to its highest
 grade.
@@ -456,6 +565,48 @@ and 5. On FB
 Classic the white patch prints at 251 (8 bits) through filters 00, 2 and 5, and a mid patch at 85, 62 and 30. At grade 2.59 before the white was
 held and the densities unscaled, pixels more than 80 levels from their 5 × 5 median lie only on edges and text, and the noise inside a patch grows with the step
 between patches, by the paper's contrast: none 2.4 for a 30-level step, FB Classic 3.9 for 81.
+
+### A digital image printed on a paper
+
+*On top of `5d562f394f`, 2026-12-09.*
+
+The film stock *Digital image (virtual negative)* prints a digital image as the color negative it would have made,
+then exactly as a color negative: its paper, curve, dyes, pickers and dodge and burn. Each linear value `E` of the
+working RGB becomes the scan `10^-0.75 · (E / 0.18)^-0.615` over a base of 1: a negative on Cineon's aims, of gamma
+0.615 (0.43 D between the mid grey and the diffuse white at 90 %), its mid grey 0.75 D above the base (codes 470
+and 95). `_data_from_params()` sets the power and the gain, `input_power` and `input_gain`, which are 1 on a film,
+and forces `Dmin` to 1. The controls of a real film are hidden, and what they hold has no effect: the film base
+(`Dmin`, forced to 1), the layer calibration (`_layer_contrast()` gives 1 for the three layers, whatever
+`wb_high` holds) and the version list, as the digital image is printed by v2 alone: choosing it on v1 switches to
+v2 as the version list would, so D max and v1's controls go too. `_scan_value()` gives the scan of a value to `process()`, the
+pickers and, as `pow`, the kernel; it is `fmaxf(v, THRESHOLD)` itself on a film, so a film's density is the
+expression it was. The virtual negative is densest where the image is lightest: `_picked_clearest()` and
+`_picked_densest()` swap the picked minima and maxima, and `toggle_stock_controls()` swaps the extremes the
+exposure, D max and offset pickers mark, and `gui_changed()` the auto print's, as on a slide. The black and paper black pickers find their pixel through
+the channel scale, whose gain carries the power. No spectrum: the paper's exposure is three channel densities, and
+the channels of the working RGB print its three layers as a scan's would.
+
+The preset *digital image on a color paper* is the color negative's on Kodak Endura Premier, at grade 3.54 and
+exposure 1.119: found by bisection with `ansel-cli` so that a linear 0.18 prints at L\* 49.6 and 0.907 at
+L\* 96.2, the Cineon aims, as the print wand sets them from that white.
+
+**Measured** with `ansel-cli` on a synthetic float TIFF (a grey ramp of 1/3 EV steps from −8 to +2.33 EV about
+0.18, and 24 colors at L\* 42–81, C\* 16–80), exported to linear Rec. 2020 against the same export with negadoctor
+off. Ansel reads a float TIFF without a profile as sRGB-encoded: the chart was encoded so that it decodes to its
+values.
+- With the preset, the ramp prints at L\* 3.6 (the paper's black) up to −4.7 EV, 9.8 at −2, 31.7 at −0.67, 49.6 at
+  0, 68.5 at +0.67 and 93.5 at +2, against 25.3, 40.1, 49.5, 60.4 and 88.0 without a print: the paper's S curve
+  and its 6 EV of latitude. Every grey prints with a\* and b\* at 0.0.
+- The colors keep their chroma on average (ratio 0.98) and turn by 9.4° on average, up to 20°: blues and
+  yellow-greens toward cyan and green, by 11–20°, oranges toward yellow, by 14–16°; the light colors lose chroma
+  in the paper's toe. This is the paper, its curve per layer and its dyes, not a spectral simulation of a film.
+- With the color negative preset's grade 4 and exposure 0.9245, the mid grey prints at L\* 28.5.
+- OpenCL on a GTX 1060 and the CPU differ by at most 1.8e-7.
+- With layer contrasts of 1.3 / 1 / 0.8 left in the params, the digital image renders bit for bit as with 1; the
+  same contrasts on a color negative move its print by up to 0.36.
+
+A film's print was not measured against a build without this change: it is the same expression by construction.
+The pickers were not run in the GUI.
 
 ## How far a scan reads densities, measured on a step wedge
 
@@ -515,18 +666,18 @@ D min and the layer calibration.
 *Found on top of `9d3c1731cd`, 2026-12-04.*
 
 The film stock `DT_FILMSTOCK_SLIDE` shows the light through the slide instead of printing it:
-`exposure / (1 − black) · (10^(D_max · corrected) − black)`, where `corrected` is the density
-`_corrected_density()` already gives a negative. The density stays at a negative's scale, divided by
-`D_max`, because the pickers solve against that, and `process()` multiplies it back. `D_max` therefore
-drops out: a channel shows `T / Dmin` raised to its layer contrast and multiplied by `10^(black point · D_max)`.
+`exposure / (1 − black) · (10^(2.046 · corrected) − black)`, where `corrected` is the density
+`_corrected_density()` already gives a negative, at the scale `_print_density_scale()` = 2.046 that
+`_data_from_params()` folds into `wb_high` and the offset (above). The film's D max
+has no part in it: a channel shows `T / Dmin` raised to its layer contrast and multiplied by `10^(black point · 2.046)`.
 `Dmin` is therefore the light the slide is read from, the bare light through an empty part of the holder, and
 not a film base: on a slide, *on top of `e580837db2`*, its section and sliders are named **color of the bare
 light** and **bare light red / green / blue**.
 The black points become the densities shown at white. The black is a veil taken off the light, keeping the
-white. There is no D max, and no print wand unless the slide is printed (below). The paper grade is a contrast: `gamma / DT_SLIDE_GRADE`
+white. There is no D max. The print wand sets the veil, the exposure and the contrast (below). The paper grade is a contrast: `gamma / DT_SLIDE_GRADE`
 (4, the papers' normal grade, so a film stock switched from a negative keeps its contrast) raises the light to
 its power, which scales the densities about the white. The slider shows it divided by 4. The OpenCL kernel
-takes the slide unchanged: `process_cl()` passes it the scaled coefficients and the sign folded into
+takes the slide unchanged: `process_cl()` passes it the coefficients and the sign folded into
 `exposure` and `black`.
 
 Most of the wands carry over without a line changed. The single neutral and the neutral pair set the same
@@ -534,6 +685,29 @@ corrected density in every channel, which is neutral in either direction. The bl
 the pixel transparent in all three channels, which is the white of a slide. Only the veil and exposure wands
 have a slide branch. The veil's picker compares the channels on the opposite scale, so that it finds the
 pixel the slide shows dark. The exposure picker reads the brightest point instead of the densest.
+
+**The print wand on a slide shown without a print.** *On top of `5d562f394f`, 2026-12-09.*
+The wand sets the veil first, as its own picker sets it in that picker's area (`_slide_veil()`, which the veil
+picker calls too). Then it sets the exposure and the contrast with the aims of the Cibachrome wand (below), in
+`_auto_print_without_paper()`, as a negative's ("Black, then exposure, then grade" above). The white is the brightest point of the area, each channel's clearest value,
+shown at 90 %. The grey is `DT_SLIDE_GREY_ABOVE_WHITE` = 0.75 D denser in each channel, shown at 18 %. Both aims
+are taken before the roll-off, in the channel that shows the white lightest through the film's dyes. The slide
+shows `(exposure · u)^contrast`, `u = (10^corrected − veil) / (1 − veil)`, then `10^-(M · D)`. Because the rows of
+`M` sum to 1, a channel shows `log10 = contrast · (log10(exposure) − e)`, where `e` is `-log10(u)` taken through
+`M`. The white and the grey thus give two equations, linear in contrast and in `contrast · log10(exposure)`, which
+are solved as a negative's wand without a paper solves them. The saturation goes to 0.
+
+Replayed in Python against `process()`'s pixel path, with Velvia under the Scanlight and without a film, roll-off
+at 100 % and 90 %, three white/dark pairs (white 0.2–0.92, darkest 0.0004–0.02): the white shows at 0.9000 and
+the grey at 0.1800 in the deciding channel. The contrast found lies between 0.907 and 0.937 from a starting
+contrast of 1: the films put the grey 0.75 D above the white, while 90 % / 18 % is 0.70 D apart.
+The measurements in this paragraph were taken in a first version, `_auto_print_slide()`, whose veil aimed for the
+root of `NEGADOCTOR_SLIDE_FLOOR` at the contrast of the moment, before the veil was made independent of the
+contrast. **The veil then depended on the contrast the slide had before the click.** From a contrast of 1, the slide preset's, a second click moves the
+contrast by 0.001–0.003 and the exposure by less than 0.001 EV. From a contrast of 3, the floor's root, 0.1, is
+above the darkest point's light: the veil goes to −0.10 to −0.11 and the darkest point shows at 0.064–0.092, a
+grey; a second click moves the contrast by 0.28–0.68. From 0.25, the veil takes all the light of the darkest point,
+which shows at 0.
 
 Measured with `ansel-cli` on a synthetic float TIFF of known transmittances, rendered to linear Rec. 2020:
 against the identity setting, a red layer contrast of 2 squares the red (0.21404 → 0.04581). A green black
@@ -577,8 +751,8 @@ also prints on a paper (below), and the film is needed for that too, so the two 
 field gives version 3 a third size, which `legacy_params()` cannot tell from the other two: it is not given the
 blob's size. Version 3 had not shipped, so the blobs with the paper and the print but not the film are read as
 the version 3 from before the paper: they lose their paper and print. On the slide the film's matrix takes the
-place of the paper's dyes alone (`d->dyes`), after the contrast. The exposure wand aims the brightest channel shown
-through them at 0.96. Because the rows sum to 1, the exposure scales all three channels alike.
+place of the paper's dyes alone (`d->dyes`), after the contrast. The exposure picker aims the brightest channel shown
+through them at 90 %, before the roll-off, as the print wand aims its white. Because the rows sum to 1, the exposure scales all three channels alike.
 
 Measured with `ansel-cli` on the synthetic TIFF, CPU and OpenCL:
 - contrast 1 renders bit for bit as the slide did before it had a contrast;
@@ -607,7 +781,7 @@ gives the identity for none, a MULTIGRADE paper and a paper this build does not 
 curves, `_paper_curve`, with `dt_print_paper_curve()`, which gives the flat curve at 0 D for the same, and the
 constants of how a paper is exposed at a grade: `DT_PRINT_LOG_EXPOSURE_PER_GRADE`, its grey density,
 exposure, white and speed point, the black without a paper, `DT_SLIDE_GRADE` and
-`DT_CIBACHROME_MASK`. `NEGADOCTOR_SLIDE_FLOOR`, the veil wand's aim, `NEGADOCTOR_PAPER_FLOOR`, the
+`DT_CIBACHROME_MASK`. `NEGADOCTOR_SLIDE_FLOOR`, the light the veil leaves a slide's darkest point, `NEGADOCTOR_PAPER_FLOOR`, the
 saturation's bound, and `_rec2020_to_xyz_d50` stay in `negadoctor.c`: they describe no film and no paper. The
 library's names do not name the module: `dt_slide_film_*`, `dt_scan_lightsource_*`, `dt_print_paper_*`, `DT_PRINT_*`,
 `DT_SLIDE_*` and `DT_CIBACHROME_MASK`; `dt_film_*` is taken, by the film rolls of `src/common/film.h`. The
@@ -744,13 +918,13 @@ exposure is `x_white + contrast · (P · D + log10(exposure))`. Here `D` is the 
 film's matrix to the paper's layers (below), and `x_white` the log exposure at which the paper prints 90 %, so the
 slide's white prints at the paper's white. The curve falls with the exposure: its CDFs have negative widths, and
 `_paper_log_exposure()` finds which way the curve goes before bisecting. The veil and exposure wands take the
-paper's branch, and so does the print wand, which a slide has only printed: `_paper_at_grade()` gives the slide's
+paper's branch, and so does the print wand: `_paper_at_grade()` gives the slide's
 log exposure for a contrast and an exposure as it gives a negative's paper for a grade, so the wand's bisections run
 unchanged. Its white is the brightest point of its area, each channel's clearest value, taken as a 90 % white, and
 its grey the density `DT_SLIDE_GREY_ABOVE_WHITE` = 0.75 above it in each channel: where a normally
 exposed slide shows the scene's mid grey, 18 % (below). The Cineon aims a negative's wand takes are densities of a
-normally exposed negative, which a slide is not. It sets the veil first, as its picker does, and the saturation to
-0, as on a negative's paper.
+normally exposed negative, which a slide is not. It sets the veil first, as its picker does, from the paper's D max,
+and the saturation to 0, as on a negative's paper.
 
 **The slide's grey, from the films' data sheets.** *On top of `51185caa90`, 2026-12-07.* The wand first took the
 grey at `log10(0.90 / 0.18)` = 0.70 above the white, the density the slide shows at 18 % when it shows its white
@@ -785,7 +959,8 @@ asked for the exposure to be set again after each change of contrast. Measured o
 0.907 (luminance) at contrast 1 print at 0.944 / 0.794 at contrasts 0.75 / 1.5 before, +0.06 / −0.19 EV, and
 at 0.908 / 0.901 after. At contrast 1, or at an exposure of 0 EV, the print is bit for bit as before, and so is a
 slide without a print, whose exposure already came before the contrast, inside its power: there the pixels at
-0.890 print at 0.914 / 0.848, as a negative's print without a paper turns about 1 rather than 0.90. CPU and
+0.890 print at 0.914 / 0.848, as a negative's print without a paper turned about 1 rather than 0.90. In v2 both now
+turn about the white ("Black, then exposure, then grade" above). CPU and
 OpenCL agree within 1.1e-4.
 
 It is approximate because Ilford publishes Classic's dyes, but not its curve:
@@ -1061,8 +1236,9 @@ The fourth tab, *dodge and burn*, does what a hand or a card does under the enla
 part of the print gets, and nothing else. `src/iop/negadoctor/dodge.c` holds it, its map and its panel;
 `negadoctor.c` only reads the map.
 
-**The model.** Each shape multiplies the light of its area by `k_c = 2^±EV · 10^-filter_c`, + to burn, − to
-dodge, `filter_c` the density of a color filter held over it on layer `c` (cyan on the red-sensitive layer,
+**The model.** Each shape multiplies the light of its area by `k_c = 2^EV · 10^-filter_c`: a positive strength
+burns, a negative one dodges. The slider runs from −3 to +3 EV, its soft range from −2 to +2, and a new shape takes
++0.5, a burn; there is no dodge or burn button. `filter_c` is the density of a color filter held over it on layer `c` (cyan on the red-sensitive layer,
 magenta on the green, yellow on the blue), set in CC (10 CC = 0.10 D) or as a hue and a density. Shapes add
 their light, `F_c = 1 + Σ opacity · mask · (k_c − 1)`, as two hands do over the same paper, the feathered
 edges included; a hand never takes all the light away, `F_c ≥ 10^-3`. The map holds `log10 F_c`.
@@ -1075,11 +1251,12 @@ lowered by 1 EV in its area:
   being 1 — and with the opposite sign, the exposure slider lightening the print;
 - on Cibachrome, `x_c` moves by `contrast · log10 F_c`, as the exposure moves it there;
 - without a paper (a black and white negative, a color negative through the dyes alone or neither, a slide
-  shown), the corrected density moves by `log10 F_c` before the print, `−(exposure · 10^(corrected + log10 F)
-  + black)`: more light darkens a negative's print and lightens a slide.
+  shown), the corrected density moves by `shift_scale · log10 F_c` before the print, `−(exposure ·
+  10^(corrected + shift_scale · log10 F) + black)`, `shift_scale` being `1 / 2.046` on a v2 negative (above): the
+  shape multiplies the light through the film. More light darkens a negative's print and lightens a slide.
 
 An exposure module before negadoctor is not the same: it scales the scan's transmission, which the
-corrected density reads through `wb_high[c] / D_max`, a different factor in each channel — a color cast — and
+corrected density reads through `wb_high[c] / D_max` (`/ 2.046` in v2), a different factor in each channel — a color cast — and
 its pickers read the shifted scan.
 
 **The shapes.** They are drawn in the module's own mask group (`blend_params->mask_id`, as retouch does):
@@ -1140,10 +1317,10 @@ A soft burn greys the paper's white where the print's grade leaves it, and a har
 darkens the midtones. A print at grade 4 already gives the hard emulsion enough light to block the deep
 shadows, so a hard burn darkens them little: on a softer print it darkens them more.
 
-**A shape the params do not know yet takes the tool.** A shape drawn is committed to history with the forms
+**A shape the params do not know yet takes the settings below the shapes.** A shape drawn is committed to history with the forms
 before `post_history_commit()` runs, which is where the module's params take it in: the history item made by
-the drawing has no slot for it. The map, and the panel, give such a shape the tool's settings (`dodge.tool`,
-`dodge.ev`, `dodge.filter`), which are what it was drawn with, so the history item and the next one agree.
+the drawing has no slot for it. The map, and the panel, give such a shape those settings (`dodge.ev`,
+`dodge.filter`), which are what it was drawn with, so the history item and the next one agree.
 A slot whose shape left the group is ignored, and dropped at the next resync.
 
 **The panel.** Selecting a shape, in the list or on the image, loads its settings into the tool; a change
@@ -1151,7 +1328,12 @@ of the tool then goes to that shape only for the setting that changed (`shown` k
 showed). Starting to draw deselects it, so the tool sets the shapes about to be drawn. While a creation is
 armed, a tool setting is committed with `dt_dev_history_commit_item_from_gui()` (the sliders carry
 `"dt-masks-tool-setting"`), which keeps the creation armed. The canvas selection from the list goes through
-`dt_masks_gui_select_member()`, which blend_gui.c and the end of a creation session use too.
+`dt_masks_gui_select_member()`, which blend_gui.c and the end of a creation session use too. The end of a
+creation releases the shape buttons and selects the last shape drawn: `dt_masks_form_exit_creation()` selects it
+on the image and tells the module (`dt_masks_select_form()`), which selects it in the list. Showing or hiding the
+shapes (another tab, the edit button, a row of the list, the focus lost) first ends a creation of the module,
+`dt_masks_module_is_creating()`, through that same exit, since `dt_masks_set_edit_mode()` alone drops the creation
+and leaves its button pressed.
 
 **The map on the GPU.** The masks are rasterised on the CPU; `process_cl()` draws the map in a host buffer
 and uploads it, and the kernel reads it only when `dodged` is set. `tiling_callback()` counts the map and
@@ -1159,4 +1341,5 @@ one mask only when the group has shapes.
 
 **Stored params.** `dodge` is appended to version 3, which had not shipped: a version 3 blob without it is
 read by `legacy_params()` as one from before the paper, as the other two intermediate sizes are, and loses
-its paper.
+its paper. So is a blob of `5d562f394f`'s, whose dodge params still had a `tool` field before `ev` and in each
+shape: `legacy_params()` is not given the blob's size, so it cannot tell that layout from the others.

@@ -21,7 +21,7 @@
  * @brief negadoctor's dodge and burn: shapes drawn on the print that give their area more or less light
  * from the enlarger, and a color filter, as a hand under the enlarger does.
  *
- * @details Each shape multiplies the light of its area by 2^±EV and by the filter's transmission,
+ * @details Each shape multiplies the light of its area by 2^EV and by the filter's transmission,
  * 10^-density per layer. The shapes add up as light does, in linear exposure, weighted by their masks:
  * F = 1 + sum of mask × (factor - 1). The pipeline takes log10 F per layer as a shift of the paper's log
  * exposure, or F as a factor on the light through the negative without a paper.
@@ -45,29 +45,20 @@
 #define NEGADOCTOR_DODGE_SOFT_GRADE 2.0f
 #define NEGADOCTOR_DODGE_HARD_GRADE 8.0f
 
-// What a shape does to the light of its area
-typedef enum dt_iop_negadoctor_dodge_tool_t
-{
-  DT_NEGADOCTOR_DODGE = 0, // $DESCRIPTION: "dodge"
-  DT_NEGADOCTOR_BURN = 1   // $DESCRIPTION: "burn"
-} dt_iop_negadoctor_dodge_tool_t;
-
 // One shape of the module's mask group and what it does. A slot whose form_id is 0 is free.
 typedef struct dt_iop_negadoctor_dodge_shape_t
 {
   int form_id;
-  dt_iop_negadoctor_dodge_tool_t tool;
-  float ev;           // how much light the shape takes away or adds, in EV
+  float ev;           // in EV: positive adds light to the area (burn), negative takes some away (dodge)
   float filter[3];    // the filter's density on the red, green and blue layers: cyan, magenta, yellow
   gboolean own_grade; // whether the light goes through a grade of its own rather than the print's
   float grade;        // that grade, in the print's grade
 } dt_iop_negadoctor_dodge_shape_t;
 
-// The tool, which the next shape takes and the selected shape shows, then the shapes
+// The tool's settings, which the next shape takes and the selected shape shows, then the shapes
 typedef struct dt_iop_negadoctor_dodge_params_t
 {
-  dt_iop_negadoctor_dodge_tool_t tool; /* $DEFAULT: DT_NEGADOCTOR_BURN $DESCRIPTION: "tool" */
-  float ev;                            /* $MIN: 0.0 $MAX: 4.0 $DEFAULT: 0.5 $DESCRIPTION: "strength" */
+  float ev;                            /* $MIN: -3.0 $MAX: 3.0 $DEFAULT: 0.5 $DESCRIPTION: "strength" */
   float filter[3];                     /* $MIN: 0.0 $MAX: 1.5 $DEFAULT: 0.0 $DESCRIPTION: "filter" */
   gboolean own_grade;                  /* $DEFAULT: FALSE $DESCRIPTION: "split grade" */
   float grade;                         /* $MIN: 0.0 $MAX: 20.0 $DEFAULT: 4.0 $DESCRIPTION: "grade" */

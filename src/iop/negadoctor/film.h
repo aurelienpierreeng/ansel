@@ -38,7 +38,7 @@
 // the layers of the paper it prints on
 typedef enum dt_slide_film_t
 {
-  DT_SLIDE_FILM_NONE = 0,                   // $DESCRIPTION: "none"
+  DT_SLIDE_FILM_NONE = 0,                   // $DESCRIPTION: "None"
   DT_SLIDE_FILM_FUJICHROME_PROVIA_100F = 1, // $DESCRIPTION: "Fujichrome Provia 100F"
   DT_SLIDE_FILM_FUJICHROME_VELVIA_100 = 2,  // $DESCRIPTION: "Fujichrome Velvia 100"
   DT_SLIDE_FILM_KODAK_EKTACHROME_E100 = 3,  // $DESCRIPTION: "Kodak Ektachrome E100"
@@ -49,7 +49,7 @@ typedef enum dt_slide_film_t
 // for whose peaks its film's matrices are computed
 typedef enum dt_scan_lightsource_t
 {
-  DT_SCAN_LIGHTSOURCE_WHITE = 0,       // $DESCRIPTION: "white light"
+  DT_SCAN_LIGHTSOURCE_WHITE = 0,       // $DESCRIPTION: "White light"
   DT_SCAN_LIGHTSOURCE_SCANLIGHT = 1,   // $DESCRIPTION: "Scanlight RGB (665, 525, 455 nm)"
   DT_SCAN_LIGHTSOURCE_CSLITE_PLUS = 2, // $DESCRIPTION: "CineStill CS-LITE+ (626, 538, 460 nm)"
   DT_SCAN_LIGHTSOURCE_CUTENEW = 3      // $DESCRIPTION: "Cute New Design RGB (650, 540, 450 nm)"
@@ -61,7 +61,7 @@ typedef enum dt_scan_lightsource_t
 typedef enum dt_print_paper_t
 {
   DT_PRINT_PAPER_NONE = 0,
-  DT_PRINT_PAPER_GENERIC = 9,                   // $DESCRIPTION: "generic paper"
+  DT_PRINT_PAPER_GENERIC = 9,                   // $DESCRIPTION: "Generic paper"
   DT_PRINT_PAPER_FUJICOLOR_CRYSTAL_ARCHIVE = 3, // $DESCRIPTION: "Fujicolor Crystal Archive"
   DT_PRINT_PAPER_KODAK_EKTACOLOR_EDGE = 8,      // $DESCRIPTION: "Kodak Ektacolor Edge"
   DT_PRINT_PAPER_KODAK_ENDURA_PREMIER = 1,      // $DESCRIPTION: "Kodak Endura Premier"
@@ -88,16 +88,20 @@ typedef enum dt_print_paper_t
 // The clear film, 0.82 to 0.93 under the grey, is not a 90 % white. doc/negadoctor.md has the table.
 #define DT_SLIDE_GREY_ABOVE_WHITE 0.75f
 
+// v2 reads a negative's densities on the scale of Cineon's D max: the corrected density is -1 at 2.046 D above the
+// film base, whatever the film's own D max, and a paper reads it back as that density.
+#define DT_PRINT_REFERENCE_D_MAX 2.046f
+
 // The log exposure of the paper from the corrected density D:
 //   x = grade · K · (D - D_grey) - grade / 4 · log10(exposure / E_0) + (1 - grade / 4) · x_white
-// Grade 4 at the default D max prints one film density as one log exposure, as an enlarger does: K = 2.046 / 4.
+// Grade 4 prints one density of the film as one log exposure, as an enlarger does: K = 2.046 / 4.
 // D_grey is the corrected density the default settings print at mid grey without a paper,
 // log10(1 + 0.0755 - 0.18^(1/4) / 0.9245), and E_0 the default exposure, so that at grade 4 a paper prints it at mid
 // grey too. x_white is the log exposure at which the paper prints the white, 90 %: the density printed there does
 // not depend on the grade, which turns the contrast about the white, as it does without a paper. The exposure
 // moves the film's densities before the grade, as it does without a paper too: a larger one prints lighter, by
 // one log exposure per log10 at grade 4.
-#define DT_PRINT_LOG_EXPOSURE_PER_GRADE (2.046f / 4.0f)
+#define DT_PRINT_LOG_EXPOSURE_PER_GRADE (DT_PRINT_REFERENCE_D_MAX / 4.0f)
 #define DT_PRINT_GREY_DENSITY -0.4306835f
 #define DT_PRINT_EXPOSURE 0.9245f
 #define DT_PRINT_WHITE 0.90f

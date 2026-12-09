@@ -103,25 +103,33 @@ static const dt_colormatrix_t _rec2020_to_xyz_d50 = { { 0.6735155f, 0.1656973f, 
 typedef enum dt_iop_negadoctor_filmstock_t
 {
   // What kind of emulsion are we working on ?
-  DT_FILMSTOCK_NB = 0,   // $DESCRIPTION: "black and white negative"
-  DT_FILMSTOCK_COLOR = 1, // $DESCRIPTION: "color negative"
-  DT_FILMSTOCK_SLIDE = 2  // $DESCRIPTION: "color slide (no inversion)"
+  DT_FILMSTOCK_NB = 0,   // $DESCRIPTION: "Black and white negative"
+  DT_FILMSTOCK_COLOR = 1, // $DESCRIPTION: "Color negative"
+  DT_FILMSTOCK_SLIDE = 2, // $DESCRIPTION: "Color slide (no inversion)"
+  DT_FILMSTOCK_DIGITAL = 3 // $DESCRIPTION: "Digital image (virtual negative)"
 } dt_iop_negadoctor_filmstock_t;
+
+// A digital image printed as the color negative it would have made, on Cineon's aims: a negative of gamma 0.615,
+// 0.43 D between the mid grey and the diffuse white at 90 %, its mid grey 0.75 D above the film base (codes 470
+// and 95). Its transmission over the base is 10^-0.75 · (E / 0.18)^-0.615, E the image's linear value.
+#define NEGADOCTOR_DIGITAL_GAMMA 0.6152f
+#define NEGADOCTOR_DIGITAL_GREY 0.18f
+#define NEGADOCTOR_DIGITAL_GREY_DENSITY 0.75f
 
 // How the shadows color cast moves the black point of each channel
 typedef enum dt_iop_negadoctor_version_t
 {
-  DT_NEGADOCTOR_V1 = 0, // $DESCRIPTION: "v1 (shadows scale the bias)"
-  DT_NEGADOCTOR_V2 = 1  // $DESCRIPTION: "v2 (a black point per channel)"
+  DT_NEGADOCTOR_V1 = 0, // $DESCRIPTION: "V1 (shadows scale the bias)"
+  DT_NEGADOCTOR_V2 = 1  // $DESCRIPTION: "V2 (a black point per channel)"
 } dt_iop_negadoctor_version_t;
 
 // How v2 prints a color negative: as the working RGB's primaries, its grade a power; the same print shown through a
 // paper's dyes alone; or through the paper's curve and its dyes.
 typedef enum dt_iop_negadoctor_print_t
 {
-  DT_NEGADOCTOR_PRINT_NONE = 0,      // $DESCRIPTION: "none (working RGB primaries)"
-  DT_NEGADOCTOR_PRINT_PRIMARIES = 1, // $DESCRIPTION: "paper primaries only"
-  DT_NEGADOCTOR_PRINT_PAPER = 2      // $DESCRIPTION: "full paper profile"
+  DT_NEGADOCTOR_PRINT_NONE = 0,      // $DESCRIPTION: "None (working RGB primaries)"
+  DT_NEGADOCTOR_PRINT_PRIMARIES = 1, // $DESCRIPTION: "Paper primaries only"
+  DT_NEGADOCTOR_PRINT_PAPER = 2      // $DESCRIPTION: "Full paper profile"
 } dt_iop_negadoctor_print_t;
 
 typedef struct dt_iop_negadoctor_params_t
@@ -149,7 +157,7 @@ typedef struct dt_iop_negadoctor_params_t
                                                $MIN: -5.0 $MAX: 5.0 $DEFAULT: 0.9245 $DESCRIPTION: "print exposure adjustment" */
   dt_iop_negadoctor_version_t version;      /* $DEFAULT: DT_NEGADOCTOR_V2 $DESCRIPTION: "version" */
   float black_point[4];                     /* v2 density of the blacks above the film base in each channel, as a fraction
-                                               of D max: the bias and the shadows color cast in one
+                                               of Cineon's D max, 2.046 D: the bias and the shadows color cast in one
                                                $MIN: -1.0 $MAX: 1.0 $DEFAULT: 0.0 */
   dt_print_paper_t paper;                   /* v2 color negative: the paper whose dyes show the print; a slide:
                                                Ilfochrome Classic to print it on, none for any other value; v2
@@ -172,13 +180,14 @@ typedef struct dt_iop_negadoctor_params_t
 typedef struct dt_iop_negadoctor_data_t
 {
   // the density, corrected
+  float input_power;                      // the scan from the input, gain · input^power: 1 and 1 on a film, a
+  float input_gain;                       //   digital image's virtual negative otherwise
   dt_aligned_pixel_t Dmin;                // color of film substrate
   dt_aligned_pixel_t wb_high;             // white balance RGB coeffs / Dmax
   dt_aligned_pixel_t offset;              // inversion offset
-  float density_scale;                    // 1 on a negative; D max on a slide, whose densities print unscaled
 
   // the print without a paper
-  float exposure;                         // the print, -(exposure · 10^(density_scale · corrected) + black): the
+  float exposure;                         // the print, -(exposure · 10^corrected + black): the
   float black;                            //   negative's, or the slide's light, made negative
   float gamma;                            // display gamma
   float color_gamma;                      // power of the channels' ratios to the luminance, gamma unless v2
@@ -206,11 +215,11 @@ typedef struct dt_iop_negadoctor_data_t
   float paper_white_gap;                  // on a MULTIGRADE paper, how far the filter's white is from filter 2's
   float paper_grade;                      // the grade the paper's log exposure takes: the print's, or 4 on a
                                           //   MULTIGRADE paper, whose filter gives the contrast
-  float film_density;                     // the film's density per corrected density, D max over the white balance
   float paper_saturation;                 // the channels' densities from the neutral's, 1 + the v2 saturation
   float paper_black;                      // the veil added to the print, as a share of its white
 
   // dodge and burn
+  float shift_scale;                      // without a paper, the corrected density per log10 of the light they give
   float dodge_scale;                      // on a paper, its log exposure from log10 of the light dodge and burn
                                           //   give a layer: as the print exposure moves it
   float grade;                            // the print's grade, which a shape's own grade is told from
@@ -237,6 +246,7 @@ typedef struct dt_iop_negadoctor_gui_data_t
   GtkWidget *lightsource; // the light a slide is scanned under
   GtkWidget *film;        // the film of a slide scanned under RGB LEDs
   GtkWidget *Dmin_section; // a negative's film base, or the bare light a slide's densities are read from
+  GtkWidget *Dmin_row;     // its swatch and picker
   GtkWidget *light_section;
   GtkWidget *Dmin_picker;
   GtkWidget *Dmin_sampler;
@@ -459,11 +469,58 @@ int legacy_params(dt_iop_module_t *self, const void *const old_params, const int
  * What the params print: the film, the paper and the way through them
  * ------------------------------------------------------------------------------------------------------------ */
 
-// The density each channel prints at the paper black, as a fraction of D max: in v1 the bias, which the
-// shadows color cast scales; in v2 one black point per channel, which holds both.
+// Whether the input is a digital image, which the module prints as the color negative it would have made
+static inline gboolean _digital(const dt_iop_negadoctor_params_t *const p)
+{
+  return p->film_stock == DT_FILMSTOCK_DIGITAL;
+}
+
+// The contrast of layer c: a digital image's virtual negative has the same in all three, whatever the hidden
+// sliders hold
+static inline float _layer_contrast(const dt_iop_negadoctor_params_t *const p, const int c)
+{
+  return (_digital(p) && c < 3) ? 1.0f : p->wb_high[c];
+}
+
+// The density each channel prints at the paper black, as a fraction of _black_point_unit(): in v1 the bias, which
+// the shadows color cast scales; in v2 one black point per channel, which holds both.
 static inline float _black_point(const dt_iop_negadoctor_params_t *const p, const int c)
 {
   return (p->version == DT_NEGADOCTOR_V1) ? p->offset * p->wb_low[c] : p->black_point[c];
+}
+
+// The density the black points are fractions of, and the densities are read in. v1's print of a negative divides
+// the densities by the film's D max, which sets its contrast. Anything else reads them on the scale of Cineon's
+// D max, which the papers' contrasts are written in, and the film's D max has no part in it.
+static inline float _black_point_unit(const dt_iop_negadoctor_params_t *const p)
+{
+  return (p->version == DT_NEGADOCTOR_V1 && p->film_stock != DT_FILMSTOCK_SLIDE) ? p->D_max
+                                                                               : DT_PRINT_REFERENCE_D_MAX;
+}
+
+// What the corrected density is counted in, in that unit: a slide shows its densities as they are, a negative is
+// printed from the fractions
+static inline float _print_density_scale(const dt_iop_negadoctor_params_t *const p)
+{
+  return (p->film_stock == DT_FILMSTOCK_SLIDE) ? _black_point_unit(p) : 1.0f;
+}
+
+// Whether the module prints a color negative: a scanned one, or a digital image's virtual one
+static inline gboolean _color_negative(const dt_iop_negadoctor_params_t *const p)
+{
+  return p->film_stock == DT_FILMSTOCK_COLOR || _digital(p);
+}
+
+// The picked values of the scan's clearest and densest points in each channel: a digital image's virtual negative
+// is densest where the image is lightest
+static inline const float *_picked_clearest(const dt_iop_module_t *const self, const dt_iop_negadoctor_params_t *const p)
+{
+  return _digital(p) ? self->picked_color_min : self->picked_color_max;
+}
+
+static inline const float *_picked_densest(const dt_iop_module_t *const self, const dt_iop_negadoctor_params_t *const p)
+{
+  return _digital(p) ? self->picked_color_max : self->picked_color_min;
 }
 
 // Whether the paper field holds a negative's paper, and not none or the paper a slide prints on
@@ -475,7 +532,7 @@ static inline gboolean _is_paper(const dt_print_paper_t paper)
 // Whether v2 shows this color negative through a paper's dyes
 static inline gboolean _paper_dyes(const dt_iop_negadoctor_params_t *const p)
 {
-  return p->version == DT_NEGADOCTOR_V2 && p->film_stock == DT_FILMSTOCK_COLOR && p->print != DT_NEGADOCTOR_PRINT_NONE
+  return p->version == DT_NEGADOCTOR_V2 && _color_negative(p) && p->print != DT_NEGADOCTOR_PRINT_NONE
          && _is_paper(p->paper);
 }
 
@@ -588,8 +645,8 @@ static void _paper_at_grade(dt_iop_negadoctor_data_t *const d, const float grade
   }
 
   // A MULTIGRADE paper takes the grade as a filter, which changes its curve and not the contrast of its log
-  // exposure: the film prints one density as one log exposure, as an enlarger does whatever its D max, and the
-  // filter gives the contrast. Each filter's log exposure moves by the gap between its white and filter 2's, so the
+  // exposure: the film prints one density, white balance included, as one log exposure, as an enlarger does, and
+  // the filter gives the contrast. Each filter's log exposure moves by the gap between its white and filter 2's, so the
   // grade turns the print about the white as on the other papers: the white a filter prints at 90 % prints there
   // through every filter. Its emulsions take the filter's green and blue light in their own proportions:
   // emulsion[0] holds each one's share of green, emulsion[1] the contrast, exposure and scale of its log exposure.
@@ -605,7 +662,7 @@ static void _paper_at_grade(dt_iop_negadoctor_data_t *const d, const float grade
   d->paper_grade = 4.0f;
   d->paper_white = normal_white;
   d->paper_white_gap = _paper_log_exposure(d, -log10f(DT_PRINT_WHITE)) - normal_white;
-  d->paper_contrast = d->film_density;
+  d->paper_contrast = DT_PRINT_REFERENCE_D_MAX;
   d->paper_exposure = _paper_offset(d->paper_white, d->paper_grade, d->paper_contrast, exposure) + d->paper_white_gap;
   d->dodge_scale = 0.25f * d->paper_grade;
 
@@ -622,35 +679,69 @@ static void _paper_at_grade(dt_iop_negadoctor_data_t *const d, const float grade
  * The coefficients
  * ------------------------------------------------------------------------------------------------------------ */
 
+// Kodak's Cineon aims: mid grey at code 470 prints at 18 % reflectance, diffuse white at code 685 at 90 %,
+// 215 codes of 0.002 D above it.
+#define NEGADOCTOR_GREY_PRINT 0.18f
+#define NEGADOCTOR_WHITE_PRINT 0.90f
+#define NEGADOCTOR_WHITE_ABOVE_GREY 0.43f
+
+// The print value before the paper gloss that the gloss turns into `print`, which must be below 1.
+static inline float _unglossed(const float print, const float soft_clip)
+{
+  return (print > soft_clip) ? soft_clip - (1.0f - soft_clip) * logf(1.0f - (print - soft_clip) / (1.0f - soft_clip))
+                             : print;
+}
+
+// log10 of the factor v2 puts on the light of a print without a paper, at the grade `gamma` as process() raises
+// to it, so that the grade turns the print about the white the wand and the exposure picker aim at, as on a paper,
+// and not about 1: the print is w · (light / w^(1/normal))^gamma, w that white before the gloss and normal the papers'
+// normal grade, at which the factor is 1. The exposure that shows a white at w then shows it there at every grade,
+// and the grade only moves what is darker or lighter. v1 keeps the print light^gamma.
+static inline float _log_pivot(const dt_iop_negadoctor_params_t *const p, const float gamma)
+{
+  if(p->version != DT_NEGADOCTOR_V2 || _paper_mode(p)) return 0.0f;
+  const float normal = (p->film_stock == DT_FILMSTOCK_SLIDE) ? 1.0f : DT_SLIDE_GRADE;
+  return log10f(_unglossed(NEGADOCTOR_WHITE_PRINT, p->soft_clip)) * (1.0f / gamma - 1.0f / normal);
+}
+
+
 // The coefficients process() applies. The pickers solve against these same ones, so what they set is what
 // the image shows.
 static void _data_from_params(const dt_iop_negadoctor_params_t *const p, dt_iop_negadoctor_data_t *const d)
 {
+  // the densities as fractions of their unit, wb_high[c] · (black_point[c] − D / unit), counted in D on a slide
+  const gboolean slide = (p->film_stock == DT_FILMSTOCK_SLIDE);
+  const gboolean v2 = (p->version == DT_NEGADOCTOR_V2);
+  const float density_scale = _print_density_scale(p);
+
   // keep WB_high even in B&W mode to apply sepia or warm tone look
-  // but premultiply it aheard with Dmax to spare one div per pixel
-  for(size_t c = 0; c < 4; c++) d->wb_high[c] = p->wb_high[c] / p->D_max;
+  // but premultiply it aheard with the unit to spare one div per pixel
+  for(size_t c = 0; c < 4; c++) d->wb_high[c] = _layer_contrast(p, c) / _black_point_unit(p) * density_scale;
 
-  for(size_t c = 0; c < 4; c++) d->offset[c] = p->wb_high[c] * _black_point(p, c);
+  for(size_t c = 0; c < 4; c++) d->offset[c] = _layer_contrast(p, c) * _black_point(p, c) * density_scale;
 
-  // ensure we use a monochrome Dmin for B&W film
+  // ensure we use a monochrome Dmin for B&W film; a digital image's virtual negative is read over its own base
   for(size_t c = 0; c < 4; c++)
   {
     const size_t mono = (p->film_stock == DT_FILMSTOCK_NB) ? 0 : c;
-    d->Dmin[c] = p->Dmin[mono];
+    d->Dmin[c] = _digital(p) ? 1.0f : p->Dmin[mono];
   }
+  d->input_power = _digital(p) ? -NEGADOCTOR_DIGITAL_GAMMA : 1.0f;
+  d->input_gain = _digital(p) ? powf(10.0f, -NEGADOCTOR_DIGITAL_GREY_DENSITY)
+                                    * powf(NEGADOCTOR_DIGITAL_GREY, NEGADOCTOR_DIGITAL_GAMMA)
+                              : 1.0f;
 
   // The print, rewritten for FMA as -(exposure · 10^corrected + black). A slide is viewed, not printed: it shows
-  // the light through it, exposure · 10^-D, its densities unscaled, so D max drops out and the black points are
-  // the densities shown at white. Its black takes a veil off that light and keeps the white. Its contrast, the
+  // the light through it, exposure · 10^-D, its black points the densities shown at white. Its black takes a veil off that light and keeps the white. Its contrast, the
   // grade over the normal one, raises that light to its power: it scales the densities about the white.
-  const gboolean slide = (p->film_stock == DT_FILMSTOCK_SLIDE);
-  const float light = p->exposure / (1.0f - p->black);
-  d->exposure = slide ? -light : p->exposure;
-  d->black = slide ? light * p->black : -p->exposure * (1.0f + p->black);
-  d->density_scale = slide ? p->D_max : 1.0f;
   // grades below 1 are a MULTIGRADE paper's filters below 00; without one, grade 1 is the softest
   const float grade = (_multigrade(p) != DT_NEGADOCTOR_MULTIGRADE_NONE) ? p->gamma : fmaxf(p->gamma, 1.0f);
   d->gamma = slide ? grade / DT_SLIDE_GRADE : grade;
+  // in v2 without a paper, the grade turns the print about the white (_log_pivot())
+  const float exposure = p->exposure * powf(10.0f, _log_pivot(p, d->gamma));
+  const float light = exposure / (1.0f - p->black);
+  d->exposure = slide ? -light : exposure;
+  d->black = slide ? light * p->black : -exposure * (1.0f + p->black);
 
   // highlights soft clip
   d->soft_clip = p->soft_clip;
@@ -665,6 +756,9 @@ static void _data_from_params(const dt_iop_negadoctor_params_t *const p, dt_iop_
   // A slide's film dyes take the paper's dyes' place, after its contrast; a slide printed takes the paper's, its
   // film taking the scan to the paper's layers first, both computed for the light it is scanned under.
   d->paper = _paper_mode(p);
+  // Dodge and burn multiplies the light: on a paper, its log exposure takes it; without one, it moves the corrected
+  // density, on the scale v2 reads a negative's
+  d->shift_scale = (d->paper || slide || !v2) ? 1.0f : 1.0f / DT_PRINT_REFERENCE_D_MAX;
   d->dyes = (_paper_dyes(p) && !d->paper) || _slide_dyes(p);
   d->slide_print = _slide_print(p);
   d->multigrade = _multigrade(p);
@@ -696,7 +790,6 @@ static void _data_from_params(const dt_iop_negadoctor_params_t *const p, dt_iop_
   d->paper_center[3] = 0.0f;
   d->paper_scale[3] = 1.0f;
   d->paper_white = d->paper ? _paper_log_exposure(d, -log10f(DT_PRINT_WHITE)) : 0.0f;
-  d->film_density = p->D_max / fmaxf(p->wb_high[1], 1e-6f);
   _paper_at_grade(d, grade, p->exposure);
   d->paper_saturation = 1.0f + p->offset;
   d->paper_black = p->black;
@@ -744,7 +837,7 @@ static void _data_from_params(const dt_iop_negadoctor_params_t *const p, dt_iop_
     else
     {
       emulsion[0] = ratio * d->gamma;
-      emulsion[1] = lit;
+      emulsion[1] = d->shift_scale * lit;
       emulsion[2] = 0.0f;
     }
   }
@@ -761,10 +854,17 @@ void commit_params(dt_iop_module_t *self, dt_iop_params_t *p1, dt_dev_pixelpipe_
  * The pixels: what process() and process_cl() compute, and the pickers solve against
  * ------------------------------------------------------------------------------------------------------------ */
 
+// The scan of input value v: v itself on a film, threshold to -32 EV, and a digital image's virtual negative
+static inline float _scan_value(const dt_iop_negadoctor_data_t *const d, const float v)
+{
+  const float clamped = fmaxf(v, THRESHOLD);
+  return (d->input_power == 1.0f) ? clamped : d->input_gain * powf(clamped, d->input_power);
+}
+
 // The corrected density process() gives value v in channel c
 static inline float _corrected_density(const dt_iop_negadoctor_data_t *const d, const int c, const float v)
 {
-  return d->wb_high[c] * -log10f(d->Dmin[c] / fmaxf(v, THRESHOLD)) + d->offset[c];
+  return d->wb_high[c] * -log10f(d->Dmin[c] / _scan_value(d, v)) + d->offset[c];
 }
 
 // The density the two emulsions of a paper print together, log10 of the factors on their light ls and lh. On a
@@ -923,14 +1023,6 @@ int process(struct dt_iop_module_t *const self, const dt_dev_pixelpipe_t *const 
   _paper_to_work(pipe, to_work);
   const gboolean paper = d->paper;
   const gboolean dyes = d->dyes;
-  // the pickers read the corrected density at a negative's scale, the slide prints it at its own
-  dt_aligned_pixel_t wb_high;
-  dt_aligned_pixel_t offset;
-  for(int c = 0; c < 4; c++)
-  {
-    wb_high[c] = d->density_scale * d->wb_high[c];
-    offset[c] = d->density_scale * d->offset[c];
-  }
 
   __OMP_FOR_SIMD__(aligned(in, out:64))
   for(size_t k = 0; k < 4 * npixels; k += 4)
@@ -944,16 +1036,17 @@ int process(struct dt_iop_module_t *const self, const dt_dev_pixelpipe_t *const 
     for(size_t c = 0; c < 4; c++)
     {
       // Convert transmission to density using Dmin as a fulcrum
-      const float density = - log10f(Dmin[c] / fmaxf(pix_in[c], THRESHOLD)); // threshold to -32 EV
+      const float density = - log10f(Dmin[c] / _scan_value(d, pix_in[c]));
 
       // Correct density in log space
-      corrected_de[c] = wb_high[c] * density + offset[c];
-      shift[c] = dodged ? pix_out[c] : 0.0f;
+      corrected_de[c] = d->wb_high[c] * density + d->offset[c];
+      shift[c] = dodged ? d->shift_scale * pix_out[c] : 0.0f;
     }
     const float *const shift_hard = IS_NULL_PTR(shift_hard_map) ? NULL : shift_hard_map + k;
     // without a paper, split-grade gives the light of the print's grade here
     if(!paper && !IS_NULL_PTR(shift_hard))
-      for(size_t c = 0; c < 3; c++) shift[c] = _split_shift(d, FALSE, corrected_de[c], shift[c], shift_hard[c]);
+      for(size_t c = 0; c < 3; c++)
+        shift[c] = _split_shift(d, FALSE, corrected_de[c], shift[c], d->shift_scale * shift_hard[c]);
 
     dt_aligned_pixel_t print = { 0.0f, 0.0f, 0.0f, 0.0f };
     if(paper) _paper_print(d, corrected_de, shift, shift_hard, print);
@@ -1030,22 +1123,14 @@ int process_cl(struct dt_iop_module_t *const self, const dt_dev_pixelpipe_t *con
   // 2 on a MULTIGRADE paper, whose split-grade takes the green and the blue light
   const int paper = d->paper ? 1 + (d->multigrade != DT_NEGADOCTOR_MULTIGRADE_NONE) : 0;
   const int dyes = d->dyes;
-  // the pickers read the corrected density at a negative's scale, the slide prints it at its own
-  dt_aligned_pixel_t wb_high;
-  dt_aligned_pixel_t offset;
-  for(int c = 0; c < 4; c++)
-  {
-    wb_high[c] = d->density_scale * d->wb_high[c];
-    offset[c] = d->density_scale * d->offset[c];
-  }
 
   dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 0, sizeof(cl_mem), &dev_in);
   dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 1, sizeof(cl_mem), &dev_out);
   dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 2, sizeof(int), &width);
   dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 3, sizeof(int), &height);
   dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 4, 4 * sizeof(float), &d->Dmin);
-  dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 5, 4 * sizeof(float), &wb_high);
-  dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 6, 4 * sizeof(float), &offset);
+  dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 5, 4 * sizeof(float), &d->wb_high);
+  dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 6, 4 * sizeof(float), &d->offset);
   dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 7, sizeof(float), &d->exposure);
   dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 8, sizeof(float), &d->black);
   dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 9, sizeof(float), &d->gamma);
@@ -1109,6 +1194,9 @@ int process_cl(struct dt_iop_module_t *const self, const dt_dev_pixelpipe_t *con
   dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 35, sizeof(cl_mem), (dodged == 2) ? &dev_hard : &dev_in);
   dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 36, 4 * sizeof(float), d->emulsion[0]);
   dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 37, 4 * sizeof(float), d->emulsion[1]);
+  dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 38, sizeof(float), &d->shift_scale);
+  dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 39, sizeof(float), &d->input_power);
+  dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 40, sizeof(float), &d->input_gain);
 
   err = dt_opencl_enqueue_kernel_2d(devid, gd->kernel_negadoctor, sizes);
   dt_opencl_release_mem_object(dev_dodge);
@@ -1136,6 +1224,9 @@ void init(dt_iop_module_t *module)
 
 void init_presets(dt_iop_module_so_t *self)
 {
+  // what dodge and burn's tool starts from, as the params' defaults
+  const dt_iop_negadoctor_dodge_params_t dodge = { .ev = 0.5f, .grade = 4.0f };
+
   dt_iop_negadoctor_params_t tmp = (dt_iop_negadoctor_params_t){ .film_stock = DT_FILMSTOCK_COLOR,
                                                                  .Dmin = { 1.13f, 0.49f, 0.27f, 0.0f},
                                                                  .wb_high = { 1.0f, 1.0f, 1.0f, 0.0f },
@@ -1148,11 +1239,22 @@ void init_presets(dt_iop_module_so_t *self)
                                                                  .black = 0.0f,
                                                                  .version = DT_NEGADOCTOR_V2,
                                                                  .paper = DT_PRINT_PAPER_KODAK_ENDURA_PREMIER,
-                                                                 .print = DT_NEGADOCTOR_PRINT_PAPER };
+                                                                 .print = DT_NEGADOCTOR_PRINT_PAPER,
+                                                                 .dodge = dodge };
 
 
   dt_gui_presets_add_generic(_("color negative"), self->op,
                              self->version(), &tmp, sizeof(tmp), 1);
+
+  // a digital image, printed as the color negative it would have made: it has no film base to pick. On Kodak
+  // Endura Premier, this grade and exposure print a linear 0.18 at 18 % and 0.9 at 90 %, the Cineon aims, as
+  // the print wand does from that white.
+  dt_iop_negadoctor_params_t tmd = tmp;
+  tmd.film_stock = DT_FILMSTOCK_DIGITAL;
+  for(int c = 0; c < 3; c++) tmd.Dmin[c] = 1.0f;
+  tmd.gamma = 3.54f;
+  tmd.exposure = 1.119f;
+  dt_gui_presets_add_generic(_("digital image on a color paper"), self->op, self->version(), &tmd, sizeof(tmd), 1);
 
   dt_iop_negadoctor_params_t tmq = (dt_iop_negadoctor_params_t){ .film_stock = DT_FILMSTOCK_NB,
                                                                  .Dmin = { 1.0f, 1.0f, 1.0f, 0.0f},
@@ -1164,7 +1266,8 @@ void init_presets(dt_iop_module_so_t *self)
                                                                  .soft_clip = 0.75f,
                                                                  .exposure = 1.f,
                                                                  .black = 0.0755f,
-                                                                 .version = DT_NEGADOCTOR_V2 };
+                                                                 .version = DT_NEGADOCTOR_V2,
+                                                                 .dodge = dodge };
 
 
   dt_gui_presets_add_generic(_("black and white negative"), self->op,
@@ -1184,7 +1287,8 @@ void init_presets(dt_iop_module_so_t *self)
                                                                  .black = 0.0f,
                                                                  .version = DT_NEGADOCTOR_V2,
                                                                  .paper = DT_PRINT_PAPER_NONE,
-                                                                 .print = DT_NEGADOCTOR_PRINT_NONE };
+                                                                 .print = DT_NEGADOCTOR_PRINT_NONE,
+                                                                 .dodge = dodge };
 
   dt_gui_presets_add_generic(_("color slide"), self->op, self->version(), &tms, sizeof(tms), 1);
 }
@@ -1256,9 +1360,15 @@ static void toggle_stock_controls(dt_iop_module_t *const self)
   dt_iop_negadoctor_gui_data_t *const g = (dt_iop_negadoctor_gui_data_t *)dt_iop_gui_data(self);
   const dt_iop_negadoctor_params_t *const p = (dt_iop_negadoctor_params_t *)self->params;
 
-  // A slide's densities are read from the bare light, through no film, and a negative's from its film base
+  // A slide's densities are read from the bare light, through no film, and a negative's from its film base. A
+  // digital image's virtual negative has its own base.
   const gboolean slide = (p->film_stock == DT_FILMSTOCK_SLIDE);
-  gtk_widget_set_visible(g->Dmin_section, !slide);
+  gtk_widget_set_visible(g->Dmin_section, !slide && !_digital(p));
+  gtk_widget_set_visible(g->Dmin_row, !_digital(p));
+  gtk_widget_set_visible(g->Dmin_R, !_digital(p));
+  // its layers have the same contrast, and it is printed by v2 alone
+  gtk_widget_set_visible(g->layers.expander, !_digital(p));
+  gtk_widget_set_visible(g->version, !_digital(p));
   gtk_widget_set_visible(g->light_section, slide);
   const char *const tooltip = slide ? _("Adjust the color of the bare light, the light source seen through no film,\n"
                                         "which the slide's densities are read from.\n"
@@ -1286,23 +1396,26 @@ static void toggle_stock_controls(dt_iop_module_t *const self)
   }
   else
   {
-    // Show color controls
-    setup_color_variables(g, TRUE);
+    // Show color controls, but for a digital image, which has no film base
+    setup_color_variables(g, !_digital(p));
     dt_bauhaus_widget_set_label(g->Dmin_R, slide ? N_("bare light red") : N_("D min red component"));
     dt_bauhaus_widget_set_label(g->Dmin_G, slide ? N_("bare light green") : N_("D min green component"));
     dt_bauhaus_widget_set_label(g->Dmin_B, slide ? N_("bare light blue") : N_("D min blue component"));
   }
 
-  // A slide is not printed: no D max for it, its black points are the densities shown at white, its grade a
-  // contrast, and it has a light source and a paper to print on of its own
-  gtk_widget_set_visible(g->D_max_section, !slide);
-  gtk_widget_set_visible(g->D_max, !slide);
+  // Only v1's print of a negative reads D max. A slide is not printed: its black points are the densities shown at
+  // white, its grade a contrast, and it has a light source and a paper to print on of its own
+  const gboolean D_max = !slide && p->version == DT_NEGADOCTOR_V1;
+  gtk_widget_set_visible(g->D_max_section, D_max);
+  gtk_widget_set_visible(g->D_max, D_max);
   gtk_widget_set_visible(g->lightsource, slide);
   gtk_widget_set_visible(g->slide_paper, slide);
   // the print lists of the slide and of the black and white negative show the paper field as they read it
   dt_gui_freeze_begin();
-  if(!dt_bauhaus_combobox_set_from_value(g->slide_paper, p->paper)) dt_bauhaus_combobox_set(g->slide_paper, 0);
-  if(!dt_bauhaus_combobox_set_from_value(g->bw_paper, p->paper)) dt_bauhaus_combobox_set(g->bw_paper, 0);
+  if(!dt_bauhaus_combobox_set_from_value(g->slide_paper, p->paper))
+    dt_bauhaus_combobox_set_from_value(g->slide_paper, DT_PRINT_PAPER_NONE);
+  if(!dt_bauhaus_combobox_set_from_value(g->bw_paper, p->paper))
+    dt_bauhaus_combobox_set_from_value(g->bw_paper, DT_PRINT_PAPER_NONE);
   dt_bauhaus_combobox_set_from_value(g->paper, p->paper);
   dt_gui_freeze_end();
   dt_bauhaus_widget_set_label(g->gamma, slide ? N_("contrast") : N_("paper grade (gamma)"));
@@ -1312,11 +1425,11 @@ static void toggle_stock_controls(dt_iop_module_t *const self)
                                         "1 shows them as they are, more darkens and saturates\n"
                                         "the shadows and midtones, less flattens them.")
                                     : _("Select the grade of the virtual paper, which is actually\n"
-                                        "equivalent to applying a gamma. It compensates the film D max\n"
-                                        "and recovers the contrast. Use a high grade for high D max.\n"
+                                        "equivalent to applying a gamma. It recovers the contrast of\n"
+                                        "the print.\n"
                                         "\n"
                                         "On a paper, it scales the light the film lets through about\n"
-                                        "the white, as without a paper: at 4 with the default D max,\n"
+                                        "the white, as without a paper: at 4,\n"
                                         "the paper prints the film as an enlarger does, with its own contrast.\n"
                                         "\n"
                                         "On an Ilford Multigrade paper, it is the filter, 000 to 5."));
@@ -1331,8 +1444,12 @@ static void toggle_stock_controls(dt_iop_module_t *const self)
   dt_bauhaus_widget_set_label(g->saturation, slide ? N_("saturation") : N_("paper saturation"));
   dt_bauhaus_widget_set_label(g->soft_clip,
                               slide ? N_("highlights roll-off") : N_("paper gloss (specular highlights)"));
-  // a slide's brightest point is its clearest
-  dt_color_picker_set_extremes(g->exposure, slide ? DT_COLOR_PICKER_EXTREMES_MAX : DT_COLOR_PICKER_EXTREMES_MIN);
+  // a slide's brightest point is its clearest, and a digital image's its virtual negative's densest
+  const dt_iop_color_picker_extremes_t white = (slide || _digital(p)) ? DT_COLOR_PICKER_EXTREMES_MAX
+                                                                      : DT_COLOR_PICKER_EXTREMES_MIN;
+  dt_color_picker_set_extremes(g->exposure, white);
+  dt_color_picker_set_extremes(g->D_max, _digital(p) ? DT_COLOR_PICKER_EXTREMES_MAX : DT_COLOR_PICKER_EXTREMES_MIN);
+  dt_color_picker_set_extremes(g->offset, _digital(p) ? DT_COLOR_PICKER_EXTREMES_MIN : DT_COLOR_PICKER_EXTREMES_MAX);
   gtk_widget_set_tooltip_text(g->black_point_sampler,
                               slide ? _("Pick the whites from the image to set their level alone:\n"
                                         "the three white points move together, so that the pixel the slide\n"
@@ -1351,9 +1468,9 @@ static void _auto_print_tooltip_update(dt_iop_negadoctor_gui_data_t *const g,
 {
   if(_slide_print(p))
   {
-    const char *const slide = _("Set the veil, then the contrast and exposure from the slide settings:\n"
-                                "the veil as its own picker sets it, in that picker's area,\n"
-                                "the whole image if it was never used;\n"
+    const char *const slide = _("Set the veil, then the exposure and the contrast from the slide settings:\n"
+                                "the veil as its own picker sets it, which takes the paper's D max\n"
+                                "to the screen's black, whatever the image;\n"
                                 "then pick a white that should keep its detail, as for the exposure:\n"
                                 "the brightest point of the area prints as a white at 90 %\n"
                                 "and a density 0.75 D above it, where a normally exposed slide\n"
@@ -1366,10 +1483,28 @@ static void _auto_print_tooltip_update(dt_iop_negadoctor_gui_data_t *const g,
     return;
   }
 
+  if(p->film_stock == DT_FILMSTOCK_SLIDE)
+  {
+    const char *const shown = _("Set the veil, then the exposure and the contrast from the slide settings:\n"
+                                "the veil as its own picker sets it, in that picker's area,\n"
+                                "the whole image if it was never used;\n"
+                                "then pick a white that should keep its detail, as for the exposure:\n"
+                                "the brightest point of the area shows as a white at 90 %\n"
+                                "and a density 0.75 D above it, where a normally exposed slide\n"
+                                "shows the mid grey of the scene, as a mid grey at 18 %.\n"
+                                "Not a light source, a specular reflection, dust\n"
+                                "or clear film, which a burnt sky shows: they are lighter than a white.\n"
+                                "It also sets the saturation to 0 %, where the colors follow the contrast.");
+    gtk_widget_set_tooltip_text(g->auto_print, shown);
+    gtk_widget_set_tooltip_text(g->auto_print_label, shown);
+    return;
+  }
+
   const gboolean saturation_shown = (p->version != DT_NEGADOCTOR_V1);
-  const char *const tones = _("Set the paper black, then the grade and print exposure from the film settings:\n"
+  const char *const tones = _("Set the paper black, then the print exposure and the grade from the film settings:\n"
                               "the paper black as its own picker sets it, in that picker's area,\n"
-                              "the whole image if it was never used;\n"
+                              "the whole image if it was never used, and on a full paper profile\n"
+                              "from the paper's D max, whatever the image;\n"
                               "then pick a white that should keep its detail, as for the print exposure:\n"
                               "the brightest point of the area prints as a white at 90 %\n"
                               "and a density 0.43 D clearer than it as a mid grey at 18 %, as in the Cineon aims.\n"
@@ -1458,7 +1593,7 @@ static void _wb_high_sliders_set(dt_iop_negadoctor_gui_data_t *const g, const dt
   dt_gui_freeze_end();
 }
 
-// The bias and the v2 black points are stored as fractions of D max, and their sliders show densities in the
+// The bias and the v2 black points are stored as fractions of their unit, and their sliders show densities in the
 // unit the user chose: D, or printer points (0.025 log exposure). process() multiplies the light through the
 // negative by 10^(black point in D), as a printer's lamp does, so a black point is a printing log exposure.
 static void _density_sliders_update(dt_iop_negadoctor_gui_data_t *const g, const dt_iop_negadoctor_params_t *const p)
@@ -1472,7 +1607,7 @@ static void _density_sliders_update(dt_iop_negadoctor_gui_data_t *const g, const
   GtkWidget *const sliders[4] = { g->offset, g->black_point_R, g->black_point_G, g->black_point_B };
   for(int k = 0; k < 4; k++)
   {
-    dt_bauhaus_slider_set_factor(sliders[k], p->D_max * factors[u]);
+    dt_bauhaus_slider_set_factor(sliders[k], _black_point_unit(p) * factors[u]);
     dt_bauhaus_slider_set_digits(sliders[k], digits[u]);
     dt_bauhaus_slider_set_format(sliders[k], _(formats[u]));
     gtk_widget_queue_draw(sliders[k]);
@@ -1492,9 +1627,11 @@ static void _black_point_density_update(dt_iop_negadoctor_gui_data_t *const g,
 
   const gboolean points
       = !g_strcmp0(dt_conf_get_string_const("plugins/darkroom/negadoctor/density_unit"), "printer points");
+  dt_iop_negadoctor_data_t d;
+  _data_from_params(p, &d);
   dt_aligned_pixel_t D;
   for(int c = 0; c < 3; c++)
-    D[c] = log10f(p->Dmin[c] / fmaxf(g->black_point_pixel[c], THRESHOLD)) * (points ? 40.0f : 1.0f);
+    D[c] = log10f(d.Dmin[c] / _scan_value(&d, g->black_point_pixel[c])) * (points ? 40.0f : 1.0f);
 
   gchar *text = points ? g_strdup_printf(_("%.1f / %.1f / %.1f pt"), D[0], D[1], D[2])
                              : g_strdup_printf(_("%.3f / %.3f / %.3f D"), D[0], D[1], D[2]);
@@ -1637,7 +1774,8 @@ static void Wb_high_norm_callback(GtkColorButton *widget, dt_iop_module_t *self)
  * The pickers and the wand
  * ------------------------------------------------------------------------------------------------------------ */
 
-// The light, as a share of its white, at which the veil wand shows a slide's darkest channel: 10 EV, 3 D
+// The light, as a share of its white, that the veil leaves a slide's darkest channel, before the contrast:
+// 10 EV, 3 D
 #define NEGADOCTOR_SLIDE_FLOOR 0.001f
 
 // The light of the layers where no shape dodges or burns
@@ -1679,9 +1817,10 @@ static void _picker_channel_scale(const dt_iop_module_t *self, GtkWidget *picker
 
   for(int c = 0; c < 3; c++)
   {
-    // the density above the film base, log10(pixel) - log10(Dmin), corrected as _corrected_density() does
-    gain[c] = sign * d.wb_high[c];
-    bias[c] = sign * (d.offset[c] - d.wb_high[c] * log10f(d.Dmin[c]));
+    // the density above the film base, power · log10(pixel) + log10(gain) - log10(Dmin), corrected as
+    // _corrected_density() does: power and gain are 1 but on a digital image's virtual negative
+    gain[c] = sign * d.wb_high[c] * d.input_power;
+    bias[c] = sign * (d.offset[c] + d.wb_high[c] * (log10f(d.input_gain) - log10f(d.Dmin[c])));
   }
 }
 
@@ -1710,7 +1849,7 @@ static void apply_auto_Dmax(dt_iop_module_t *self)
   dt_aligned_pixel_t RGB;
   for(int c = 0; c < 3; c++)
   {
-    RGB[c] = log10f(d.Dmin[c] / fmaxf(self->picked_color_min[c], THRESHOLD));
+    RGB[c] = log10f(d.Dmin[c] / _scan_value(&d, _picked_densest(self, p)[c]));
   }
 
   // Take the max(RGB) for safety. Big values unclip whites
@@ -1738,7 +1877,7 @@ static void apply_auto_offset(dt_iop_module_t *self)
 
   dt_aligned_pixel_t RGB;
   for(int c = 0; c < 3; c++)
-    RGB[c] = log10f(d.Dmin[c] / fmaxf(self->picked_color_max[c], THRESHOLD)) / p->D_max;
+    RGB[c] = log10f(d.Dmin[c] / _scan_value(&d, _picked_clearest(self, p)[c])) / _black_point_unit(p);
 
   // Take the min(RGB) for safety. Negative values unclip blacks
   p->offset = v_minf(RGB);
@@ -1772,14 +1911,14 @@ static void apply_auto_black_point(dt_iop_module_t *self)
   float corrected = 0.0f;
   for(int c = 0; c < 3; c++)
   {
-    g->black_point_pixel[c] = located ? pixel[c] : self->picked_color_max[c];
+    g->black_point_pixel[c] = located ? pixel[c] : _picked_clearest(self, p)[c];
     corrected += _corrected_density(&d, c, g->black_point_pixel[c]) / 3.0f;
   }
   g->black_point_picked = TRUE;
   _black_point_density_update(g, p);
 
   for(int c = 0; c < 3; c++)
-    p->black_point[c] = CLAMPF(p->black_point[c] - corrected / p->wb_high[c],
+    p->black_point[c] = CLAMPF(p->black_point[c] - corrected / (_layer_contrast(p, c) * _print_density_scale(p)),
                                dt_bauhaus_slider_get_hard_min(g->black_point_R),
                                dt_bauhaus_slider_get_hard_max(g->black_point_R));
 
@@ -1801,7 +1940,7 @@ static void apply_auto_WB_low(dt_iop_module_t *self)
 
   dt_aligned_pixel_t RGB_min;
   for(int c = 0; c < 3; c++)
-    RGB_min[c] = log10f(d.Dmin[c] / fmaxf(self->picked_color[c], THRESHOLD)) / p->D_max;
+    RGB_min[c] = log10f(d.Dmin[c] / _scan_value(&d, self->picked_color[c])) / _black_point_unit(p);
 
   const float RGB_v_min = v_minf(RGB_min); // warning: can be negative
   for(int c = 0; c < 3; c++) p->wb_low[c] =  RGB_v_min / RGB_min[c];
@@ -1826,7 +1965,7 @@ static void apply_auto_WB_high(dt_iop_module_t *self)
   dt_aligned_pixel_t RGB_min;
   for(int c = 0; c < 3; c++)
     RGB_min[c] = fabsf(-1.0f / (_black_point(p, c)
-                                - log10f(d.Dmin[c] / fmaxf(self->picked_color[c], THRESHOLD)) / p->D_max));
+                                - log10f(d.Dmin[c] / _scan_value(&d, self->picked_color[c])) / _black_point_unit(p)));
 
   const float RGB_v_min = v_minf(RGB_min); // warning : must be positive
   for(int c = 0; c < 3; c++) p->wb_high[c] = RGB_min[c] / RGB_v_min;
@@ -1858,7 +1997,8 @@ static void _neutrals_status_set(dt_iop_negadoctor_gui_data_t *const g, const ch
 // contrasts and, in every pixel, the mean over the channels of the corrected density, so the level of the
 // blacks: each black point moves by δ[c] with the mean of wb_high[c] · δ[c] at zero, and this is what the
 // neutral's own mean does. The neutral of densities D[c] above the film base then prints at that mean in every
-// channel: wb_high[c] · (black_point[c] − D[c] / D_max) = corrected.
+// channel: wb_high[c] · (black_point[c] − D[c] / unit) · scale = corrected, with _black_point_unit() and
+// _print_density_scale().
 static void apply_auto_neutral(dt_iop_module_t *self)
 {
   if(dt_gui_widgets_suppressed()) return;
@@ -1870,8 +2010,8 @@ static void apply_auto_neutral(dt_iop_module_t *self)
   float corrected = 0.0f;
   for(int c = 0; c < 3; c++) corrected += _corrected_density(&d, c, self->picked_color[c]) / 3.0f;
   for(int c = 0; c < 3; c++)
-    p->black_point[c] = CLAMPF(log10f(d.Dmin[c] / fmaxf(self->picked_color[c], THRESHOLD)) / p->D_max
-                                   + corrected / p->wb_high[c],
+    p->black_point[c] = CLAMPF(log10f(d.Dmin[c] / _scan_value(&d, self->picked_color[c])) / _black_point_unit(p)
+                                   + corrected / (_layer_contrast(p, c) * _print_density_scale(p)),
                                dt_bauhaus_slider_get_hard_min(g->black_point_R),
                                dt_bauhaus_slider_get_hard_max(g->black_point_R));
 
@@ -1904,7 +2044,7 @@ static void apply_auto_neutrals(dt_iop_module_t *self, const int which)
   // densities above the film base, the clearer neutral first
   dt_aligned_pixel_t D[2];
   for(int k = 0; k < 2; k++)
-    for(int c = 0; c < 3; c++) D[k][c] = log10f(d.Dmin[c] / fmaxf(g->neutral[k][c], THRESHOLD));
+    for(int c = 0; c < 3; c++) D[k][c] = log10f(d.Dmin[c] / _scan_value(&d, g->neutral[k][c]));
   const int clear = (D[0][0] + D[0][1] + D[0][2] <= D[1][0] + D[1][1] + D[1][2]) ? 0 : 1;
   const float *const D_clear = D[clear];
   const float *const D_dense = D[1 - clear];
@@ -1940,20 +2080,18 @@ static void apply_auto_neutrals(dt_iop_module_t *self, const int which)
 }
 
 // The print black adjustment, from Dmax, offset and both white balances, such that the printed values of
-// `pixel` range from 0 to + infinity. On a paper, the veil that takes the darkest channel of `pixel`, which the
-// paper prints at its D max at most, down to the screen's black, so that no channel of it clips.
+// `pixel` range from 0 to + infinity, before the exposure and the grade, which do not move it. On a paper, the veil
+// that takes the paper's D max, the darkest it prints, down to the screen's black, whatever the image: it does not
+// depend on the exposure and the grade either, which set how dark the print goes, as under an enlarger. The paper
+// prints its D max in every layer, a neutral, which its dyes, whose rows sum to 1, keep at 10^-D max.
 static inline float _paper_black(const dt_iop_negadoctor_data_t *const d, const dt_aligned_pixel_t pixel)
 {
-  dt_aligned_pixel_t RGB;
   if(d->paper)
   {
-    dt_iop_negadoctor_data_t unveiled = *d;
-    unveiled.paper_black = 0.0f;
-    dt_aligned_pixel_t corrected = { 0.0f, 0.0f, 0.0f, 0.0f };
-    for(int c = 0; c < 3; c++) corrected[c] = d->density_scale * _corrected_density(d, c, pixel[c]);
-    _paper_print(&unveiled, corrected, _no_shift, NULL, RGB);
-    return -v_minf(RGB);
+    const float D_max = fmaxf(_paper_curve_density(d, -1000.0f), _paper_curve_density(d, 1000.0f));
+    return -powf(10.0f, -D_max);
   }
+  dt_aligned_pixel_t RGB;
   // actually, remap between -3.32 EV and infinity for safety because gamma comes later
   for(int c = 0; c < 3; c++) RGB[c] = 0.1f - (1.0f - fast_exp10f(_corrected_density(d, c, pixel[c])));
   return v_maxf(RGB);
@@ -1966,14 +2104,15 @@ static inline float _paper_channel_density(const float print, const float black)
   return (unveiled > 0.0f) ? -log10f(unveiled) : NAN;
 }
 
-// The print exposure at which the paper prints the corrected density `corrected` at the log exposure x
-static inline float _paper_exposure_for(const dt_iop_negadoctor_data_t *const d, const float corrected, const float x)
+// The veil of a slide shown without a print, which leaves the darkest channel of `pixel` NEGADOCTOR_SLIDE_FLOOR of the
+// white, rather than 0, which would clip the noise of the scan. The veil clips, and comes before the exposure and
+// the contrast, which multiply the light it leaves and raise it to a power, and take no light to 0: the floor is
+// counted where the veil clips, and the veil depends on neither.
+static inline float _slide_veil(const dt_iop_negadoctor_data_t *const d, const dt_aligned_pixel_t pixel)
 {
-  const float grade = d->paper_grade;
-  return DT_PRINT_EXPOSURE
-         * fast_exp10f((d->paper_contrast * (corrected - DT_PRINT_GREY_DENSITY)
-                        + (1.0f - 0.25f * grade) * d->paper_white + d->paper_white_gap - x)
-                       / (0.25f * grade));
+  dt_aligned_pixel_t light = { 0.0f };
+  for(int c = 0; c < 3; c++) light[c] = fast_exp10f(_corrected_density(d, c, pixel[c]));
+  return (v_minf(light) - NEGADOCTOR_SLIDE_FLOOR) / (1.0f - NEGADOCTOR_SLIDE_FLOOR);
 }
 
 static void apply_auto_black(dt_iop_module_t *self)
@@ -1987,19 +2126,13 @@ static void apply_auto_black(dt_iop_module_t *self)
   // The pixel the print makes dark in all three channels: the per-channel maxima can each sit on a
   // saturated color, clear on the film in one channel only, whose darkest channel would lift the blacks.
   // Without the pixel itself, fall back to those maxima.
-  // On a slide, the pixel it shows dark in all three channels, whose darkest channel the veil takes to
-  // NEGADOCTOR_SLIDE_FLOOR of the white, rather than to 0, which would clip the noise of the scan. The veil comes
-  // before the contrast, which raises the light it leaves to its power: it aims for the floor's root.
+  // On a slide, the pixel it shows dark in all three channels.
   const gboolean slide = (p->film_stock == DT_FILMSTOCK_SLIDE);
   dt_aligned_pixel_t pixel;
   if(dt_iop_color_picker_get_extreme_pixel(self, DT_COLOR_PICKER_EXTREMES_MAX_OF_MIN, 0, pixel))
-    for(int c = 0; c < 4; c++) pixel[c] = slide ? self->picked_color_min[c] : self->picked_color_max[c];
-  dt_aligned_pixel_t light = { 0.0f };
-  for(int c = 0; c < 3; c++) light[c] = fast_exp10f(d.density_scale * _corrected_density(&d, c, pixel[c]));
-  const float floor_light = powf(NEGADOCTOR_SLIDE_FLOOR, 1.0f / d.gamma);
-  // A slide printed takes the veil of a paper, over the print
-  const float veil
-      = (slide && !d.paper) ? (v_minf(light) - floor_light) / (1.0f - floor_light) : _paper_black(&d, pixel);
+    for(int c = 0; c < 4; c++) pixel[c] = slide ? self->picked_color_min[c] : _picked_clearest(self, p)[c];
+  // A slide printed takes the veil of a paper, over the print, which does not read the pixel
+  const float veil = (slide && !d.paper) ? _slide_veil(&d, pixel) : _paper_black(&d, pixel);
   p->black = CLAMPF(veil, dt_bauhaus_slider_get_hard_min(g->black), dt_bauhaus_slider_get_hard_max(g->black));
 
   dt_gui_freeze_begin();
@@ -2010,134 +2143,35 @@ static void apply_auto_black(dt_iop_module_t *self)
   dt_dev_add_history_item(self->dev, self, TRUE, TRUE);
 }
 
-// from Dmax, offset, both white balances, and printblack, compute the print exposure adjustment as a scaling factor
-// such that the printed values range from 0 to 1
-static void apply_auto_exposure(dt_iop_module_t *self)
+// The densities a print without a paper shows the film values `value` at, their corrected densities moved by
+// `shift`: -log10 of the light the black leaves, 1 + black - 10^corrected on a negative and
+// (10^corrected - black) / (1 - black) on a slide, then through the film's or the paper's dyes, whose rows sum to 1,
+// so that the exposure and the grade act on them as on the light. Infinite where the black takes off all the light.
+// The saturation aside, the print shows each channel, before the gloss, at
+// log10 = gamma · (log10(exposure) + _log_pivot() - shown), gamma the grade as process() raises to it.
+static void _shown_density(const dt_iop_negadoctor_params_t *const p, const dt_iop_negadoctor_data_t *const d,
+                           const float *const value, const dt_aligned_pixel_t shift, dt_aligned_pixel_t shown)
 {
-  if(dt_gui_widgets_suppressed()) return;
-  dt_iop_negadoctor_gui_data_t *g = (dt_iop_negadoctor_gui_data_t *)dt_iop_gui_data(self);
-  dt_iop_negadoctor_params_t *p = (dt_iop_negadoctor_params_t *)self->params;
-  dt_iop_negadoctor_data_t d;
-  _data_from_params(p, &d);
-
-  dt_aligned_pixel_t RGB;
-  // On a paper, the log exposure at which it prints 0.96 through the veil, in its toe just below its white
-  const float x = d.paper ? _paper_log_exposure(&d, _paper_channel_density(0.96f, p->black)) : 0.0f;
-  // A slide shows its brightest point the lightest: ((exposure / (1 - black)) · (10^corrected - black))^contrast,
-  // then through its film's dyes, whose rows sum to 1, so that the exposure scales all three channels alike
   const gboolean slide = (p->film_stock == DT_FILMSTOCK_SLIDE);
-  dt_aligned_pixel_t shown = { 0.0f };
-  for(int c = 0; c < 3 && slide; c++)
-  {
-    const float corrected = _corrected_density(&d, c, self->picked_color_max[c]);
-    const float light = (fast_exp10f(d.density_scale * corrected) - p->black) / (1.0f - p->black);
-    shown[c] = -d.gamma * log10f(fmaxf(light, NEGADOCTOR_PAPER_FLOOR));
-  }
+  dt_aligned_pixel_t D = { 0.0f };
   for(int c = 0; c < 3; c++)
   {
-    // actually, remap in [0; 0.96] for safety
-    if(slide && d.paper)
-    {
-      // a slide printed: its brightest point's lightest layer at the log exposure x, the paper falling with it,
-      // x = x_white + contrast · (layer + log10(exposure))
-      float layer = 0.0f;
-      for(int k = 0; k < 3; k++)
-        layer += d.print_density[c][k] * d.density_scale * _corrected_density(&d, k, self->picked_color_max[k]);
-      RGB[c] = fast_exp10f((x - d.paper_white) / d.paper_contrast - layer);
-    }
-    else if(slide)
-      RGB[c] = powf(0.96f / fast_exp10f(-(d.dyes ? _dye_density(&d, shown, c) : shown[c])), 1.0f / d.gamma);
-    else
-    {
-      const float corrected = _corrected_density(&d, c, self->picked_color_min[c]);
-      RGB[c] = d.paper ? _paper_exposure_for(&d, corrected, x) : 0.96f / (1.0f - fast_exp10f(corrected) + p->black);
-    }
+    const float transmitted = fast_exp10f(_corrected_density(d, c, value[c]) + shift[c]);
+    const float light = slide ? (transmitted - p->black) / (1.0f - p->black) : 1.0f + p->black - transmitted;
+    D[c] = (light > 0.0f) ? -log10f(light) : INFINITY;
   }
-  p->exposure = CLAMPF(v_minf(RGB), powf(2.0f, dt_bauhaus_slider_get_hard_min(g->exposure)),
-                       powf(2.0f, dt_bauhaus_slider_get_hard_max(g->exposure)));
-  dt_iop_color_picker_set_deciding_channel(self, _channel_of_min(RGB));
-
-  dt_gui_freeze_begin();
-  dt_bauhaus_slider_set(g->exposure, log2f(p->exposure));
-  dt_gui_freeze_end();
-
-  dt_control_queue_redraw_widget(self->gui->widget);
-  dt_dev_add_history_item(self->dev, self, TRUE, TRUE);
+  for(int c = 0; c < 3; c++) shown[c] = d->dyes ? _dye_density(d, D, c) : D[c];
+  shown[3] = 0.0f;
 }
 
-// Kodak's Cineon aims: mid grey at code 470 prints at 18 % reflectance, diffuse white at code 685 at 90 %,
-// 215 codes of 0.002 D above it.
-#define NEGADOCTOR_GREY_PRINT 0.18f
-#define NEGADOCTOR_WHITE_PRINT 0.90f
-#define NEGADOCTOR_WHITE_ABOVE_GREY 0.43f
-
-// The print value before the paper gloss that the gloss turns into `print`, which must be below 1.
-static inline float _unglossed(const float print, const float soft_clip)
+// The exposure at which a print without a paper shows the densities `shown` of a white at the white aim, before the
+// gloss, in their lightest channel `lightest`, at the grade `gamma` as process() raises to it. In v2 the grade turns
+// the print about that white (_log_pivot()), and the exposure does not depend on it.
+static inline float _shown_exposure(const dt_iop_negadoctor_params_t *const p, const dt_aligned_pixel_t shown,
+                                    const int lightest, const float gamma)
 {
-  return (print > soft_clip) ? soft_clip - (1.0f - soft_clip) * logf(1.0f - (print - soft_clip) / (1.0f - soft_clip))
-                             : print;
-}
-
-// The wand's saturation. Without a paper, none: the grade raises each channel to its power, so the colors follow
-// the contrast of the tones, as a print's channels each follow its curve. On a full paper profile, none too: its
-// curve and dyes give the colors, the generic paper's included. Measured against spektrafilm's print of each layer
-// through its own curve, over channel log exposures up to 0.4 off the neutral's, the saturation closest in
-// CIEDE2000 is 0 within 0.02 for seven papers and -0.04 for Ultra Endura, where it takes the mean from 2.86 to
-// 2.83. With a paper's primaries only, its dyes take the channels' density differences about the neutral down by
-// the square root of their matrix's determinant, on average over their directions: its rows sum to 1, so the
-// neutral is an eigenvector of eigenvalue 1 and the other two multiply to the determinant, 0.32 to 0.40 for the
-// papers and 0.57 for the generic paper. The saturation makes up for it, so that the colors are as strong as
-// without a paper, in the paper's hues.
-static inline float _auto_saturation(const dt_iop_negadoctor_params_t *const p)
-{
-  if(!_paper_dyes(p) || _paper_mode(p)) return 0.0f;
-
-  const float(*const M)[3] = dt_print_paper_dyes(p->paper);
-  const float det = M[0][0] * (M[1][1] * M[2][2] - M[1][2] * M[2][1])
-                    - M[0][1] * (M[1][0] * M[2][2] - M[1][2] * M[2][0])
-                    + M[0][2] * (M[1][0] * M[2][1] - M[1][1] * M[2][0]);
-  return 1.0f / sqrtf(det) - 1.0f;
-}
-
-// log(1 + black - 10^corrected) in channel c for the film transmittance `value`, made `denser` D denser: the log
-// of the print before exposure and grade.
-static inline float _log_print(const dt_iop_negadoctor_params_t *const p, const dt_iop_negadoctor_data_t *const d,
-                               const float value, const int c, const float denser)
-{
-  return logf(1.0f + p->black - fast_exp10f(_corrected_density(d, c, value) - d->wb_high[c] * denser));
-}
-
-// The wand's grade and exposure without a paper: (exposure · print)^grade = aim at grey and white, two equations,
-// linear in grade and log(exposure). The white is the channel that prints lightest.
-static void _auto_print_without_paper(dt_iop_module_t *self, const dt_iop_negadoctor_data_t *const d)
-{
-  dt_iop_negadoctor_gui_data_t *g = (dt_iop_negadoctor_gui_data_t *)dt_iop_gui_data(self);
-  dt_iop_negadoctor_params_t *p = (dt_iop_negadoctor_params_t *)self->params;
-
-  const float log_grey = logf(_unglossed(NEGADOCTOR_GREY_PRINT, p->soft_clip));
-  const float log_white = logf(_unglossed(NEGADOCTOR_WHITE_PRINT, p->soft_clip));
-  dt_aligned_pixel_t white = { 0.0f };
-  for(int c = 0; c < 3; c++) white[c] = _log_print(p, d, self->picked_color_min[c], c, 0.0f);
-  const int closest = _channel_of_max(white);
-  dt_iop_color_picker_set_deciding_channel(self, closest);
-  const float print_white = white[closest];
-  const float print_grey = _log_print(p, d, self->picked_color_min[closest], closest, -NEGADOCTOR_WHITE_ABOVE_GREY);
-
-  // A paper black so low that the grey prints at zero or below (it prints darker than the white, so it reaches
-  // zero first) has no solution: keep exposure and grade.
-  if(isfinite(print_grey) && print_white > print_grey)
-  {
-    p->gamma = CLAMPF((log_white - log_grey) / (print_white - print_grey), dt_bauhaus_slider_get_hard_min(g->gamma),
-                      dt_bauhaus_slider_get_hard_max(g->gamma));
-    // Once the grade is clamped, the grey misses its aim and the white, which was picked, keeps it.
-    p->exposure = CLAMPF(expf(log_white / p->gamma - print_white),
-                         powf(2.0f, dt_bauhaus_slider_get_hard_min(g->exposure)),
-                         powf(2.0f, dt_bauhaus_slider_get_hard_max(g->exposure)));
-
-    if(p->version == DT_NEGADOCTOR_V2)
-      p->offset = CLAMPF(_auto_saturation(p), dt_bauhaus_slider_get_hard_min(g->saturation),
-                         dt_bauhaus_slider_get_hard_max(g->saturation));
-  }
+  const float log_white = log10f(_unglossed(NEGADOCTOR_WHITE_PRINT, p->soft_clip));
+  return powf(10.0f, log_white / gamma - _log_pivot(p, gamma) + shown[lightest]);
 }
 
 // The luminance of the print of the corrected densities on a paper, its dyes and veil included
@@ -2168,11 +2202,124 @@ static float _paper_ev_for_luminance(dt_iop_negadoctor_data_t *const d, const dt
   return ev;
 }
 
+// The print exposure that prints the brightest point of the area as the wand prints its white, at 90 %, at the black,
+// grade and saturation the print has: without a paper in the channel that shows it lightest, before the gloss that
+// takes it to 90 %, the saturation aside; on a paper in luminance, through its curve, dyes and veil. The brightest
+// point is each channel's densest value on a negative's film and its clearest on a slide. In v2 the grade turns the
+// print about that white, without a paper (_log_pivot()) as on a paper (_paper_at_grade()), so that the exposure
+// does not move with the grade, which comes after it.
+static void apply_auto_exposure(dt_iop_module_t *self)
+{
+  if(dt_gui_widgets_suppressed()) return;
+  dt_iop_negadoctor_gui_data_t *g = (dt_iop_negadoctor_gui_data_t *)dt_iop_gui_data(self);
+  dt_iop_negadoctor_params_t *p = (dt_iop_negadoctor_params_t *)self->params;
+  dt_iop_negadoctor_data_t d;
+  _data_from_params(p, &d);
+
+  const gboolean slide = (p->film_stock == DT_FILMSTOCK_SLIDE);
+  const float *const white = slide ? self->picked_color_max : _picked_densest(self, p);
+  const float ev_low = dt_bauhaus_slider_get_hard_min(g->exposure);
+  const float ev_high = dt_bauhaus_slider_get_hard_max(g->exposure);
+  float ev = 0.0f;
+  if(d.paper)
+  {
+    // the channel that prints the white lightest: a negative's smallest corrected density, a slide's largest
+    dt_aligned_pixel_t corrected = { 0.0f };
+    for(int c = 0; c < 3; c++) corrected[c] = _corrected_density(&d, c, white[c]);
+    dt_iop_color_picker_set_deciding_channel(self, slide ? _channel_of_max(corrected) : _channel_of_min(corrected));
+    ev = _paper_ev_for_luminance(&d, corrected, d.grade, NEGADOCTOR_WHITE_PRINT, ev_low, ev_high);
+  }
+  else
+  {
+    dt_aligned_pixel_t shown = { 0.0f };
+    _shown_density(p, &d, white, _no_shift, shown);
+    const int lightest = _channel_of_min(shown);
+    dt_iop_color_picker_set_deciding_channel(self, lightest);
+    // A black that takes off all the light of the white has no solution: keep the exposure.
+    if(!isfinite(shown[lightest])) return;
+    ev = log2f(_shown_exposure(p, shown, lightest, d.gamma));
+  }
+  p->exposure = exp2f(CLAMPF(ev, ev_low, ev_high));
+
+  dt_gui_freeze_begin();
+  dt_bauhaus_slider_set(g->exposure, log2f(p->exposure));
+  dt_gui_freeze_end();
+
+  dt_control_queue_redraw_widget(self->gui->widget);
+  dt_dev_add_history_item(self->dev, self, TRUE, TRUE);
+}
+
+// The wand's saturation. Without a paper, none: the grade raises each channel to its power, so the colors follow
+// the contrast of the tones, as a print's channels each follow its curve. On a full paper profile, none too: its
+// curve and dyes give the colors, the generic paper's included. Measured against spektrafilm's print of each layer
+// through its own curve, over channel log exposures up to 0.4 off the neutral's, the saturation closest in
+// CIEDE2000 is 0 within 0.02 for seven papers and -0.04 for Ultra Endura, where it takes the mean from 2.86 to
+// 2.83. With a paper's primaries only, its dyes take the channels' density differences about the neutral down by
+// the square root of their matrix's determinant, on average over their directions: its rows sum to 1, so the
+// neutral is an eigenvector of eigenvalue 1 and the other two multiply to the determinant, 0.32 to 0.40 for the
+// papers and 0.57 for the generic paper. The saturation makes up for it, so that the colors are as strong as
+// without a paper, in the paper's hues.
+static inline float _auto_saturation(const dt_iop_negadoctor_params_t *const p)
+{
+  if(!_paper_dyes(p) || _paper_mode(p)) return 0.0f;
+
+  const float(*const M)[3] = dt_print_paper_dyes(p->paper);
+  const float det = M[0][0] * (M[1][1] * M[2][2] - M[1][2] * M[2][1])
+                    - M[0][1] * (M[1][0] * M[2][2] - M[1][2] * M[2][0])
+                    + M[0][2] * (M[1][0] * M[2][1] - M[1][1] * M[2][0]);
+  return 1.0f / sqrtf(det) - 1.0f;
+}
+
+// The wand's grade and exposure without a paper, on a negative or a slide shown: the white, the brightest point of
+// the area, shows at 90 % and the grey at 18 %, both before the gloss, in the channel that shows the white lightest.
+// The white is each channel's densest value on a negative's film, and the grey NEGADOCTOR_WHITE_ABOVE_GREY clearer
+// in each, as in the Cineon aims; on a slide, each channel's clearest value, and the grey DT_SLIDE_GREY_ABOVE_WHITE
+// denser in each, where a normally exposed slide shows the scene's mid grey. At both, the print shows
+// log10 = gamma · (log10(exposure) + pivot - shown) (_shown_density()): the difference between them gives the grade,
+// and the white the exposure, as its picker sets it. In v2 the grade turns the print about that white, and the
+// exposure is the one its picker gives at any grade; in v1, the one at the grade found.
+static void _auto_print_without_paper(dt_iop_module_t *self, const dt_iop_negadoctor_data_t *const d)
+{
+  dt_iop_negadoctor_gui_data_t *g = (dt_iop_negadoctor_gui_data_t *)dt_iop_gui_data(self);
+  dt_iop_negadoctor_params_t *p = (dt_iop_negadoctor_params_t *)self->params;
+
+  const gboolean slide = (p->film_stock == DT_FILMSTOCK_SLIDE);
+  const float *const value = slide ? self->picked_color_max : _picked_densest(self, p);
+  dt_aligned_pixel_t grey_shift = { 0.0f };
+  for(int c = 0; c < 3; c++)
+    grey_shift[c] = slide ? -DT_SLIDE_GREY_ABOVE_WHITE : d->wb_high[c] * NEGADOCTOR_WHITE_ABOVE_GREY;
+  dt_aligned_pixel_t white = { 0.0f };
+  dt_aligned_pixel_t grey = { 0.0f };
+  _shown_density(p, d, value, _no_shift, white);
+  _shown_density(p, d, value, grey_shift, grey);
+  const int lightest = _channel_of_min(white);
+  dt_iop_color_picker_set_deciding_channel(self, lightest);
+
+  // A black that takes off all the light of the white or the grey has no solution: keep exposure and grade.
+  if(!isfinite(white[lightest]) || !isfinite(grey[lightest]) || grey[lightest] <= white[lightest]) return;
+
+  const float log_white = log10f(_unglossed(NEGADOCTOR_WHITE_PRINT, p->soft_clip));
+  const float log_grey = log10f(_unglossed(NEGADOCTOR_GREY_PRINT, p->soft_clip));
+  // the grade as the slider holds it, a slide's contrast times DT_SLIDE_GRADE
+  const float scale = slide ? DT_SLIDE_GRADE : 1.0f;
+  // Once the grade is clamped, the grey misses its aim and the white, which was picked, keeps it.
+  p->gamma = CLAMPF(scale * (log_white - log_grey) / (grey[lightest] - white[lightest]),
+                    dt_bauhaus_slider_get_hard_min(g->gamma), dt_bauhaus_slider_get_hard_max(g->gamma));
+  p->exposure = CLAMPF(_shown_exposure(p, white, lightest, fmaxf(p->gamma, 1.0f) / scale),
+                       powf(2.0f, dt_bauhaus_slider_get_hard_min(g->exposure)),
+                       powf(2.0f, dt_bauhaus_slider_get_hard_max(g->exposure)));
+
+  if(p->version == DT_NEGADOCTOR_V2)
+    p->offset = CLAMPF(_auto_saturation(p), dt_bauhaus_slider_get_hard_min(g->saturation),
+                       dt_bauhaus_slider_get_hard_max(g->saturation));
+}
+
 // The wand's grade and exposure on a paper: the white prints at the white aim's luminance and the grey at the grey
 // aim's, through the paper's curve, dyes and veil, so that a white whose channels the film does not hold equal still
 // prints as light as the aim. For a grade, one exposure prints the white at its aim; with the white held there, a
-// higher grade prints the grey darker: both by bisection. The white is each channel's densest value on the film, the
-// grey 0.43 D clearer in each. A slide on Cibachrome takes its contrast for the grade: its white is each channel's
+// higher grade prints the grey darker: both by bisection. The exposure is then the one the exposure picker gives at
+// that grade; the grade turns the print about the paper's white, so that it moves it little. The white is each
+// channel's densest value on the film, the grey 0.43 D clearer in each. A slide on Cibachrome takes its contrast for the grade: its white is each channel's
 // clearest value, a 90 % white, and its grey the density DT_SLIDE_GREY_ABOVE_WHITE above it in each, where
 // a normally exposed slide shows the scene's mid grey, 18 %, as the films' data sheets give it.
 // The paper has no gloss, and the colors follow its curve: no saturation.
@@ -2187,12 +2334,12 @@ static void _auto_print_on_paper(dt_iop_module_t *self, const dt_iop_negadoctor_
   {
     if(d->slide_print)
     {
-      white[c] = d->density_scale * _corrected_density(d, c, self->picked_color_max[c]);
+      white[c] = _corrected_density(d, c, self->picked_color_max[c]);
       grey[c] = white[c] - DT_SLIDE_GREY_ABOVE_WHITE;
     }
     else
     {
-      white[c] = _corrected_density(d, c, self->picked_color_min[c]);
+      white[c] = _corrected_density(d, c, _picked_densest(self, p)[c]);
       grey[c] = white[c] + d->wb_high[c] * NEGADOCTOR_WHITE_ABOVE_GREY;
     }
   }
@@ -2224,16 +2371,18 @@ static void _auto_print_on_paper(dt_iop_module_t *self, const dt_iop_negadoctor_
   p->offset = 0.0f;
 }
 
-// Set the paper black as its own picker would in that picker's area, then print exposure and paper grade from the
-// film settings and that black, so that the brightest point of the picked area, a white that keeps its detail,
-// prints as diffuse white and a density 0.43 D clearer than it as mid grey, at their Cineon reflectances, in the
-// channel closest to white; in v2, set the saturation as its own wand does.
-// The brightest point is each channel's densest value on the film, as the print exposure picker takes it, and
-// the channel that prints it lightest sets both aims, so that no channel of the white passes 90 %. The white is
-// the frame's own: Cineon's aims sit at fixed densities, which only a normally exposed negative reaches, so an
-// underexposed frame printed from them comes out dark. On a paper, the aims are the luminances of the white and the
-// grey printed through its curve, dyes and veil, all three channels together. A slide has the wand only printed on
-// Cibachrome, where it sets the veil, the contrast and the exposure (_auto_print_on_paper()).
+// Set the black first, then the print exposure and the grade from the film settings and that black, so that the
+// brightest point of the picked area, a white that keeps its detail, prints as diffuse white at 90 % and a density
+// clearer than it on a negative, denser on a slide, as mid grey at 18 %, in the channel closest to white; in v2, set
+// the saturation as its own wand does.
+// The black is the one its own picker sets, which depends on neither the exposure nor the grade: without a paper,
+// in that picker's area; on a paper, from the paper's D max alone. The brightest point is each channel's densest
+// value on a negative's film and its clearest on a slide, as the print exposure picker takes it, and the exposure is
+// the one that picker gives at the grade found: in v2 at every grade, which turns the print about that white. The
+// white is the frame's own: Cineon's aims sit at fixed densities, which only a normally exposed negative reaches, so
+// an underexposed frame printed from them comes out dark. On a paper, the aims are the luminances of the white and
+// the grey printed through its curve, dyes and veil, all three channels together (_auto_print_on_paper()); without
+// one, a channel's, through the film's or the paper's dyes (_auto_print_without_paper()).
 static void apply_auto_print(dt_iop_module_t *self)
 {
   if(dt_gui_widgets_suppressed()) return;
@@ -2242,12 +2391,14 @@ static void apply_auto_print(dt_iop_module_t *self)
   dt_iop_negadoctor_data_t d;
   _data_from_params(p, &d);
 
-  // The white and the grey print on the paper black: it comes first. Its area is that picker's, which is not
-  // shown: the one it last had or, until it had one, the one it starts with. If it cannot be read, the black stays.
-  dt_aligned_pixel_t darkest;
-  if(!dt_iop_color_picker_measure_max_of_min(g->black, darkest))
-    p->black = CLAMPF(_paper_black(&d, darkest), dt_bauhaus_slider_get_hard_min(g->black),
-                      dt_bauhaus_slider_get_hard_max(g->black));
+  // The white and the grey print on the black: it comes first. Without a paper, its area is that picker's, which is
+  // not shown: the one it last had or, until it had one, the one it starts with. If it cannot be read, the black
+  // stays. A paper's reads nothing.
+  const gboolean shown = (p->film_stock == DT_FILMSTOCK_SLIDE && !d.paper);
+  dt_aligned_pixel_t darkest = { 0.0f };
+  if(d.paper || !dt_iop_color_picker_measure_max_of_min(g->black, darkest))
+    p->black = CLAMPF(shown ? _slide_veil(&d, darkest) : _paper_black(&d, darkest),
+                      dt_bauhaus_slider_get_hard_min(g->black), dt_bauhaus_slider_get_hard_max(g->black));
 
   if(d.paper)
     _auto_print_on_paper(self, &d);
@@ -2386,7 +2537,8 @@ void gui_init(dt_iop_module_t *self)
   g->light_section = dt_ui_section_label_new(_("color of the bare light"));
   gtk_box_pack_start(GTK_BOX(page1), g->light_section, FALSE, FALSE, 0);
 
-  GtkWidget *row1 = GTK_WIDGET(gtk_box_new(GTK_ORIENTATION_HORIZONTAL, DT_GUI_BOX_SPACING));
+  g->Dmin_row = GTK_WIDGET(gtk_box_new(GTK_ORIENTATION_HORIZONTAL, DT_GUI_BOX_SPACING));
+  GtkWidget *row1 = g->Dmin_row;
 
   g->Dmin_picker = gtk_color_button_new();
   gtk_color_chooser_set_use_alpha(GTK_COLOR_CHOOSER(g->Dmin_picker), FALSE);
@@ -2643,6 +2795,8 @@ void gui_init(dt_iop_module_t *self)
                                           "the sliders: run the wand again to set them for the new print."));
 
   g->paper = dt_bauhaus_combobox_from_params(self, "paper");
+  dt_bauhaus_combobox_insert_section(g->paper, _("Negative paper"), DT_PRINT_PAPER_GENERIC);
+  dt_bauhaus_combobox_insert_section(g->paper, _("Print film"), DT_PRINT_PAPER_KODAK_VISION_2383);
   gtk_widget_set_tooltip_text(g->paper, _("The paper, or the print film, that makes the print.\n"
                                           "Its curve gives the tones, from its white to its black.\n"
                                           "Its dyes give the colors, less saturated than RGB primaries.\n"
@@ -2653,13 +2807,14 @@ void gui_init(dt_iop_module_t *self)
   // paper's section
   g->slide_paper = dt_bauhaus_combobox_new(dt_bauhaus_get_global(), DT_GUI_MODULE(self));
   dt_bauhaus_widget_set_label(g->slide_paper, N_("print on"));
-  dt_bauhaus_combobox_add_full(g->slide_paper, _("none (the slide itself)"), DT_BAUHAUS_COMBOBOX_ALIGN_RIGHT,
+  dt_bauhaus_combobox_add_full(g->slide_paper, _("None (the slide itself)"), DT_BAUHAUS_COMBOBOX_ALIGN_RIGHT,
                                GINT_TO_POINTER(DT_PRINT_PAPER_NONE), NULL, TRUE);
   dt_bauhaus_combobox_add_full(g->slide_paper, _("Cibachrome (approximate)"), DT_BAUHAUS_COMBOBOX_ALIGN_RIGHT,
                                GINT_TO_POINTER(DT_PRINT_PAPER_ILFOCHROME_CLASSIC), NULL, TRUE);
   dt_bauhaus_combobox_add_full(g->slide_paper, _("Cibachrome, soft toe and shoulder (approximate)"),
                                DT_BAUHAUS_COMBOBOX_ALIGN_RIGHT,
                                GINT_TO_POINTER(DT_PRINT_PAPER_ILFOCHROME_CLASSIC_SOFT), NULL, TRUE);
+  dt_bauhaus_combobox_insert_section(g->slide_paper, _("Positive paper"), DT_PRINT_PAPER_NONE);
   gtk_widget_set_tooltip_text(g->slide_paper, _("The paper the slide is printed on, or none to show the slide\n"
                                                 "itself, as on a light table.\n"
                                                 "Cibachrome, Ilfochrome Classic, is a positive paper with its\n"
@@ -2679,12 +2834,13 @@ void gui_init(dt_iop_module_t *self)
   // the MULTIGRADE paper a black and white negative prints on, in the paper field too
   g->bw_paper = dt_bauhaus_combobox_new(dt_bauhaus_get_global(), DT_GUI_MODULE(self));
   dt_bauhaus_widget_set_label(g->bw_paper, N_("print on"));
-  dt_bauhaus_combobox_add_full(g->bw_paper, _("none"), DT_BAUHAUS_COMBOBOX_ALIGN_RIGHT,
+  dt_bauhaus_combobox_add_full(g->bw_paper, _("None"), DT_BAUHAUS_COMBOBOX_ALIGN_RIGHT,
                                GINT_TO_POINTER(DT_PRINT_PAPER_NONE), NULL, TRUE);
   dt_bauhaus_combobox_add_full(g->bw_paper, _("Ilford Multigrade FB Classic"), DT_BAUHAUS_COMBOBOX_ALIGN_RIGHT,
                                GINT_TO_POINTER(DT_PRINT_PAPER_ILFORD_MULTIGRADE_FB_CLASSIC), NULL, TRUE);
   dt_bauhaus_combobox_add_full(g->bw_paper, _("Ilford Multigrade RC Deluxe"), DT_BAUHAUS_COMBOBOX_ALIGN_RIGHT,
                                GINT_TO_POINTER(DT_PRINT_PAPER_ILFORD_MULTIGRADE_RC_DELUXE), NULL, TRUE);
+  dt_bauhaus_combobox_insert_section(g->bw_paper, _("Negative paper"), DT_PRINT_PAPER_NONE);
   gtk_widget_set_tooltip_text(g->bw_paper, _("The black and white paper the negative is printed on, or none\n"
                                              "to print it as a power of the light.\n"
                                              "Ilford's Multigrade papers have their own toe and shoulder,\n"
@@ -2719,7 +2875,7 @@ void gui_init(dt_iop_module_t *self)
   dt_bauhaus_slider_set_format(g->exposure, _(" EV"));
   gtk_widget_set_tooltip_text(g->exposure, _("Correct the printing exposure after inversion to adjust\n"
                                              "the global contrast and avoid clipping highlights.\n"
-                                             "The picker brings the brightest point of the area just below white:\n"
+                                             "The picker prints the brightest point of the area at 90 %, as the wand:\n"
                                              "pick a very bright part that should keep its detail,\n"
                                              "not a light source, a specular reflection or dust."));
 
@@ -2734,8 +2890,9 @@ void gui_init(dt_iop_module_t *self)
                                           "\n"
                                           "On a paper, the print's black is the paper's own, at 0 %:\n"
                                           "raise it to veil the print, lower it to take the black\n"
-                                          "down to the screen's. The picker takes the darkest point\n"
-                                          "of the area to the screen's black."));
+                                          "down to the screen's. The picker takes the paper's D max,\n"
+                                          "the darkest it prints, to the screen's black, whatever the area:\n"
+                                          "the exposure and the grade then set how dark the print goes."));
 
   g->gamma = dt_bauhaus_slider_from_params(self, "gamma");
   dt_bauhaus_slider_set_soft_range(g->gamma, 1.0f, 10.0f);
@@ -2777,7 +2934,9 @@ void gui_init(dt_iop_module_t *self)
   // Film emulsion
   g->film_stock = dt_bauhaus_combobox_from_params(self, "film_stock");
   gtk_widget_set_tooltip_text(g->film_stock, _("The film scanned: a negative, inverted and printed,\n"
-                                               "or a color slide, shown as the light through it, without inversion."));
+                                               "or a color slide, shown as the light through it, without inversion.\n"
+                                               "A digital image is printed as the color negative it would have made,\n"
+                                               "its mid grey 0.75 D above the film base and 0.43 D below its white."));
 
   g->version = dt_bauhaus_combobox_from_params(self, "version");
   gtk_widget_set_tooltip_text(g->version, _("v1: the shadows color cast scales the film exposure bias,\n"
@@ -2812,12 +2971,21 @@ void gui_changed(dt_iop_module_t *self, GtkWidget *w, void *previous)
     dt_negadoctor_dodge_gui_changed(self);
     return;
   }
+  // a digital image is printed by v2 alone, whose version list it hides: it switches from v1 as the list would
+  const gboolean to_v2 = (w == g->film_stock && _digital(p) && p->version == DT_NEGADOCTOR_V1);
   if(IS_NULL_PTR(w) || w == g->film_stock)
   {
     // the paper field goes back to the paper list's default when it holds a paper the new film stock does not
     // print on: a slide's or a black and white negative's
     if(w == g->film_stock && p->film_stock != DT_FILMSTOCK_SLIDE && !_is_paper(p->paper))
       p->paper = ((const dt_iop_negadoctor_params_t *)self->default_params)->paper;
+    if(to_v2)
+    {
+      p->version = DT_NEGADOCTOR_V2;
+      dt_gui_freeze_begin();
+      dt_bauhaus_combobox_set_from_value(g->version, DT_NEGADOCTOR_V2);
+      dt_gui_freeze_end();
+    }
     toggle_stock_controls(self);
     Dmin_picker_update(self);
   }
@@ -2840,12 +3008,19 @@ void gui_changed(dt_iop_module_t *self, GtkWidget *w, void *previous)
     WB_high_picker_update(self);
   }
 
-  // switching versions moves the black points to the other version's sliders, so the image stays the same
-  if(w == g->version)
+  // switching versions moves the black points to the other version's sliders, at the same densities: v1 stores
+  // them as fractions of the film's D max, v2 of Cineon's
+  if(w == g->version || to_v2)
   {
+    dt_iop_negadoctor_params_t v1 = *p;
+    v1.version = DT_NEGADOCTOR_V1;
+    const float v2_per_v1 = _black_point_unit(&v1) / DT_PRINT_REFERENCE_D_MAX;
     if(p->version == DT_NEGADOCTOR_V2)
     {
-      for(int c = 0; c < 3; c++) p->black_point[c] = p->offset * p->wb_low[c];
+      for(int c = 0; c < 3; c++)
+        p->black_point[c] = CLAMPF(p->offset * p->wb_low[c] * v2_per_v1,
+                                   dt_bauhaus_slider_get_hard_min(g->black_point_R),
+                                   dt_bauhaus_slider_get_hard_max(g->black_point_R));
       // in v2 the bias field holds the saturation, which starts as v1 renders
       p->offset = 0.0f;
     }
@@ -2854,17 +3029,21 @@ void gui_changed(dt_iop_module_t *self, GtkWidget *w, void *previous)
       // the bias is the black point farthest from the film base, which the others scale down from
       const dt_aligned_pixel_t distance
           = { fabsf(p->black_point[0]), fabsf(p->black_point[1]), fabsf(p->black_point[2]), 0.0f };
-      p->offset = p->black_point[_channel_of_max(distance)];
+      const float farthest = p->black_point[_channel_of_max(distance)];
+      p->offset = CLAMPF(farthest / v2_per_v1, dt_bauhaus_slider_get_hard_min(g->offset),
+                         dt_bauhaus_slider_get_hard_max(g->offset));
       for(int c = 0; c < 3; c++)
-        p->wb_low[c] = isnormal(p->offset) ? CLAMP(p->black_point[c] / p->offset,
-                                                   dt_bauhaus_slider_get_hard_min(g->wb_low_R),
-                                                   dt_bauhaus_slider_get_hard_max(g->wb_low_R))
-                                           : 1.0f;
+        p->wb_low[c] = isnormal(farthest) ? CLAMP(p->black_point[c] / farthest,
+                                                  dt_bauhaus_slider_get_hard_min(g->wb_low_R),
+                                                  dt_bauhaus_slider_get_hard_max(g->wb_low_R))
+                                          : 1.0f;
     }
     _black_point_sliders_set(g, p);
+    // D max shows with v1 only
+    toggle_stock_controls(self);
   }
 
-  if(IS_NULL_PTR(w) || w == g->version)
+  if(IS_NULL_PTR(w) || w == g->version || to_v2)
   {
     const gboolean v1 = (p->version == DT_NEGADOCTOR_V1);
     GtkWidget *const v1_widgets[7] = { g->offset, g->WB_low_section, g->WB_low_row,
@@ -2880,7 +3059,7 @@ void gui_changed(dt_iop_module_t *self, GtkWidget *w, void *previous)
   // negative has its own list
   if(IS_NULL_PTR(w) || w == g->version || w == g->film_stock || w == g->print)
   {
-    const gboolean color_v2 = p->version == DT_NEGADOCTOR_V2 && p->film_stock == DT_FILMSTOCK_COLOR;
+    const gboolean color_v2 = p->version == DT_NEGADOCTOR_V2 && _color_negative(p);
     const gboolean bw_v2 = p->version == DT_NEGADOCTOR_V2 && p->film_stock == DT_FILMSTOCK_NB;
     gtk_widget_set_visible(g->paper_section, color_v2);
     gtk_widget_set_visible(g->print, color_v2);
@@ -2907,21 +3086,21 @@ void gui_changed(dt_iop_module_t *self, GtkWidget *w, void *previous)
     gtk_widget_set_visible(g->film,
                            p->film_stock == DT_FILMSTOCK_SLIDE && p->lightsource != DT_SCAN_LIGHTSOURCE_WHITE);
 
-  // The wand prints a negative, or a slide on Cibachrome, whose white is its clearest point; a slide shown without
-  // a print has none. Leaving a slide may have put the default paper back above.
+  // The wand prints a negative, or shows or prints a slide, whose white is its clearest point, or a digital image,
+  // whose white is its lightest. Leaving a slide may have put the default paper back above.
   if(IS_NULL_PTR(w) || w == g->version || w == g->film_stock || w == g->slide_paper)
   {
     const gboolean slide = (p->film_stock == DT_FILMSTOCK_SLIDE);
-    gtk_widget_set_visible(g->auto_print, !slide || _slide_print(p));
-    gtk_widget_set_visible(g->auto_print_label, !slide || _slide_print(p));
-    dt_color_picker_set_extremes(g->auto_print, slide ? DT_COLOR_PICKER_EXTREMES_MAX : DT_COLOR_PICKER_EXTREMES_MIN);
+    dt_color_picker_set_extremes(g->auto_print, (slide || _digital(p)) ? DT_COLOR_PICKER_EXTREMES_MAX
+                                                                       : DT_COLOR_PICKER_EXTREMES_MIN);
     _auto_print_tooltip_update(g, p);
   }
 
   // a film base picked or typed since moves the densities of the pixel the black point picker took
   if(IS_NULL_PTR(w) || w == g->Dmin_R || w == g->Dmin_G || w == g->Dmin_B) _black_point_density_update(g, p);
 
-  if(IS_NULL_PTR(w) || w == g->D_max) _density_sliders_update(g, p);
+  // the unit of the black points is D max in v1 on a negative only
+  if(IS_NULL_PTR(w) || w == g->D_max || w == g->version || w == g->film_stock) _density_sliders_update(g, p);
 
   if(IS_NULL_PTR(w) || w == g->wb_low_R || w == g->wb_low_G || w == g->wb_low_B || w == g->version)
   {

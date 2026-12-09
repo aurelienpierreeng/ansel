@@ -2273,6 +2273,12 @@ gboolean dt_masks_delete_shape(struct dt_iop_module_t *module, dt_masks_form_t *
   return _masks_remove_or_delete_finish(module, sel, parent_id, mask_gui, form_id, FALSE);
 }
 
+gboolean dt_masks_module_is_creating(const dt_iop_module_t *module)
+{
+  const dt_masks_form_gui_t *const mask_gui = module->dev->form_gui;
+  return !IS_NULL_PTR(mask_gui) && mask_gui->creation && mask_gui->creation_module == module;
+}
+
 gboolean dt_masks_form_exit_creation(dt_iop_module_t *module, dt_masks_form_gui_t *mask_gui)
 {
   if(IS_NULL_PTR(mask_gui)) return FALSE;
@@ -2357,8 +2363,10 @@ gboolean dt_masks_form_exit_creation(dt_iop_module_t *module, dt_masks_form_gui_
       if(last_formid > 0 && !IS_NULL_PTR(dev) && !IS_NULL_PTR(dev->form_gui))
       {
         // The displayed overlay is the module group; select the last completed
-        // form inside that group once creation is closed.
+        // form inside that group once creation is closed, and tell the module, whose own
+        // list of shapes was cleared with the form GUI above.
         dt_masks_gui_select_member(dev, last_formid);
+        dt_masks_select_form(dev, creation_module, dt_masks_get_from_id(dev, last_formid));
       }
     }
     else if(last_formid > 0)

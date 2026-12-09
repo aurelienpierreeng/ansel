@@ -654,6 +654,23 @@ static dt_bauhaus_combobox_entry_t *new_combobox_separator(const float row_heigh
   return entry;
 }
 
+/**
+ * @brief Create a new combobox section title.
+ *
+ * A separator that carries a label: it names the entries below it, is drawn at the height of an entry and, like
+ * any separator, is never selected and does not count in public indexes.
+ *
+ * @param label The section's title.
+ * @return A new combobox section entry.
+ */
+static dt_bauhaus_combobox_entry_t *new_combobox_section(const char *label)
+{
+  dt_bauhaus_combobox_entry_t *entry = new_combobox_separator(1.f);
+  dt_free(entry->label);
+  entry->label = g_strdup(label);
+  return entry;
+}
+
 static void free_combobox_entry(gpointer data)
 {
   dt_bauhaus_combobox_entry_t *entry = (dt_bauhaus_combobox_entry_t *)data;
@@ -2009,6 +2026,22 @@ void dt_bauhaus_combobox_insert_separator_with_height(GtkWidget *widget, int pos
   if(entry_pos <= d->active) d->active++;
 }
 
+gboolean dt_bauhaus_combobox_insert_section(GtkWidget *widget, const char *text, const int value)
+{
+  dt_bauhaus_combobox_data_t *d = _combobox_data(widget);
+  if(IS_NULL_PTR(d) || IS_NULL_PTR(text)) return FALSE;
+
+  for(int i = 0; i < d->entries->len; i++)
+  {
+    const dt_bauhaus_combobox_entry_t *entry = g_ptr_array_index(d->entries, i);
+    if(entry->is_separator || GPOINTER_TO_INT(entry->data) != value) continue;
+    g_ptr_array_insert(d->entries, i, new_combobox_section(text));
+    if(i <= d->active) d->active++;
+    return TRUE;
+  }
+  return FALSE;
+}
+
 int dt_bauhaus_combobox_length(GtkWidget *widget)
 {
   const dt_bauhaus_combobox_data_t *d = _combobox_data(widget);
@@ -2714,6 +2747,19 @@ static gboolean dt_bauhaus_popup_draw(GtkWidget *widget, cairo_t *crf, gpointer 
       {
         const dt_bauhaus_combobox_entry_t *entry = g_ptr_array_index(d->entries, j);
         const double entry_height = _bh_get_combobox_entry_height(w, entry);
+        if(entry->is_separator && entry->label[0] != '\0')
+        {
+          // a section title, left-aligned against the right-aligned entries, hidden while keys filter them
+          if(w->bauhaus->keys_cnt == 0)
+          {
+            set_color(cr, text_color_insensitive);
+            GdkRectangle bounding_title = { .x = 0., .y = popup_y, .width = main_width, .height = entry_height };
+            show_pango_text(w, context, cr, &bounding_title, entry->label, BH_ALIGN_LEFT, BH_ALIGN_MIDDLE,
+                            PANGO_ELLIPSIZE_END, NULL, NULL, NULL, GTK_STATE_FLAG_INSENSITIVE);
+          }
+          popup_y += entry_height;
+          continue;
+        }
         if(entry->is_separator)
         {
           if(w->bauhaus->keys_cnt == 0)

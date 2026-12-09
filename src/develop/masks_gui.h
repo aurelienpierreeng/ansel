@@ -687,6 +687,9 @@ gboolean dt_masks_remove_shape_from_group(struct dt_iop_module_t *module, dt_mas
 gboolean dt_masks_delete_shape(struct dt_iop_module_t *module, dt_masks_form_t *sel, int parent_id,
                                dt_masks_form_gui_t *mask_gui, int form_id);
 
+/** Whether a shape is being drawn for this module. */
+gboolean dt_masks_module_is_creating(const dt_iop_module_t *module);
+
 // Remove a mask
 gboolean dt_masks_form_exit_creation(dt_iop_module_t *module, dt_masks_form_gui_t *gui);
 

@@ -414,6 +414,9 @@ void dt_bauhaus_combobox_insert_full(GtkWidget *widget, const char *text, dt_bau
 // Insert before public index pos, or at the end when pos == dt_bauhaus_combobox_length().
 void dt_bauhaus_combobox_insert_separator(GtkWidget *widget, int pos);
 void dt_bauhaus_combobox_insert_separator_with_height(GtkWidget *widget, int pos, float row_height_factor);
+// A section title: a row naming the entries below it, inserted before the entry whose value is `value`. Like a
+// separator, it is never selected and does not count in public indexes. FALSE when no entry has that value.
+gboolean dt_bauhaus_combobox_insert_section(GtkWidget *widget, const char *text, int value);
 int dt_bauhaus_combobox_length(GtkWidget *widget);
 void dt_bauhaus_combobox_set_editable(GtkWidget *w, int editable);
 void dt_bauhaus_combobox_set_selected_text_align(GtkWidget *widget, const dt_bauhaus_combobox_alignment_t text_align);
