@@ -793,7 +793,8 @@ static int dt_control_merge_rgb_process(dt_imageio_module_data_t *datai,
 
   double mean[3];
   for(int c = 0; c < 3; c++) mean[c] = count[c] ? sum[c] / (double)count[c] : 0.0;
-  const int best = (mean[0] >= mean[1] && mean[0] >= mean[2]) ? 0 : (mean[1] >= mean[2]) ? 1 : 2;
+  int best = mean[1] >= mean[2] ? 1 : 2;
+  if(mean[0] >= mean[best]) best = 0;
   double second = 0.0;
   for(int c = 0; c < 3; c++)
     if(c != best) second = fmax(second, mean[c]);

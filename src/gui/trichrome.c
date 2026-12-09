@@ -228,7 +228,7 @@ static void _led_dialog_set_folder(GtkFileChooser *chooser, GList *imgs)
   if(IS_NULL_PTR(img)) return;
   char folder[DT_PATH_MAX] = { 0 };
   dt_image_film_roll_directory(img, folder, sizeof(folder));
-  dt_image_cache_read_release((dt_image_t *)img);
+  dt_image_cache_read_release(img);
   if(folder[0]) gtk_file_chooser_set_current_folder(chooser, folder);
 }
 
