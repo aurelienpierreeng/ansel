@@ -70,11 +70,12 @@ static int _led_cfa_colour(const dt_image_t *img, const int x, const int y)
 }
 
 /**
- * Mean of each sensor colour over the trimmed mosaic, black subtracted, and whether the brightest
- * colour clips: more than one photosite in 10,000 of that colour at the white point.
+ * Mean of each sensor colour over the trimmed mosaic, black subtracted; whether the brightest
+ * colour stands out, at least 1.5 times each of the two others, as under a single light; and whether
+ * it clips: more than one photosite in 10,000 of that colour at the white point.
  */
 static void _led_measure_mosaic(const dt_image_t *img, const void *pixels, double mean[3], int *brightest,
-                                gboolean *clipped)
+                                gboolean *single_light, gboolean *clipped)
 {
   double sum[3] = { 0.0 };
   size_t count[3] = { 0 };
@@ -95,8 +96,10 @@ static void _led_measure_mosaic(const dt_image_t *img, const void *pixels, doubl
     }
 
   for(int c = 0; c < 3; c++) mean[c] = count[c] ? sum[c] / (double)count[c] : 0.0;
-  const int best = (mean[0] >= mean[1] && mean[0] >= mean[2]) ? 0 : (mean[1] >= mean[2]) ? 1 : 2;
+  int best = mean[1] >= mean[2] ? 1 : 2;
+  if(mean[0] >= mean[best]) best = 0;
   *brightest = best;
+  *single_light = mean[best] > 0.0 && mean[best] >= 1.5 * fmax(mean[(best + 1) % 3], mean[(best + 2) % 3]);
   *clipped = (at_white[best] * 10000 > count[best]);
 }
 
@@ -124,13 +127,11 @@ static const char *_led_measure_shot(const char *path, double mean[3], int *colo
   }
   else
   {
+    gboolean single_light = FALSE;
     gboolean clipped = FALSE;
-    _led_measure_mosaic(img, buf.buf, mean, colour, &clipped);
-    double second = 0.0;
-    for(int c = 0; c < 3; c++)
-      if(c != *colour) second = fmax(second, mean[c]);
+    _led_measure_mosaic(img, buf.buf, mean, colour, &single_light, &clipped);
 
-    if(mean[*colour] <= 0.0 || mean[*colour] < 1.5 * second)
+    if(!single_light)
       error = _("One colour of the sensor does not stand out in this image: it is not lit by a single red, "
                 "green or blue light.");
     else if(clipped)
