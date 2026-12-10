@@ -147,6 +147,15 @@ the session's settings, the right one what is used while shooting.
   the session; a preset holds those four, after the name of the kind, and nothing else), and leaves
   alone a light that was lit with its button. **Load the light's default** copies the
   default into the sliders on request.
+- **The level sliders are in EV below full power**, 0 to −8 EV (*on top of `f63b0d4746`, 2026-12-10*).
+  The firmware sets the duty cycle of a 40 kHz PWM to `level / 255` of its period, linearly
+  (`firmware_bsl1/main.c`, `update_pwm_pin()`), but the light is not proportional to the level:
+  measured with the camera, it is proportional to the level plus an offset of each LED, about 52
+  levels for green and 17 for blue, both found again in two normalizations; red's could not be told
+  from the noise. The EV of a slider is that of the duty
+  cycle, not of the light. What is stored, sent and kept in presets is
+  still the level, 1 to 255: the EV set goes to the nearest level, so near −8 EV the light moves by
+  whole levels (level 1 is −7.99 EV, 2 is −6.99).
 - **What a board can do is the web app's choice, by hardware id** (`dt_scanlight_features()`):
   white, shutter and telemetry on every board but 2; infrared and trim on 0 and 4; focus on 3 and
   4. An unknown id gets white, shutter and telemetry. Widgets a board lacks are hidden, and

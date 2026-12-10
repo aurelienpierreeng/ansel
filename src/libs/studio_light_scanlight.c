@@ -39,6 +39,7 @@
 #include "widgets/widget_settings.h"
 
 #include <glib/gi18n.h>
+#include <math.h>
 #include <string.h>
 
 #define LIGHT_POLL_MS 200
@@ -222,11 +223,28 @@ static char *_describe_failure(const dt_scanlight_error_t error, const char *pat
   }
 }
 
+/* The sliders are in EV of the level below 255. The firmware turns a level into the duty cycle of a
+ * 40 kHz PWM, linearly and without a curve (main.c, update_pwm_pin()), so one EV less is half the duty
+ * cycle. The light itself falls by less, each LED behaving as the level plus an offset (doc/scanlight.md).
+ * The levels kept, sent and in presets stay 0 to 255; level 1, the dimmest a lit channel can be, is
+ * LIGHT_MIN_EV. */
+#define LIGHT_MIN_EV -8.f
+
+static float _ev_of_level(const int level)
+{
+  return level > 0 ? log2f(level / 255.f) : LIGHT_MIN_EV;
+}
+
+static uint8_t _level_of_ev(const float ev)
+{
+  return (uint8_t)CLAMP(roundf(255.f * exp2f(ev)), 1.f, 255.f);
+}
+
 /** The level of a channel as the sliders set it: infrared has none, the web app sends it full. */
 static uint8_t _level(dt_lib_scanlight_t *d, const int channel)
 {
   if(channel == DT_SCANLIGHT_IR) return 255;
-  return (uint8_t)CLAMP(dt_bauhaus_slider_get(d->level[channel]), 0.f, 255.f);
+  return _level_of_ev(dt_bauhaus_slider_get(d->level[channel]));
 }
 
 static void _levels_of(dt_lib_scanlight_t *d, const dt_lib_scanlight_mask_t mask,
@@ -511,7 +529,7 @@ static void _connect_toggled(GtkToggleButton *button, dt_lib_scanlight_t *d)
 static void _level_changed(GtkWidget *slider, dt_lib_scanlight_t *d)
 {
   for(int c = 0; c < 4; c++)
-    if(slider == d->level[c]) dt_conf_set_int(_level_keys[c], (int)dt_bauhaus_slider_get(slider));
+    if(slider == d->level[c]) dt_conf_set_int(_level_keys[c], _level(d, c));
   if(d->mask != LIGHT_OFF) _send_levels(d);
 }
 
@@ -524,7 +542,7 @@ static void _mask_clicked(GtkButton *button, dt_lib_scanlight_t *d)
 static void _load_default_clicked(__attribute__((unused)) GtkButton *button, dt_lib_scanlight_t *d)
 {
   // The sliders' own callbacks store the levels and relight what is lit.
-  for(int c = 0; c < 3; c++) dt_bauhaus_slider_set(d->level[c], d->state.default_rgb[c]);
+  for(int c = 0; c < 3; c++) dt_bauhaus_slider_set(d->level[c], _ev_of_level(d->state.default_rgb[c]));
 }
 
 static void _save_default_answered(dt_gui_alert_t *alert, void *data)
@@ -747,10 +765,14 @@ static void *_gui_init(GtkWidget *page)
   const float stops[4][3] = { { 1.f, 0.f, 0.f }, { 0.f, 1.f, 0.f }, { 0.f, 0.f, 1.f }, { 1.f, 1.f, 1.f } };
   for(int c = 0; c < 4; c++)
   {
-    d->level[c] = _slider(level_labels[c], 0.f, 255.f, 1.f, CLAMP(dt_conf_get_int(_level_keys[c]), 0, 255), 0);
+    d->level[c] = _slider(level_labels[c], LIGHT_MIN_EV, 0.f, 0.01f,
+                          _ev_of_level(CLAMP(dt_conf_get_int(_level_keys[c]), 0, 255)), 2);
+    dt_bauhaus_slider_set_format(d->level[c], _(" EV"));
     dt_bauhaus_slider_set_stop(d->level[c], 0.f, 0.f, 0.f, 0.f);
     dt_bauhaus_slider_set_stop(d->level[c], 1.f, stops[c][0], stops[c][1], stops[c][2]);
-    gtk_widget_set_tooltip_text(d->level[c], _("The level the buttons below light this channel at"));
+    gtk_widget_set_tooltip_text(d->level[c], _("How far below full power the buttons below light this channel. "
+                                               "Each EV halves the channel's level, its light by a little less; the "
+                                               "lowest levels move by whole steps of the light's 255."));
     g_signal_connect(G_OBJECT(d->level[c]), "value-changed", G_CALLBACK(_level_changed), d);
     gtk_box_pack_start(GTK_BOX(d->controls), d->level[c], FALSE, FALSE, 0);
   }
@@ -962,7 +984,7 @@ static int _set_params(void *data, const void *params, int size)
   dt_lib_scanlight_params_t p;
   memcpy(&p, params, sizeof(p));
   // The sliders' own callbacks store the levels and relight what is lit.
-  for(int c = 0; c < 4; c++) dt_bauhaus_slider_set(d->level[c], CLAMP(p.levels[c], 0, 255));
+  for(int c = 0; c < 4; c++) dt_bauhaus_slider_set(d->level[c], _ev_of_level(CLAMP(p.levels[c], 0, 255)));
   return 0;
 }
 
