@@ -355,6 +355,14 @@ int dt_exif_read_blob(uint8_t **buf, const char *path, const int32_t imgid, cons
         "Exif.Image.ActiveArea",
         "Exif.Image.MaskedAreas",
         "Exif.Image.AsShotICCProfile",
+        // How the source encodes its samples. Copied over, a DNG source's levels replace those
+        // dt_imageio_write_dng() has written, and its WhiteLevel of 65535 makes a merged raw black.
+        "Exif.Image.LinearizationTable",
+        "Exif.Image.BlackLevelRepeatDim",
+        "Exif.Image.BlackLevel",
+        "Exif.Image.BlackLevelDeltaH",
+        "Exif.Image.BlackLevelDeltaV",
+        "Exif.Image.WhiteLevel",
         "Exif.Image.OpcodeList1",
         "Exif.Image.OpcodeList2",
         "Exif.Image.OpcodeList3",
