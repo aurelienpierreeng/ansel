@@ -54,8 +54,14 @@ typedef enum dt_gphoto_setting_t
   DT_GPHOTO_APERTURE,
   DT_GPHOTO_QUALITY,  // raw, JPEG, both
   DT_GPHOTO_TARGET,   // where the camera keeps a shot: its memory card or its internal memory
+  // The live view window's own, after the module's.
+  DT_GPHOTO_LIVEVIEW_SIZE,  // the size of the frames it sends
+  DT_GPHOTO_LIVEVIEW_ZOOM,  // how much of the frame they show: see dt_gphoto_zoom_next()
   DT_GPHOTO_SETTINGS
 } dt_gphoto_setting_t;
+
+/** The settings the module itself shows: those before the live view window's. */
+#define DT_GPHOTO_MODULE_SETTINGS DT_GPHOTO_LIVEVIEW_SIZE
 
 /** Why a shot did not reach the folder, for dt_gphoto_pop_failure(). */
 typedef enum dt_gphoto_failure_t
@@ -83,6 +89,11 @@ typedef struct dt_gphoto_state_t
   gboolean liveview;        // frames are coming: dt_gphoto_get_preview() has one
   guint preview_serial;     // changes with each new frame
   char liveview_error[256]; // why live view stopped by itself; empty while it runs or was not asked
+  gboolean can_focus_point; // dt_gphoto_set_focus_point() knows how to tell this camera
+  gboolean focus_known;     // focus_x, focus_y were set from here: the camera's own is not known
+  double focus_x, focus_y;  // the focus point last set, in fractions of the whole frame
+  double zoom_width;        // the share of the frame's width a zoomed frame shows: 1 when it is whole,
+                            // 0 when not known
   guint settings_serial;    // changes with any setting's value or choices: read them again
 } dt_gphoto_state_t;
 
@@ -124,6 +135,16 @@ void dt_gphoto_set_liveview(dt_gphoto_t *camera, const gboolean on);
  * @param serial set to the frame's dt_gphoto_state_t.preview_serial.
  * @return a new reference, or NULL before the first frame; free with g_bytes_unref(). */
 GBytes *dt_gphoto_get_preview(dt_gphoto_t *camera, guint *serial);
+
+/** @brief Set the camera's focus point, where the frame is zoomed in, to @p x, @p y: fractions of the
+ * whole frame's width and height, from its top left corner. Only when can_focus_point. */
+void dt_gphoto_set_focus_point(dt_gphoto_t *camera, const double x, const double y);
+
+/** @brief The zoom choice one step from @p value among the driver's @p choices: closer in when
+ * @p direction is positive, further out otherwise. On Nikon, `liveviewzoomarea` names the width of
+ * the area shown, in the sensor's pixels, and 0 the whole frame: the smaller, the closer in.
+ * @return newly allocated, or NULL when there is no step that way; free with g_free(). */
+char *dt_gphoto_zoom_next(const char *const *choices, const char *value, const int direction);
 
 /** @brief The oldest shot that did not reach the folder, with what happened to it.
  * @return newly allocated "file: reason", or NULL when there is none; free with g_free(). */

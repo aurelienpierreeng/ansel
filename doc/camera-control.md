@@ -170,8 +170,8 @@ opened first.
 
 ## Live view
 
-*Added on top of `63e1b0e036`, 2026-12-10. Used on the Nikon Z6 the same day. Its frame rate was not
-measured.*
+*Added on top of `63e1b0e036`, 2026-12-10; size, zoom and focus point on top of `5ca56b8fa2`, the same
+day. Used on the Nikon Z6 the same day, and measured under [Live view on the Z6](#live-view-on-the-z6).*
 
 **The device layer.** `dt_gphoto_set_liveview()` only says whether frames are wanted. The thread that
 owns the camera does the rest:
@@ -207,6 +207,36 @@ the view it is in, Studio Capture: guide type and flip are stored per view
 shared by every view. Only the on/off state is the window's own
 (`studio_capture/camera/liveview_guides`).
 
+**Size and zoom** are two more settings, read and set like the module's, under the names the drivers
+give them, and shown in the window's toolbar rather than the module (`DT_GPHOTO_MODULE_SETTINGS`
+counts the module's):
+- **Size** is `liveviewsize`, a combobox with the camera's own choices. ptp2 gives that name on
+  Nikon, Canon, Sony, Fujifilm, Olympus and Panasonic, read in its `camlibs/ptp2/config.c`.
+- **Zoom** is Nikon's `liveviewzoomarea`, stepped by **−** and **+** (`dt_gphoto_zoom_next()`, covered
+  by `test_gphoto`). Its choices name the width shown in the sensor's pixels, 0 the whole frame. A
+  zoom whose choices are not all numbers is not offered: Olympus's `liveviewzoom` (3x to 14x) has no
+  choice for the whole frame, and Canon's `eoszoom` is a text whose values ptp2 does not list. Neither
+  was tried.
+
+**The focus point.** A click on the frame sets the camera's focus point
+(`dt_gphoto_set_focus_point()`, in fractions of the whole frame). Each driver takes it its own way,
+found once the camera is open:
+
+| Driver | Entry | Coordinates | Tried |
+|---|---|---|---|
+| Nikon | `changeafarea`, `XxY` | the sensor's pixels, taken as the largest `imagesize` choice | Z6 |
+| Sony | `spotfocusarea`, `x,y` | 640x480, by ptp2's own bounds | no |
+
+With neither, a click does nothing. Canon's `eoszoomposition` and Olympus's `afpoint` exist in ptp2,
+but in coordinates its code does not give.
+
+On the Z6, zooming in centres the frame on the focus point. So a click on a zoomed frame moves the
+point by its distance from the frame's centre, scaled by the share of the width shown
+(`state.zoom_width`: the zoom's width over the sensor's). Near the sensor's edges, the camera
+cannot centre the zoomed area on the point, and a click lands less exactly. The camera's own point is
+not known until one is set from Ansel, so the first **+** sets it at the centre first. A square marks
+the point on the whole frame.
+
 ## Measured on a Nikon Z6
 
 On 2026-12-10, a Nikon Z6 on USB, with the big scanlight v1 (hardware id 0):
@@ -227,3 +257,28 @@ On 2026-12-10, a Nikon Z6 on USB, with the big scanlight v1 (hardware id 0):
   the copy of a 27 MB raw. Each step's `shot in` line follows its file's copy by less than 0.1 ms.
 - **Names.** The camera's numbering had restarted, and `capt0000.nef` was still in the folder from an
   earlier shot. The new one was written as `capt0000_1.nef`.
+
+### Live view on the Z6
+
+On 2026-12-10, with a program calling `gp_camera_capture_preview()` 80 times per setting
+(`gphoto2 --get-config` for the choices), the light bare between the film holder's edges:
+
+| `liveviewsize` | Frame | JPEG | New frames a second |
+|---|---|---|---|
+| QVGA | 320 x 212 | 3 kB | 23 |
+| VGA (as set) | 640 x 424 | 7 kB | 27 |
+| XGA | 1024 x 680 | 14 kB | 28 |
+
+- The camera answered 75–125 calls a second, but sent the same frame again in between: a frame was
+  counted new when its MD5 changed. About 25–30 new frames a second at every size: the 25 a second
+  the thread asks for loses next to nothing, and XGA costs no rate.
+- `liveviewzoomarea` offered `0`, `512`, `1024`, `2048`. Zoomed, the frame stays 640 x 424 and shows
+  part of the sensor. With 1024 and `changeafarea` at 5500x2000, the film holder's right edge, at about
+  5290 sensor pixels in the whole XGA frame, showed 180 pixels from the left: an area about 1000
+  sensor pixels wide, centred on the point. So the choice is the area's width, and 6048x4024 the
+  point's coordinates, to within that reading.
+- The rate zoomed in was not measured: the bare light saturates, and a new frame of it gives the same
+  JPEG.
+- In Ansel, zoomed in, the camera reports `aelocked` On and `movieprohibit` "In enlarged liveview",
+  both cleared back on the whole frame.
+

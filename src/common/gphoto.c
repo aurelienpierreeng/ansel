@@ -62,12 +62,18 @@ static const char *const _setting_names[DT_GPHOTO_SETTINGS][3] = {
   [DT_GPHOTO_APERTURE] = { "f-number", "aperture", NULL },
   [DT_GPHOTO_QUALITY] = { "imagequality", "imageformat", NULL },
   [DT_GPHOTO_TARGET] = { "capturetarget", NULL },
+  // Nikon, Canon, Sony, Fujifilm, Olympus and Panasonic all call it so in ptp2.
+  [DT_GPHOTO_LIVEVIEW_SIZE] = { "liveviewsize", NULL },
+  // Nikon's. Olympus's "liveviewzoom" (3x to 14x) has no choice for the whole frame, and Canon's
+  // "eoszoom" is a text whose values ptp2 does not list: neither was tried.
+  [DT_GPHOTO_LIVEVIEW_ZOOM] = { "liveviewzoomarea", NULL },
 };
 
 typedef enum _command_type_t
 {
   COMMAND_CAPTURE,
-  COMMAND_SET
+  COMMAND_SET,
+  COMMAND_FOCUS_POINT
 } _command_type_t;
 
 typedef struct _command_t
@@ -75,6 +81,7 @@ typedef struct _command_t
   _command_type_t type;
   dt_gphoto_setting_t setting;
   char *value;
+  double x, y;  // COMMAND_FOCUS_POINT's
 } _command_t;
 
 typedef struct _setting_t
@@ -107,6 +114,11 @@ struct dt_gphoto_t
   gboolean liveview_on;     // frames were asked of the camera, so its live view is to be turned off
   gint64 preview_last;      // when the last frame was asked for
   int preview_errors;       // frames that failed in a row
+  // How the focus point is told, found once the camera is open: the entry, the size of the area its
+  // coordinates span, and what separates them. NULL entry when the camera has none known.
+  const char *focus_entry;
+  int focus_width, focus_height;
+  char focus_separator;
 
   // Shared, under lock.
   GMutex lock;
@@ -377,6 +389,114 @@ static gboolean _read_entry(dt_gphoto_t *cam, const char *name, const gboolean t
   return ok;
 }
 
+/** The share of the frame's width a zoom @p value shows: Nikon's names the width shown in the
+ * sensor's pixels, and the focus point's coordinates span the sensor. 0 when not known. */
+static double _zoom_width(const char *value, const int sensor_width)
+{
+  char *end = NULL;
+  const double area = value ? g_ascii_strtod(value, &end) : -1.;
+  if(IS_NULL_PTR(end) || end == value || *end != '\0' || area < 0.) return 0.;
+  if(area == 0.) return 1.;
+  return sensor_width > 0 ? MIN(area / sensor_width, 1.) : 0.;
+}
+
+char *dt_gphoto_zoom_next(const char *const *choices, const char *value, const int direction)
+{
+  if(IS_NULL_PTR(choices) || IS_NULL_PTR(value)) return NULL;
+  // Each choice's place from the whole frame in: 0 first, then the widest area to the narrowest. A
+  // choice that is no number leaves the order unknown.
+  const int n = g_strv_length((gchar **)choices);
+  double *area = g_new(double, n);
+  gboolean known = TRUE;
+  for(int k = 0; k < n && known; k++)
+  {
+    char *end = NULL;
+    area[k] = g_ascii_strtod(choices[k], &end);
+    known = end != choices[k] && *end == '\0' && area[k] >= 0.;
+    if(area[k] == 0.) area[k] = G_MAXDOUBLE;
+  }
+  int current = -1;
+  for(int k = 0; k < n && known; k++)
+    if(!strcmp(choices[k], value)) current = k;
+  int next = -1;
+  if(known && current >= 0)
+    for(int k = 0; k < n; k++)
+    {
+      // The nearest choice on the side asked for: closer in, the widest of the narrower areas;
+      // further out, the narrowest of the wider ones.
+      if(direction > 0 && area[k] < area[current] && (next < 0 || area[k] > area[next])) next = k;
+      if(direction <= 0 && area[k] > area[current] && (next < 0 || area[k] < area[next])) next = k;
+    }
+  dt_free(area);
+  return next >= 0 ? g_strdup(choices[next]) : NULL;
+}
+
+/** Find how this camera takes a focus point. Nikon's "changeafarea" takes "XxY" in the sensor's
+ * pixels: the Z6's 6048x4024 matched what the zoomed frame showed (doc/camera-control.md), and the
+ * largest image size is taken as the sensor's. Sony's "spotfocusarea" takes "x,y" in a 640x480 area,
+ * by ptp2's own bounds; it was not tried. */
+static void _find_focus_point(dt_gphoto_t *cam)
+{
+  char *value = NULL;
+  char *size = NULL;
+  char **sizes = NULL;
+  if(_read_entry(cam, "changeafarea", TRUE, &value, NULL, NULL)
+     && _read_entry(cam, "imagesize", FALSE, &size, &sizes, NULL))
+  {
+    for(int k = 0; sizes && sizes[k]; k++)
+    {
+      int w = 0, h = 0;
+      if(sscanf(sizes[k], "%dx%d", &w, &h) == 2 && (gint64)w * h > (gint64)cam->focus_width * cam->focus_height)
+      {
+        cam->focus_width = w;
+        cam->focus_height = h;
+      }
+    }
+    if(cam->focus_width > 0)
+    {
+      cam->focus_entry = "changeafarea";
+      cam->focus_separator = 'x';
+    }
+  }
+  else if(_read_entry(cam, "spotfocusarea", TRUE, &value, NULL, NULL))
+  {
+    cam->focus_entry = "spotfocusarea";
+    cam->focus_width = 640;
+    cam->focus_height = 480;
+    cam->focus_separator = ',';
+  }
+  g_strfreev(sizes);
+  dt_free(size);
+  dt_free(value);
+  dt_print(DT_DEBUG_CONTROL, "[gphoto] focus point: %s %dx%d\n", cam->focus_entry ? cam->focus_entry : "none",
+           cam->focus_width, cam->focus_height);
+  g_mutex_lock(&cam->lock);
+  cam->state.can_focus_point = cam->focus_entry != NULL;
+  g_mutex_unlock(&cam->lock);
+}
+
+static void _set_focus_point(dt_gphoto_t *cam, const double x, const double y)
+{
+  if(IS_NULL_PTR(cam->focus_entry)) return;
+  const int px = (int)lround(CLAMP(x, 0., 1.) * (cam->focus_width - 1));
+  const int py = (int)lround(CLAMP(y, 0., 1.) * (cam->focus_height - 1));
+  char text[32];
+  g_snprintf(text, sizeof(text), "%d%c%d", px, cam->focus_separator, py);
+  CameraWidget *widget = NULL;
+  int result = gp_camera_get_single_config(cam->camera, cam->focus_entry, &widget, cam->context);
+  if(result >= GP_OK) result = gp_widget_set_value(widget, text);
+  if(result >= GP_OK) result = gp_camera_set_single_config(cam->camera, cam->focus_entry, widget, cam->context);
+  if(widget) gp_widget_free(widget);
+  dt_print(DT_DEBUG_CONTROL, "[gphoto] focus point %s = %s: %s\n", cam->focus_entry, text,
+           result >= GP_OK ? "done" : gp_result_as_string(result));
+  if(result < GP_OK) return;
+  g_mutex_lock(&cam->lock);
+  cam->state.focus_known = TRUE;
+  cam->state.focus_x = CLAMP(x, 0., 1.);
+  cam->state.focus_y = CLAMP(y, 0., 1.);
+  g_mutex_unlock(&cam->lock);
+}
+
 /** Read every setting, and the battery, and tell the GUI when anything changed. */
 static void _read_settings(dt_gphoto_t *cam)
 {
@@ -410,6 +530,9 @@ static void _read_settings(dt_gphoto_t *cam)
     }
   }
   if(changed) cam->state.settings_serial++;
+  cam->state.zoom_width = _zoom_width(cam->settings[DT_GPHOTO_LIVEVIEW_ZOOM].name
+                                        ? cam->settings[DT_GPHOTO_LIVEVIEW_ZOOM].value : "0",
+                                      cam->focus_width);
   g_strlcpy(cam->state.battery, battery ? battery : "", sizeof(cam->state.battery));
   g_mutex_unlock(&cam->lock);
   dt_free(battery);
@@ -701,6 +824,8 @@ static gpointer _worker(gpointer user_data)
     gp_camera_get_abilities(cam->camera, &abilities);
     const gboolean can_trigger = (abilities.operations & GP_OPERATION_TRIGGER_CAPTURE) != 0;
     dt_print(DT_DEBUG_CONTROL, "[gphoto] %s on %s, trigger %d\n", cam->state.model, cam->state.port, can_trigger);
+    // Before the settings: the zoom's share of the frame needs the sensor's size.
+    _find_focus_point(cam);
     _read_settings(cam);
     _set_message(cam, NULL);
     _set_status(cam, DT_GPHOTO_READY, DT_GPHOTO_OK);
@@ -715,6 +840,8 @@ static gpointer _worker(gpointer user_data)
       {
         if(command->type == COMMAND_CAPTURE)
           _capture(cam, can_trigger);
+        else if(command->type == COMMAND_FOCUS_POINT)
+          _set_focus_point(cam, command->x, command->y);
         else
           _set_setting(cam, command->setting, command->value);
         _command_free(command);
@@ -862,6 +989,15 @@ void dt_gphoto_set_liveview(dt_gphoto_t *camera, const gboolean on)
   camera->liveview_wanted = on;
   if(on) camera->state.liveview_error[0] = '\0';
   g_mutex_unlock(&camera->lock);
+}
+
+void dt_gphoto_set_focus_point(dt_gphoto_t *camera, const double x, const double y)
+{
+  _command_t *command = g_malloc0(sizeof(_command_t));
+  command->type = COMMAND_FOCUS_POINT;
+  command->x = x;
+  command->y = y;
+  g_async_queue_push(camera->commands, command);
 }
 
 GBytes *dt_gphoto_get_preview(dt_gphoto_t *camera, guint *serial)

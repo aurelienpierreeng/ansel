@@ -37,6 +37,8 @@
 #include "system/mem_alloc.h"
 #include "views/dev_toolbox.h"
 #include "widgets/bauhaus.h"
+#include "widgets/button.h"
+#include "widgets/draw.h"
 #include "widgets/paint.h"
 #include "widgets/togglebutton.h"
 #include "widgets/widget_settings.h"
@@ -71,6 +73,8 @@ typedef struct dt_lib_studio_camera_t
   GtkWidget *liveview_window;
   GtkWidget *liveview_area;
   GtkWidget *grid;          // in the window's toolbar: guide lines over the frame, options on right click
+  GtkWidget *zoom_out, *zoom_in;
+  double frame_left, frame_top, frame_width, frame_height;  // where the last frame was drawn, 0 wide if none
   cairo_surface_t *frame;   // the last frame decoded, in the display's profile
   guint frame_serial;       // its preview_serial
   guint liveview_poll;
@@ -163,6 +167,29 @@ static void _add_choice(GtkWidget *combo, const dt_gphoto_setting_t setting, con
   dt_free(label);
 }
 
+/** The zoom buttons, shown when the camera has a zoom whose steps are known, each sensitive while
+ * there is a step its way. */
+static void _update_zoom(dt_lib_studio_camera_t *d)
+{
+  if(IS_NULL_PTR(d->zoom_in)) return;
+  char *value = NULL;
+  char **choices = NULL;
+  gboolean readonly = FALSE;
+  const gboolean present
+      = d->camera && dt_gphoto_get_setting(d->camera, DT_GPHOTO_LIVEVIEW_ZOOM, &value, &choices, &readonly);
+  char *in = present ? dt_gphoto_zoom_next((const char *const *)choices, value, 1) : NULL;
+  char *out = present ? dt_gphoto_zoom_next((const char *const *)choices, value, -1) : NULL;
+  const gboolean usable = present && (in || out);
+  gtk_widget_set_visible(d->zoom_in, usable);
+  gtk_widget_set_visible(d->zoom_out, usable);
+  gtk_widget_set_sensitive(d->zoom_in, in && !readonly);
+  gtk_widget_set_sensitive(d->zoom_out, out && !readonly);
+  dt_free(in);
+  dt_free(out);
+  g_strfreev(choices);
+  dt_free(value);
+}
+
 /** Fill the comboboxes with the camera's choices: a setting the camera lacks is hidden. */
 static void _show_settings(dt_lib_studio_camera_t *d)
 {
@@ -173,6 +200,8 @@ static void _show_settings(dt_lib_studio_camera_t *d)
     char **choices = NULL;
     gboolean readonly = FALSE;
     GtkWidget *combo = d->setting[s];
+    // The zoom has buttons, and the live view size a combobox only once the window is made.
+    if(IS_NULL_PTR(combo)) continue;
     if(dt_gphoto_get_setting(d->camera, s, &value, &choices, &readonly) && choices && choices[0])
     {
       dt_bauhaus_combobox_clear(combo);
@@ -201,6 +230,7 @@ static void _show_settings(dt_lib_studio_camera_t *d)
   }
   d->filling = FALSE;
   d->settings_shown = d->state.settings_serial;
+  _update_zoom(d);
 }
 
 static const char *_folder(void)
@@ -362,10 +392,31 @@ static gboolean _liveview_draw(GtkWidget *widget, cairo_t *cr, dt_lib_studio_cam
     cairo_restore(cr);
 
     // The guides the toolbar button's options choose, over the frame only.
+    d->frame_left = left;
+    d->frame_top = top;
+    d->frame_width = scale * frame_width;
+    d->frame_height = scale * frame_height;
     if(dt_conf_get_bool("studio_capture/camera/liveview_guides"))
-      dt_guides_draw_lines(cr, left, top, scale * frame_width, scale * frame_height, 1.f);
+      dt_guides_draw_lines(cr, left, top, d->frame_width, d->frame_height, 1.f);
+
+    // The focus point set from here, on the whole frame: zoomed in, the camera centres the frame on it
+    // as far as the sensor's edges let it, so where it falls is not known exactly.
+    if(d->state.focus_known && d->state.zoom_width == 1.)
+    {
+      const double side = DT_PIXEL_APPLY_DPI(24.);
+      const double x = left + d->state.focus_x * d->frame_width - 0.5 * side;
+      const double y = top + d->state.focus_y * d->frame_height - 0.5 * side;
+      cairo_rectangle(cr, x, y, side, side);
+      cairo_set_line_width(cr, DT_PIXEL_APPLY_DPI(3.));
+      dt_draw_set_color_overlay(cr, FALSE, 0.6);
+      cairo_stroke_preserve(cr);
+      cairo_set_line_width(cr, DT_PIXEL_APPLY_DPI(1.));
+      dt_draw_set_color_overlay(cr, TRUE, 0.9);
+      cairo_stroke(cr);
+    }
     return TRUE;
   }
+  d->frame_width = d->frame_height = 0.;
 
   gchar *text = d->state.liveview_error[0]
                     ? g_strdup_printf(_("No live view: %s"), d->state.liveview_error)
@@ -489,6 +540,65 @@ static void _guides_preshow(gpointer popover)
   dt_guides_update_popover_values(GTK_WIDGET(popover));
 }
 
+/** A click sets the focus point. On the whole frame, where it falls; zoomed in, as far from the point
+ * set before as from the frame's centre, which the camera keeps on it. */
+static gboolean _liveview_pressed(__attribute__((unused)) GtkWidget *widget, GdkEventButton *event,
+                                  dt_lib_studio_camera_t *d)
+{
+  if(event->button != 1 || IS_NULL_PTR(d->camera) || !d->state.can_focus_point || d->frame_width <= 0.)
+    return FALSE;
+  const double fx = (event->x - d->frame_left) / d->frame_width;
+  const double fy = (event->y - d->frame_top) / d->frame_height;
+  const double share = d->state.zoom_width;
+  if(fx < 0. || fx > 1. || fy < 0. || fy > 1. || share <= 0.) return FALSE;
+  double x = fx, y = fy;
+  if(share < 1.)
+  {
+    // Before any point is set here, the zoom was asked on the centre (_zoom_clicked).
+    const double cx = d->state.focus_known ? d->state.focus_x : 0.5;
+    const double cy = d->state.focus_known ? d->state.focus_y : 0.5;
+    // The zoomed frame has the sensor's proportions: one share for both sides.
+    x = cx + (fx - 0.5) * share;
+    y = cy + (fy - 0.5) * share;
+  }
+  dt_gphoto_set_focus_point(d->camera, CLAMP(x, 0., 1.), CLAMP(y, 0., 1.));
+  return TRUE;
+}
+
+static void _zoom_clicked(GtkWidget *button, dt_lib_studio_camera_t *d)
+{
+  if(IS_NULL_PTR(d->camera)) return;
+  const int direction = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "zoom-direction"));
+  char *value = NULL;
+  char **choices = NULL;
+  if(dt_gphoto_get_setting(d->camera, DT_GPHOTO_LIVEVIEW_ZOOM, &value, &choices, NULL))
+  {
+    char *next = dt_gphoto_zoom_next((const char *const *)choices, value, direction);
+    if(next)
+    {
+      // The camera zooms on its focus point, which is not known until set from here: the centre then,
+      // so that a click in the zoomed frame lands where it is meant to.
+      if(direction > 0 && d->state.can_focus_point && !d->state.focus_known && d->state.zoom_width == 1.)
+        dt_gphoto_set_focus_point(d->camera, 0.5, 0.5);
+      dt_gphoto_set_setting(d->camera, DT_GPHOTO_LIVEVIEW_ZOOM, next);
+    }
+    dt_free(next);
+  }
+  g_strfreev(choices);
+  dt_free(value);
+}
+
+static GtkWidget *_zoom_button(dt_lib_studio_camera_t *d, DTGTKCairoPaintIconFunc paint, const int direction,
+                               const char *tooltip)
+{
+  GtkWidget *button = dtgtk_button_new(paint, 0, NULL);
+  gtk_widget_set_tooltip_text(button, tooltip);
+  g_object_set_data(G_OBJECT(button), "zoom-direction", GINT_TO_POINTER(direction));
+  g_signal_connect(G_OBJECT(button), "clicked", G_CALLBACK(_zoom_clicked), d);
+  gtk_widget_set_no_show_all(button, TRUE);
+  return button;
+}
+
 static void _liveview_window_new(dt_lib_studio_camera_t *d)
 {
   GtkWidget *window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
@@ -508,9 +618,24 @@ static void _liveview_window_new(dt_lib_studio_camera_t *d)
   d->liveview_area = gtk_drawing_area_new();
   gtk_widget_set_size_request(d->liveview_area, DT_PIXEL_APPLY_DPI(160), DT_PIXEL_APPLY_DPI(107));
   g_signal_connect(G_OBJECT(d->liveview_area), "draw", G_CALLBACK(_liveview_draw), d);
+  gtk_widget_add_events(d->liveview_area, GDK_BUTTON_PRESS_MASK);
+  g_signal_connect(G_OBJECT(d->liveview_area), "button-press-event", G_CALLBACK(_liveview_pressed), d);
 
   // The toolbar, under the frame.
   GtkWidget *toolbar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, DT_GUI_BOX_SPACING);
+  // The camera's own choices of size, filled at the next poll like the module's settings.
+  GtkWidget *size = d->setting[DT_GPHOTO_LIVEVIEW_SIZE] = dt_bauhaus_combobox_new(dt_bauhaus_get_global(), DT_GUI_MODULE(NULL));
+  dt_bauhaus_widget_set_label(size, _("Size"));
+  gtk_widget_set_tooltip_text(size, _("The size of the frames the camera sends"));
+  g_object_set_data(G_OBJECT(size), "camera-setting", GINT_TO_POINTER(DT_GPHOTO_LIVEVIEW_SIZE));
+  g_signal_connect(G_OBJECT(size), "value-changed", G_CALLBACK(_setting_changed), d);
+  gtk_widget_set_no_show_all(size, TRUE);
+  gtk_widget_set_size_request(size, DT_PIXEL_APPLY_DPI(160), -1);
+  gtk_box_pack_start(GTK_BOX(toolbar), size, FALSE, FALSE, 0);
+  d->zoom_out = _zoom_button(d, dtgtk_cairo_paint_minus_simple, -1, _("Show more of the frame"));
+  d->zoom_in = _zoom_button(d, dtgtk_cairo_paint_plus_simple, 1, _("Zoom in on the focus point"));
+  gtk_box_pack_start(GTK_BOX(toolbar), d->zoom_out, FALSE, FALSE, 0);
+  gtk_box_pack_start(GTK_BOX(toolbar), d->zoom_in, FALSE, FALSE, 0);
   d->grid = dtgtk_togglebutton_new(dtgtk_cairo_paint_grid, 0, NULL);
   gtk_widget_set_tooltip_text(d->grid, _("Toggle guide lines\nright click for guides options"));
   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(d->grid), dt_conf_get_bool("studio_capture/camera/liveview_guides"));
@@ -529,6 +654,8 @@ static void _liveview_window_new(dt_lib_studio_camera_t *d)
   gtk_container_add(GTK_CONTAINER(window), box);
   g_signal_connect(G_OBJECT(window), "delete-event", G_CALLBACK(_liveview_delete), d);
   d->liveview_window = window;
+  // Fill the size and the zoom at the next poll.
+  d->settings_shown = 0;
 }
 
 static void _liveview_toggled(GtkToggleButton *button, dt_lib_studio_camera_t *d)
@@ -546,6 +673,8 @@ static void _liveview_toggled(GtkToggleButton *button, dt_lib_studio_camera_t *d
     gtk_window_set_title(GTK_WINDOW(d->liveview_window), title);
     dt_free(title);
     gtk_widget_show_all(d->liveview_window);
+    gtk_widget_set_tooltip_text(d->liveview_area,
+                                d->state.can_focus_point ? _("Click to set the camera's focus point there") : NULL);
     if(!d->liveview_poll) d->liveview_poll = g_timeout_add(LIVEVIEW_POLL_MS, _liveview_poll, d);
   }
   else
@@ -596,14 +725,14 @@ void gui_init(dt_lib_module_t *self)
   gtk_box_pack_start(GTK_BOX(self->widget), d->controls, FALSE, FALSE, 0);
 
   /* The settings, with the camera's own choices: each one hidden until the camera shows it has it. */
-  const char *const labels[DT_GPHOTO_SETTINGS] = {
+  const char *const labels[DT_GPHOTO_MODULE_SETTINGS] = {
     [DT_GPHOTO_ISO] = _("ISO"),
     [DT_GPHOTO_SHUTTER] = _("Shutter speed"),
     [DT_GPHOTO_APERTURE] = _("Aperture"),
     [DT_GPHOTO_QUALITY] = _("Image quality"),
     [DT_GPHOTO_TARGET] = _("Kept on"),
   };
-  for(int s = 0; s < DT_GPHOTO_SETTINGS; s++)
+  for(int s = 0; s < DT_GPHOTO_MODULE_SETTINGS; s++)
   {
     // No module, as in the other utility modules: a module would make it a processing module's control.
     d->setting[s] = dt_bauhaus_combobox_new(dt_bauhaus_get_global(), DT_GUI_MODULE(NULL));

@@ -150,6 +150,39 @@ static void _a_name_that_is_no_duration_is_kept(void **state)
   _assert_shutter("1/0", "1/0");
 }
 
+static void _assert_zoom(const char *const *choices, const char *value, const int direction, const char *expected)
+{
+  char *next = dt_gphoto_zoom_next(choices, value, direction);
+  if(expected)
+    assert_string_equal(next, expected);
+  else
+    assert_null(next);
+  g_free(next);
+}
+
+static void _zoom_steps_go_from_the_whole_frame_to_the_narrowest_area(void **state)
+{
+  // The Z6's liveviewzoomarea, as gphoto2 --get-config listed it on 2026-12-10.
+  const char *const z6[] = { "0", "512", "1024", "2048", NULL };
+  _assert_zoom(z6, "0", 1, "2048");
+  _assert_zoom(z6, "2048", 1, "1024");
+  _assert_zoom(z6, "1024", 1, "512");
+  _assert_zoom(z6, "512", 1, NULL);
+  _assert_zoom(z6, "512", -1, "1024");
+  _assert_zoom(z6, "2048", -1, "0");
+  _assert_zoom(z6, "0", -1, NULL);
+}
+
+static void _zoom_steps_need_choices_they_can_order(void **state)
+{
+  const char *const words[] = { "3x", "5x", "7x", NULL };
+  _assert_zoom(words, "3x", 1, NULL);
+  const char *const z6[] = { "0", "512", "1024", "2048", NULL };
+  // A value the driver does not list.
+  _assert_zoom(z6, "300", 1, NULL);
+  _assert_zoom(NULL, "0", 1, NULL);
+}
+
 int main(void)
 {
   const struct CMUnitTest tests[] = {
@@ -161,6 +194,8 @@ int main(void)
     cmocka_unit_test(_a_speed_from_a_second_is_in_seconds),
     cmocka_unit_test(_rounded_seconds_go_back_to_the_nominal_speed),
     cmocka_unit_test(_a_name_that_is_no_duration_is_kept),
+    cmocka_unit_test(_zoom_steps_go_from_the_whole_frame_to_the_narrowest_area),
+    cmocka_unit_test(_zoom_steps_need_choices_they_can_order),
   };
   return cmocka_run_group_tests(tests, NULL, NULL);
 }
