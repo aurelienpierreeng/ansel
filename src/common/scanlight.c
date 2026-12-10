@@ -437,12 +437,27 @@ static gpointer _sequencer(gpointer user_data)
     error = dt_scanlight_set_color(light, sequence->steps[step], FALSE);
     if(!error && sequence->focus) error = _send(light, H2D_SET_FOCUS, (const uint8_t[]){ 1 }, 1);
     if(error || _sequence_wait(light, sequence->pre_ms)) break;
+    if(sequence->fire)
+    {
+      // Its own wait covers the exposure: once the shot is in, the light can change.
+      const gboolean taken = sequence->fire();
+      g_mutex_lock(&light->lock);
+      if(taken)
+        light->state.sequence_shots++;
+      else
+        light->state.sequence_failed = TRUE;
+      g_mutex_unlock(&light->lock);
+      dt_print(DT_DEBUG_CONTROL, "[scanlight] step %d: %s\n", step + 1, taken ? "shot in" : "no shot");
+      if(!taken || _sequence_wait(light, sequence->post_ms)) break;
+      continue;
+    }
     error = dt_scanlight_shutter_pulse(light, sequence->pulse_ms);
     if(!error)
     {
       g_mutex_lock(&light->lock);
       light->state.sequence_shots++;
       g_mutex_unlock(&light->lock);
+      dt_print(DT_DEBUG_CONTROL, "[scanlight] step %d: shutter closed %d ms\n", step + 1, sequence->pulse_ms);
     }
     if(error || _sequence_wait(light, sequence->pulse_ms + sequence->post_ms)) break;
   }
@@ -467,6 +482,7 @@ dt_scanlight_error_t dt_scanlight_run_sequence(dt_scanlight_t *light, const dt_s
   {
     light->state.sequence_running = TRUE;
     light->state.sequence_shots = 0;
+    light->state.sequence_failed = FALSE;
     light->cancel = FALSE;
   }
   g_mutex_unlock(&light->lock);

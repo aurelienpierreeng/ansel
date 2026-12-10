@@ -41,8 +41,41 @@ left) — `view_enter()` now hides/shows `gtk_widget_get_parent()` of the
 button when that parent is a `GtkFlowBoxChild`.
 
 Right panel (*on top of `a75141979c`, 2026-12-09*): what is used while shooting. The view hid it
-until then. It holds **Scanning light** (`libs/studio_light.c`), which lights a scanning light and
-fires the camera through it, one shot per colour ([`scanlight.md`](scanlight.md)).
+until then. It holds **Light** (`libs/studio_light.c`, named so on top of `8d4c757f36`, 2026-12-10),
+which drives a light of one of several kinds; the one there is, the scanlight, lights a film-scanning
+light and fires the camera through it, one shot per colour ([`scanlight.md`](scanlight.md)).
+Above it, **Camera** (`libs/studio_camera.c`, on top of `8d4c757f36`, 2026-12-10, built only with
+libgphoto2) opens a camera on USB, sets its exposure, fires it, and copies every file it adds —
+whoever fired it — into the folder the Import module watches, which then imports it like any other.
+While it is open, the light's sequences fire it over USB instead of the jack
+([`camera-control.md`](camera-control.md)).
+
+### Kinds of light
+
+*On top of `8d4c757f36`, 2026-12-10.*
+
+The Light module is meant for studio flashes as much as for scanning lights. It knows the scanlight
+alone: no library or documented protocol to drive a flash from a computer has been found yet. What
+it has is the place a flash goes:
+
+- `libs/studio_light.c` holds a **Device** combobox, one entry a kind, and a `GtkStack` with one
+  page a kind. It knows nothing of any hardware.
+- a kind is a `dt_lib_light_device_t` (`libs/studio_light_device.h`): its name, its label, and
+  what the module calls on its page: build, view entered, release, clean up, and get and set a
+  preset. The scanlight's is `dt_lib_light_scanlight`, in `libs/studio_light_scanlight.c`.
+- only the page chosen holds its hardware: choosing another kind calls `release()` on the one left,
+  which disconnects as its own button would. The scanlight's page, still searching the ports then,
+  is not waited for: the poll that picks up the search's result closes the light it found.
+- a preset is the kind's name, its NUL, then the kind's own settings: applying it chooses that kind.
+- each kind keeps its settings under `studio_capture/light/<name>/`; `studio_capture/light/device`
+  is the kind chosen.
+
+To add a kind: the device in `common/`, without GTK, as `common/scanlight.c`; its page in
+`libs/studio_light_<name>.c`, ending with its `dt_lib_light_device_t`; the declaration in
+`studio_light_device.h`, the entry in `_devices[]` and the file in `add_library(studio_light ...)`.
+A flash is fired by the camera's own sync, not by the computer: a sequence that changes the flashes
+between shots fires the camera with `dt_camera_trigger_fire()`, as the scanlight's does when
+the Camera module holds the camera.
 
 Raw overexposed, clipping, soft-proof and gamut check, ISO 12646 and Picture
 display are built by `views/dev_toolbox.c`/`.h` — a shared unit extracted out

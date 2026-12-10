@@ -1,0 +1,189 @@
+# Camera control
+
+*Written on top of `8d4c757f36`, 2026-12-10. Built and unit-tested on Linux with libgphoto2 2.5.31,
+and used on a Nikon Z6 the same day: what that showed is under [Measured on a Nikon Z6](#measured-on-a-nikon-z6).
+Nothing else here about a camera's behaviour was measured.*
+
+Studio Capture's right panel holds **Camera** (`libs/studio_camera.c`), above **Light**. It
+opens a camera on USB through libgphoto2, shows its exposure settings, fires it, and copies every file
+the camera adds into the folder the Import module watches (`studio_capture/folder`). The folder survey
+then imports and styles those files as it does any other file arriving there
+([`studio-capture.md`](studio-capture.md)). The module has no import path of its own.
+
+The code was written from libgphoto2's own headers (`/usr/include/gphoto2/`), its documentation
+comments in `gphoto2-camera.c` and its example `examples/sample-tether.c`. darktable's camera code,
+removed from Ansel, was not read, so as not to carry over its defects.
+
+## Build
+
+libgphoto2 is optional. The top-level `CMakeLists.txt` probes `libgphoto2>=2.5.27` when `USE_GPHOTO2`
+is on (the default). It probes there, above `add_subdirectory(tests)`, so that `test_gphoto` can see
+the result.
+
+When the probe finds it:
+- `src/CMakeLists.txt` links `PkgConfig::GPHOTO2` into `ansel_deps` and compiles
+  `common/gphoto.c`;
+- `src/libs/CMakeLists.txt` builds the `studio_camera` module.
+
+When it does not, none of the three exists, and nothing else refers to them: no `#ifdef` anywhere.
+
+Neither `packaging/install-deps-*.sh` nor the nightly workflows install libgphoto2 yet (no
+`gphoto` in `.github/` or `packaging/` on 2026-12-10), so a build machine set up by them builds no
+module. To ship the module, a bundle must also carry libgphoto2's camera drivers and port drivers,
+which it loads at run time, and point `CAMLIBS`/`IOLIBS` at them.
+
+## The device layer: `common/gphoto.c`
+
+**One thread owns the camera.** `gp_camera_wait_for_event()` holds the camera for its whole wait, and
+a second call on the camera meanwhile fails with `GP_ERROR_CAMERA_BUSY` (`CHECK_INIT` in
+`gphoto2-camera.c`). So every libgphoto2 call is made by the thread `dt_gphoto_open()` starts:
+- the public calls only queue a command (`GAsyncQueue`) or copy, under a mutex, what the thread last
+  stored;
+- the thread pops one command, or else waits up to 100 ms for an event, and loops.
+
+The GUI polls the state every 200 ms, as the scanlight's page (`studio_light_scanlight.c`) does with the light. Nothing is queued for
+the GUI thread.
+
+**Every file the camera adds is copied, whoever fired it.** A `GP_EVENT_FILE_ADDED` triggers the
+download, whether the shot came from:
+- the module's button;
+- the camera's own release;
+- the scanning light's jack.
+
+A shot fired through the light's jack arrives the same way.
+
+The module's button calls `gp_camera_trigger_capture()` when the driver can trigger: it returns at
+once, and the file comes as an event. A driver that cannot gets `gp_camera_capture()`, which waits and
+returns the file's path, and the file is downloaded from there.
+
+**A file is never seen half-written, and never replaces another.**
+- The file is read whole into memory (`gp_camera_file_get()`, a raw file at most).
+- It is written with `g_file_set_contents()`. That writes `name.XXXXXX` and renames it: the survey
+  takes only supported image extensions, so it never picks up the temporary file.
+- The name is the camera's. When that name is taken, it becomes `stem_1.ext`, `stem_2.ext`… A new
+  card restarts the camera's numbering. `dt_gphoto_destination_path()` decides the name, and it is
+  the part `test_gphoto` covers.
+
+**Deleting from the camera.** Off by default (`studio_capture/camera/delete`), so the card keeps a
+copy. libgphoto2's tether example deletes every file after downloading it. Whether a camera set to
+keep its shots in internal memory fills up when they are not deleted has not been measured, nor
+whether such a shot can be deleted at all: the delete's result is only logged under `-d control`
+(`[gphoto] <file> deleted from the camera: yes`, or libgphoto2's error), never raised, since the
+copy is in.
+
+**The settings** are read with `gp_camera_get_single_config()`, under the first name the driver
+answers to:
+
+| Setting | Names tried |
+|---|---|
+| ISO | `iso` |
+| Shutter speed | `shutterspeed2` (ptp2 on Nikon), `shutterspeed` |
+| Aperture | `f-number` (ptp2 on Nikon and Sony), `aperture` (Canon) |
+| Image quality | `imagequality`, `imageformat` |
+| Where shots are kept | `capturetarget` |
+| Battery | `batterylevel` (text) |
+
+Only choice entries (radio, menu) are shown. A setting the camera lacks is hidden. Each entry keeps
+the driver's own name, which is what is set; only its label may differ.
+
+**Shutter speeds** are shown as `1/250 s` below a second and `1.3 s` from one
+(`dt_gphoto_shutter_label()`, covered by `test_gphoto`). Measured on the Z6 on 2026-12-10 with
+`gphoto2 --get-config`, the two names hold two lists:
+- `shutterspeed` is the speed in seconds, rounded to 4 decimals, with the locale's decimal separator
+  (`0,0002s`). The rounding merges speeds: 1/6400 and 1/5000 are both `0,0002s`, 1/4000 and 1/3200
+  both `0,0003s`. The list has 55 entries.
+- `shutterspeed2` names each speed exactly, as a fraction (`1/8000`, `10/25` for 1/2.5, `13/10` for
+  1.3 s). It has 58 entries, the flash sync speed `x 200` among them.
+
+So `shutterspeed2` is tried first. A speed in seconds is put back on the nearest nominal speed that
+rounds to it, so a camera with only that list still reads `1/8000 s`, not `1/10000 s`.
+
+The thread reads the settings again:
+- after setting one, because a camera may refuse silently;
+- after any `GP_EVENT_UNKNOWN`, which is how ptp2 reports a property changed on the camera (a turned
+  dial), once the burst of events is drained;
+- every 30 s, for the battery.
+
+A `settings_serial` that changes with any value or choice tells the GUI to fill its comboboxes again.
+
+**Failures.**
+
+When opening fails, the reason is one of three:
+- no camera at all;
+- the camera is busy (`GP_ERROR_IO_USB_CLAIM`, `GP_ERROR_IO_LOCK` or `GP_ERROR_CAMERA_BUSY`). On a
+  Linux desktop, `gvfs-gphoto2-volume-monitor` opens a PTP camera as soon as it is plugged in, so the
+  message names the file manager;
+- any other failure, given in libgphoto2's own words, which its context error function keeps.
+
+Once open, three failed event waits in a row mark the camera lost. One failed wait alone can be a
+hiccup.
+
+A capture the camera refuses, and a file that cannot be copied, go to a queue. The module raises them
+as alerts ("Capture failed", "Camera download failed"), because common/ cannot include control/.
+
+## Sequences fired over USB: `common/camera_trigger.c`
+
+When the camera is open, the light's sequences fire it over USB instead of the jack, and each colour
+waits for its picture before the next is lit.
+
+The light's module is built with or without libgphoto2, so it does not call `common/gphoto.c`. A
+registry of one camera stands between them, compiled always:
+- `common/gphoto.c` offers its camera (`dt_camera_trigger_offer()`) once it is open and can capture,
+  and withdraws it when its thread stops, lost or closed;
+- the light's module, on starting a sequence, sets `dt_scanlight_sequence_t.fire` to
+  `dt_camera_trigger_fire()` if a camera is offered, and the sequencer calls it in place of the pulse.
+
+`fire` queues a capture and waits, on the sequence's thread, until the camera's thread has copied a
+file. It gives up on a failure, on the camera lost or closed, or after 60 s, the capture timeout;
+silence is the only one of these without a message of its own, so it gets one ("no picture came in
+time"). The first file copied is the shot: a raw + JPEG camera sends its second file while the next
+colour is already lit.
+
+The pulse length and the half-press are the jack's, so they are not used, and the light's module
+greys them out and says the camera module fires. The pre-delay and the post-delay still apply. A
+failed shot stops the sequence: the camera's module raises the failure ("Capture failed", "Camera
+download failed"), and the light's module raises "Capture interrupted" with the shots taken.
+
+`dt_camera_trigger_withdraw()` returns only once no shot is in progress, and a shot in progress gives up
+as soon as the camera's status or `quit` changes. So the camera is never freed under a waiting
+sequence. Disconnecting the light during a shot waits for that shot.
+
+`test_camera_trigger` covers the registry: who is fired, and that another owner's withdrawal leaves the
+offer.
+
+## The module
+
+What it shows:
+- **Connect**, then the model and the battery.
+- The five settings, with the camera's own choices. A value set by a dial is shown greyed out.
+- **Delete from the camera once copied**.
+- **Take a picture**. It is greyed out from the click until the camera answers, or for 60 s, so a
+  second click cannot queue a second shot.
+- The number of shots copied, and the name the last one was given.
+
+A line says when there is no folder to copy into. Another says when the import is stopped: shots are
+copied anyway, and the survey offers to import them when it starts.
+
+The model opened is stored (`studio_capture/camera/model`). With several cameras on USB, that model is
+opened first.
+
+## Measured on a Nikon Z6
+
+On 2026-12-10, a Nikon Z6 on USB, with the big scanlight v1 (hardware id 0):
+- **Opening** took about 1 s and worked. Each time, the context first reported `PTP I/O Error`, which
+  did not stop it.
+- **Take a picture** copied a 26.8 MB raw in about 1 s. With the camera keeping its shots in its
+  internal memory, ptp2 names them `capt0000.nef`, `capt0001.nef`…
+- **Events.** As soon as the camera opens, the Z6 reports its light meter (`PTP Property d1b1 changed,
+  "lightmeter"`) about once a second, while the reading changes. Each of these marks the settings to be
+  read again.
+- **The jack did not fire it.** In three R, G, B sequences, the light sent its three pulses, and the
+  camera's light meter followed each colour, but no shot was taken, whether the camera was open in
+  Ansel or not. The likely reason is that this board has no focus contact, and Nikon bodies need the
+  half-press to fire. This was the reason to fire sequences over USB.
+
+- **A sequence fired over USB** worked, twice, three shots each. From one shot copied to the next
+  took 2.7–2.8 s with the defaults (0.1 s before the shot, 1.0 s after): about 1.6 s for the capture and
+  the copy of a 27 MB raw. Each step's `shot in` line follows its file's copy by less than 0.1 ms.
+- **Names.** The camera's numbering had restarted, and `capt0000.nef` was still in the folder from an
+  earlier shot. The new one was written as `capt0000_1.nef`.

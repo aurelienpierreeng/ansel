@@ -917,74 +917,95 @@
     <longdescription>file naming pattern used when surveyed images are copied before import</longdescription>
   </dtconfig>
   <dtconfig>
-    <name>studio_capture/light/port</name>
+    <name>studio_capture/light/device</name>
+    <type>string</type>
+    <default>scanlight</default>
+    <shortdescription>kind of light</shortdescription>
+    <longdescription>the kind of light Studio Capture's Light module drives</longdescription>
+  </dtconfig>
+  <dtconfig>
+    <name>studio_capture/light/scanlight/port</name>
     <type>string</type>
     <default></default>
     <shortdescription>serial port of the scanning light</shortdescription>
     <longdescription>the port the scanning light answered on last time, tried first on the next connection</longdescription>
   </dtconfig>
   <dtconfig>
-    <name>studio_capture/light/red</name>
+    <name>studio_capture/light/scanlight/red</name>
     <type min="0" max="255">int</type>
     <default>255</default>
     <shortdescription>scanning light red level</shortdescription>
     <longdescription>level the scanning light's red LEDs are lit at, by hand and in the capture sequences</longdescription>
   </dtconfig>
   <dtconfig>
-    <name>studio_capture/light/green</name>
+    <name>studio_capture/light/scanlight/green</name>
     <type min="0" max="255">int</type>
     <default>255</default>
     <shortdescription>scanning light green level</shortdescription>
     <longdescription>level the scanning light's green LEDs are lit at, by hand and in the capture sequences</longdescription>
   </dtconfig>
   <dtconfig>
-    <name>studio_capture/light/blue</name>
+    <name>studio_capture/light/scanlight/blue</name>
     <type min="0" max="255">int</type>
     <default>255</default>
     <shortdescription>scanning light blue level</shortdescription>
     <longdescription>level the scanning light's blue LEDs are lit at, by hand and in the capture sequences</longdescription>
   </dtconfig>
   <dtconfig>
-    <name>studio_capture/light/white</name>
+    <name>studio_capture/light/scanlight/white</name>
     <type min="0" max="255">int</type>
     <default>255</default>
     <shortdescription>scanning light white level</shortdescription>
     <longdescription>level the scanning light's white LEDs are lit at, by hand and in the capture sequences</longdescription>
   </dtconfig>
   <dtconfig>
-    <name>studio_capture/light/pre_delay</name>
+    <name>studio_capture/light/scanlight/pre_delay</name>
     <type min="0.01" max="1.0">float</type>
     <default>0.1</default>
     <shortdescription>scanning light delay before the shot</shortdescription>
     <longdescription>seconds from lighting a colour to firing the camera</longdescription>
   </dtconfig>
   <dtconfig>
-    <name>studio_capture/light/pulse</name>
+    <name>studio_capture/light/scanlight/pulse</name>
     <type min="0.01" max="0.5">float</type>
     <default>0.1</default>
     <shortdescription>scanning light shutter pulse</shortdescription>
     <longdescription>seconds the camera's shutter release is held</longdescription>
   </dtconfig>
   <dtconfig>
-    <name>studio_capture/light/post_delay</name>
+    <name>studio_capture/light/scanlight/post_delay</name>
     <type min="0.1" max="12.75">float</type>
     <default>1.0</default>
     <shortdescription>scanning light delay after the shot</shortdescription>
     <longdescription>seconds from the end of the shutter pulse to the next colour</longdescription>
   </dtconfig>
   <dtconfig>
-    <name>studio_capture/light/keep_on</name>
+    <name>studio_capture/light/scanlight/keep_on</name>
     <type>bool</type>
     <default>false</default>
     <shortdescription>keep the scanning light on after a sequence</shortdescription>
     <longdescription>light RGB, or white after a W, IR sequence, once a capture sequence ends, instead of switching the LEDs off</longdescription>
   </dtconfig>
   <dtconfig>
-    <name>studio_capture/light/focus</name>
+    <name>studio_capture/light/scanlight/focus</name>
     <type>bool</type>
     <default>false</default>
     <shortdescription>send the focus signal during a sequence</shortdescription>
     <longdescription>hold the shutter release half-pressed while the LEDs are on, on lights that have the contact</longdescription>
+  </dtconfig>
+  <dtconfig>
+    <name>studio_capture/camera/model</name>
+    <type>string</type>
+    <default></default>
+    <shortdescription>camera opened last time</shortdescription>
+    <longdescription>with several cameras on USB, the one of this model is opened first</longdescription>
+  </dtconfig>
+  <dtconfig>
+    <name>studio_capture/camera/delete</name>
+    <type>bool</type>
+    <default>false</default>
+    <shortdescription>delete shots from the camera once copied</shortdescription>
+    <longdescription>once a shot is copied into the folder the import watches, delete it from the camera's card or memory</longdescription>
   </dtconfig>
   <dtconfig ui="yes">
     <name>ui_last/import_keep_open</name>
