@@ -1,6 +1,7 @@
 /*
  *    This file is part of Ansel,
  *    Copyright (C) 2026 Aurélien PIERRE.
+ *    Copyright (C) 2026 Guillaume Stutin.
  *
  *    Ansel is free software: you can redistribute it and/or modify
  *    it under the terms of the GNU General Public License as published by
@@ -131,6 +132,15 @@ GtkWidget *dt_ui_label_new(const gchar *str)
   gtk_widget_set_halign(label, GTK_ALIGN_START);
   gtk_label_set_xalign (GTK_LABEL(label), 0.0f);
   gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
+  return label;
+}
+
+GtkWidget *dt_ui_wrapping_label_new(const gchar *str)
+{
+  GtkWidget *label = gtk_label_new(str);
+  gtk_widget_set_halign(label, GTK_ALIGN_START);
+  gtk_label_set_xalign(GTK_LABEL(label), 0.f);
+  gtk_label_set_line_wrap(GTK_LABEL(label), TRUE);
   return label;
 }
 

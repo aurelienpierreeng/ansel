@@ -364,7 +364,7 @@ static void _features_and_names_follow_the_ids(void **state __attribute__((unuse
   assert_int_equal(dt_scanlight_cutoff_mdegc(2), 80000);
 }
 
-int main(void)
+int main(int argc, char *argv[])
 {
   const struct CMUnitTest tests[] = {
     cmocka_unit_test(_supply_follows_the_thresholds_of_each_firmware),

@@ -17,6 +17,7 @@
 */
 
 #include "common/camera_trigger.h"
+#include "system/macros.h"
 
 // Statically allocated, a GMutex and a GCond need no init.
 static GMutex _lock;
@@ -90,7 +91,7 @@ gboolean dt_camera_trigger_redirect(const char *folder)
   if(!ops) return FALSE;
   if(ops->redirect) ops->redirect(owner, folder);
   _end();
-  return ops->redirect != NULL;
+  return !IS_NULL_PTR(ops->redirect);
 }
 
 gboolean dt_camera_trigger_focus_point(double *x, double *y)

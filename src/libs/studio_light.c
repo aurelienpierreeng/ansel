@@ -26,6 +26,7 @@
 #include "libs/lib_api.h"
 #include "libs/studio_light_device.h"
 #include "system/macros.h"
+#include "system/mem_alloc.h"
 #include "widgets/bauhaus.h"
 #include "widgets/widget_settings.h"
 
@@ -74,7 +75,7 @@ static int _find_device(const char *name)
 
 static void _show_device(dt_lib_studio_light_t *d, const int k)
 {
-  if(k == d->current) return;
+  if(k < 0 || k >= LIGHT_DEVICES || k == d->current) return;
   if(d->current >= 0) _devices[d->current]->release(d->data[d->current]);
   d->current = k;
   gtk_stack_set_visible_child_name(GTK_STACK(d->stack), _devices[k]->name);
@@ -83,8 +84,7 @@ static void _show_device(dt_lib_studio_light_t *d, const int k)
 
 static void _device_changed(GtkWidget *combo, dt_lib_studio_light_t *d)
 {
-  const int k = dt_bauhaus_combobox_get(combo);
-  if(k >= 0 && k < LIGHT_DEVICES) _show_device(d, k);
+  _show_device(d, dt_bauhaus_combobox_get(combo));
 }
 
 void gui_init(dt_lib_module_t *self)
@@ -135,8 +135,7 @@ void gui_cleanup(dt_lib_module_t *self)
   if(IS_NULL_PTR(self->data)) return;
   dt_lib_studio_light_t *d = (dt_lib_studio_light_t *)self->data;
   for(int k = 0; k < LIGHT_DEVICES; k++) _devices[k]->gui_cleanup(d->data[k]);
-  g_free(self->data);
-  self->data = NULL;
+  dt_free(self->data);
 }
 
 /* A preset is the name of its kind of light, its NUL, then that kind's own settings: applied, it
@@ -151,7 +150,7 @@ void *get_params(dt_lib_module_t *self, int *size)
   char *params = g_malloc(name_size + device_size);
   memcpy(params, device->name, name_size);
   memcpy(params + name_size, device_params, device_size);
-  g_free(device_params);
+  dt_free(device_params);
   *size = (int)name_size + device_size;
   return params;
 }

@@ -18,8 +18,8 @@
 
 /** The normalization of a light's red, green and blue: from what one shot of each colour measures on a
  * spot of the frame, the levels and the shutter speed that make the three give the same signal there,
- * a third of a stop under the sensor's white. Pure arithmetic, no device: the Light module shoots,
- * measures, and asks this what to set next, until it says the shots are balanced.
+ * a third to two thirds of a stop under the sensor's white. Pure arithmetic, no device: the Light module
+ * shoots, measures, and asks this what to set next, until it says the shots are balanced.
  *
  * The light a level gives is taken as proportional to the level plus an offset of each LED, read from
  * two rounds (a prior until then), and the signal as proportional to the light and the exposure time, as a
@@ -81,6 +81,7 @@ typedef struct dt_light_balance_round_t
  * @param prior the offset of each LED, in levels, taken until the rounds tell it; NULL for none.
  * @param speeds the shutter speeds the camera offers, in seconds, ascending; none when it cannot be set,
  * and only the levels change.
+ * @param count how many @p speeds there are.
  * @param next set to what to shoot next, or to set when done.
  * @param expected set to the signal the three colours should give with @p next, as a fraction of the
  * target: between the floor's and 1, lower when too dark.

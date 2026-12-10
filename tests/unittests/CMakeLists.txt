@@ -73,6 +73,7 @@ set(LIB_ANSEL_UNIT_TESTS
   test_camera_trigger
   test_capture_frame
   test_light_balance
+  test_util_unused_path
 )
 # common/gphoto.c is in lib_ansel only where libgphoto2 was found (top-level CMakeLists.txt).
 if(GPHOTO2_FOUND)

@@ -343,7 +343,7 @@ static void _one_light_given_as_three_stays_at_one_level(void **state)
   assert_true(signal <= DT_LIGHT_BALANCE_TARGET * (1. + DT_LIGHT_BALANCE_TOLERANCE));
 }
 
-int main(void)
+int main(int argc, char *argv[])
 {
   const struct CMUnitTest tests[] = {
     cmocka_unit_test(_balanced_shots_change_nothing),

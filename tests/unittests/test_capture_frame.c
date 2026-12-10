@@ -220,7 +220,7 @@ static void _no_handler_merges_nothing(void **state)
   assert_int_equal(_merges, 0);
 }
 
-int main(void)
+int main(int argc, char *argv[])
 {
   const struct CMUnitTest tests[] = {
     cmocka_unit_test_setup_teardown(_a_frame_is_merged_once_its_raws_are_imported, _setup, _teardown),

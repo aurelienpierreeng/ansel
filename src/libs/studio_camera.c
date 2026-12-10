@@ -39,6 +39,7 @@
 #include "widgets/bauhaus.h"
 #include "widgets/button.h"
 #include "widgets/draw.h"
+#include "widgets/label.h"
 #include "widgets/paint.h"
 #include "widgets/togglebutton.h"
 #include "widgets/widget_settings.h"
@@ -210,7 +211,7 @@ static void _show_settings(dt_lib_studio_camera_t *d)
       for(int k = 0; choices[k]; k++)
       {
         _add_choice(combo, s, choices[k]);
-        if(value && !strcmp(choices[k], value)) current = k;
+        if(value && !g_strcmp0(choices[k], value)) current = k;
       }
       // A value the driver does not list, a code it cannot name, is shown as it is.
       if(value && current < 0)
@@ -233,11 +234,6 @@ static void _show_settings(dt_lib_studio_camera_t *d)
   _update_zoom(d);
 }
 
-static const char *_folder(void)
-{
-  return dt_conf_get_string_const("studio_capture/folder");
-}
-
 static void _update_labels(dt_lib_studio_camera_t *d)
 {
   const dt_gphoto_state_t *s = &d->state;
@@ -254,7 +250,7 @@ static void _update_labels(dt_lib_studio_camera_t *d)
   else
     gtk_label_set_text(GTK_LABEL(d->status), s->model);
 
-  const char *folder = _folder();
+  const char *folder = dt_conf_get_string_const("studio_capture/folder");
   gchar *warning = NULL;
   if(d->problem)
     warning = g_strdup(d->problem);
@@ -264,7 +260,7 @@ static void _update_labels(dt_lib_studio_camera_t *d)
     warning = g_strdup(_("The import is stopped: the shots are copied into its folder, and imported once it "
                          "starts."));
   gtk_label_set_text(GTK_LABEL(d->warning), warning ? warning : "");
-  gtk_widget_set_visible(d->warning, warning != NULL);
+  gtk_widget_set_visible(d->warning, !IS_NULL_PTR(warning));
   dt_free(warning);
 
   gchar *progress = NULL;
@@ -275,14 +271,14 @@ static void _update_labels(dt_lib_studio_camera_t *d)
                                         s->downloaded),
                                s->downloaded, s->last_file);
   gtk_label_set_text(GTK_LABEL(d->progress), progress ? progress : "");
-  gtk_widget_set_visible(d->progress, progress != NULL);
+  gtk_widget_set_visible(d->progress, !IS_NULL_PTR(progress));
   dt_free(progress);
 }
 
 static void _update_sensitivity(dt_lib_studio_camera_t *d)
 {
   const gboolean ready = d->camera && d->state.status == DT_GPHOTO_READY;
-  const char *folder = _folder();
+  const char *folder = dt_conf_get_string_const("studio_capture/folder");
   gtk_widget_set_sensitive(d->controls, ready);
   gtk_widget_set_sensitive(d->capture, ready && d->state.can_capture && !d->state.capturing && folder && folder[0]);
   gtk_widget_set_visible(d->capture, !ready || d->state.can_capture);
@@ -309,7 +305,8 @@ static gboolean _poll(gpointer user_data)
   if(d->camera)
   {
     // Read here, and not once: the Import module's folder may change while the camera is open.
-    dt_gphoto_set_destination(d->camera, _folder(), dt_conf_get_bool("studio_capture/camera/delete"));
+    dt_gphoto_set_destination(d->camera, dt_conf_get_string_const("studio_capture/folder"),
+                              dt_conf_get_bool("studio_capture/camera/delete"));
     dt_gphoto_get_state(d->camera, &d->state);
     _raise_failures(d);
     if(d->state.status == DT_GPHOTO_FAILED || d->state.status == DT_GPHOTO_LOST)
@@ -453,6 +450,9 @@ static cairo_surface_t *_frame_for_display(GdkPixbuf *pixbuf)
   // Packed RGBA, as the conversion takes it.
   uint8_t *rgba = g_malloc((size_t)width * height * 4);
   const guchar *pixels = gdk_pixbuf_read_pixels(pixbuf);
+#ifdef _OPENMP
+#pragma omp parallel for default(firstprivate) schedule(static)
+#endif
   for(int y = 0; y < height; y++)
     for(int x = 0; x < width; x++)
     {
@@ -687,16 +687,6 @@ static void _liveview_toggled(GtkToggleButton *button, dt_lib_studio_camera_t *d
   }
 }
 
-static GtkWidget *_wrapping_label(void)
-{
-  GtkWidget *label = gtk_label_new("");
-  gtk_widget_set_halign(label, GTK_ALIGN_START);
-  gtk_label_set_xalign(GTK_LABEL(label), 0.f);
-  gtk_label_set_line_wrap(GTK_LABEL(label), TRUE);
-  gtk_widget_set_no_show_all(label, TRUE);
-  return label;
-}
-
 void gui_init(dt_lib_module_t *self)
 {
   dt_lib_studio_camera_t *d = (dt_lib_studio_camera_t *)g_malloc0(sizeof(dt_lib_studio_camera_t));
@@ -706,10 +696,7 @@ void gui_init(dt_lib_module_t *self)
 
   /* The connection: which camera, its battery, and the button. */
   GtkWidget *connection = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, DT_GUI_BOX_SPACING);
-  d->status = gtk_label_new(_("Not connected"));
-  gtk_widget_set_halign(d->status, GTK_ALIGN_START);
-  gtk_label_set_xalign(GTK_LABEL(d->status), 0.f);
-  gtk_label_set_line_wrap(GTK_LABEL(d->status), TRUE);
+  d->status = dt_ui_wrapping_label_new(_("Not connected"));
   gtk_box_pack_start(GTK_BOX(connection), d->status, TRUE, TRUE, 0);
   d->connect = gtk_toggle_button_new_with_label(_("Connect"));
   gtk_widget_set_valign(d->connect, GTK_ALIGN_START);
@@ -719,7 +706,8 @@ void gui_init(dt_lib_module_t *self)
   gtk_box_pack_end(GTK_BOX(connection), d->connect, FALSE, FALSE, 0);
   gtk_box_pack_start(GTK_BOX(self->widget), connection, FALSE, FALSE, 0);
 
-  d->warning = _wrapping_label();
+  d->warning = dt_ui_wrapping_label_new(NULL);
+  gtk_widget_set_no_show_all(d->warning, TRUE);
   gtk_box_pack_start(GTK_BOX(self->widget), d->warning, FALSE, FALSE, 0);
 
   d->controls = gtk_box_new(GTK_ORIENTATION_VERTICAL, DT_GUI_BOX_SPACING);
@@ -763,7 +751,8 @@ void gui_init(dt_lib_module_t *self)
   g_signal_connect(G_OBJECT(d->liveview), "toggled", G_CALLBACK(_liveview_toggled), d);
   gtk_box_pack_start(GTK_BOX(d->controls), d->liveview, FALSE, FALSE, 0);
 
-  d->progress = _wrapping_label();
+  d->progress = dt_ui_wrapping_label_new(NULL);
+  gtk_widget_set_no_show_all(d->progress, TRUE);
   gtk_box_pack_start(GTK_BOX(d->controls), d->progress, FALSE, FALSE, 0);
 
   _update_labels(d);
@@ -789,8 +778,7 @@ void gui_cleanup(dt_lib_module_t *self)
   if(d->liveview_window) gtk_widget_destroy(d->liveview_window);
   g_clear_pointer(&d->frame, cairo_surface_destroy);
   dt_free(d->problem);
-  g_free(self->data);
-  self->data = NULL;
+  dt_free(self->data);
 }
 
 // clang-format off
