@@ -564,6 +564,11 @@ dt_dev_image_storage_t dt_dev_ensure_image_storage(dt_develop_t *dev, const int3
 // so no need to recall that
 void dt_dev_start_all_pipelines(dt_develop_t *dev);
 
+// Stop the background pipeline thread dt_dev_start_all_pipelines() started, and return once it has
+// returned: tearing down the pipes, the modules or the history after this races nothing. Call it
+// from the thread that started it, before any such teardown, and before starting them again.
+void dt_dev_stop_all_pipelines(dt_develop_t *dev);
+
 dt_dev_image_storage_t dt_dev_load_image(dt_develop_t *dev, const int32_t imgid);
 /** checks if provided imgid is the image currently in develop */
 int dt_dev_is_current_image(dt_develop_t *dev, int32_t imgid);
