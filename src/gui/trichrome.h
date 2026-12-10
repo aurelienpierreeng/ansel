@@ -19,15 +19,6 @@
 #ifndef DT_GUI_TRICHROME_H
 #define DT_GUI_TRICHROME_H
 
-/** The windows of the tools for film scanned under a red, a green and a blue light, one at a time.
- * Each window only gathers what its job needs; the work itself is the job's, in control/jobs/. */
-
-/** Open the window that merges the selected shots three by three into raws (dt_control_merge_rgb()).
- * It stays above the main window while the user changes the selection, says how many images are
- * selected and how many will be written, and starts the merge on the selection of the moment.
- * Opening it again brings the open one to the front. */
-void dt_gui_trichrome_merge_dialog(void);
-
 /** Open the file chooser that takes the three raws of the bare lights, with the preview of the
  * Import dialog, and on Apply corrects the images acted on with them (dt_control_led_correction()).
  * The images are those of the moment the chooser opens; it is modal. */

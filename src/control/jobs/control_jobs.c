@@ -621,6 +621,8 @@ static gchar *dt_control_merge_write_dng(dt_control_merge_hdr_t *d, const char *
   return written;
 }
 
+static void _remove_images_from_library(dt_job_t *job, GList *imgs, const gboolean report_progress);
+
 static int32_t dt_control_merge_hdr_job_run(dt_job_t *job)
 {
   dt_control_image_enumerator_t *params = dt_control_job_get_params(job);
@@ -644,14 +646,24 @@ static int32_t dt_control_merge_hdr_job_run(dt_job_t *job)
   int num = 1;
   while(t)
   {
-    if(d.abort) goto end;
+    if(d.abort || dt_control_job_get_state(job) == DT_JOB_STATE_CANCELLED) goto end;
 
     const int32_t imgid = GPOINTER_TO_INT(t->data);
 
     // the merge reads the images at full size: the export module's size settings are not its own
-    dt_imageio_export_with_flags(imgid, "unused", &buf, (dt_imageio_module_data_t *)&dat, TRUE, FALSE, FALSE, 0.0,
-                                 FALSE, FALSE, "pre:rawprepare", FALSE, FALSE, DT_COLORSPACE_NONE, NULL, DT_INTENT_LAST, NULL,
-                                 NULL, num, total, NULL, NULL);
+    const dt_imageio_retval_t status
+        = dt_imageio_export_with_flags(imgid, "unused", &buf, (dt_imageio_module_data_t *)&dat, TRUE, FALSE, FALSE,
+                                       0.0, FALSE, FALSE, "pre:rawprepare", FALSE, FALSE, DT_COLORSPACE_NONE, NULL,
+                                       DT_INTENT_LAST, NULL, NULL, num, total, NULL, NULL);
+    // an exposure that could not be loaded never reaches the merge: without this it would be left out in silence
+    if(status != DT_IMAGEIO_OK && !d.abort)
+    {
+      char fullpath[DT_PATH_MAX] = { 0 };
+      gboolean from_cache = TRUE;
+      dt_image_full_path(imgid, fullpath, sizeof(fullpath), &from_cache, __FUNCTION__);
+      dt_control_alert(_("HDR merge failed"), _("This exposure could not be read."), fullpath);
+      d.abort = TRUE;
+    }
 
     t = g_list_next(t);
 
@@ -665,7 +677,12 @@ static int32_t dt_control_merge_hdr_job_run(dt_job_t *job)
 
   gchar *written = dt_control_merge_write_dng(&d, "-hdr.dng");
   dt_control_job_set_progress(job, 1.0);
-  if(!IS_NULL_PTR(written)) dt_control_log(_("wrote merged HDR `%s'"), written);
+  if(!IS_NULL_PTR(written))
+  {
+    dt_control_log(_("wrote merged HDR `%s'"), written);
+    // only once the raw is written: a failed merge keeps its sources
+    if(params->flag) _remove_images_from_library(job, params->index, FALSE);
+  }
   dt_free(written);
 
 end:
@@ -948,8 +965,6 @@ static gboolean _merge_rgb_three(dt_job_t *job, const GList *first, const int in
   dt_free(d.weight);
   return complete;
 }
-
-static void _remove_images_from_library(dt_job_t *job, GList *imgs, const gboolean report_progress);
 
 static int32_t dt_control_merge_rgb_job_run(dt_job_t *job)
 {
@@ -1946,11 +1961,11 @@ void dt_control_save_xmps_forced(const GList *imgids)
   dt_control_add_job(dt_control_get_global(), DT_JOB_QUEUE_USER_FG, job);
 }
 
-void dt_control_merge_hdr()
+void dt_control_merge_hdr(GList *imgs, const gboolean remove_sources)
 {
   dt_control_add_job(dt_control_get_global(), DT_JOB_QUEUE_USER_FG,
-                     dt_control_generic_images_job_create(&dt_control_merge_hdr_job_run, N_("merge hdr image"), 0,
-                                                          NULL, PROGRESS_CANCELLABLE, TRUE));
+                     _images_job_create_with_list(&dt_control_merge_hdr_job_run, N_("merge hdr image"),
+                                                  remove_sources, NULL, PROGRESS_CANCELLABLE, imgs));
 }
 
 void dt_control_merge_rgb(GList *imgs, const gboolean remove_sources)

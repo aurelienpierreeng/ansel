@@ -100,7 +100,10 @@ typedef struct dt_control_export_request_t
 
 /** Export @p imgid_list as @p request says. The job reads none of it from the configuration. */
 void dt_control_export(GList *imgid_list, const dt_control_export_request_t *request);
-void dt_control_merge_hdr();
+/** Merge raw exposures of one scene into one raw of a wider dynamic range.
+ * @param imgs the exposures; the job takes the list
+ * @param remove_sources TRUE to remove them from the library (not from disk) once the raw is written */
+void dt_control_merge_hdr(GList *imgs, const gboolean remove_sources);
 /** Merge raw shots lit by a single red, green or blue light, three by three in the order they were taken,
  * each three into one raw whose every photosite comes from the shot of its own colour. The colour each
  * image supplies is found from the image.
