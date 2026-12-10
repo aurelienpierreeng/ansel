@@ -146,6 +146,65 @@ static const char *_led_measure_shot(const char *path, double mean[3], int *colo
   return error;
 }
 
+const char *dt_imageio_trichrome_measure_spot(const char *path, const double x, const double y, const int size,
+                                              double mean[3], gboolean clipped[3], int *colour)
+{
+  dt_image_t *img = dt_alloc_align(sizeof(dt_image_t));
+  if(IS_NULL_PTR(img)) return _("This shot could not be read as a raw image.");
+  dt_image_init(img);
+  gchar *basename = g_path_get_basename(path);
+  g_strlcpy(img->filename, basename, sizeof(img->filename));
+  dt_free(basename);
+
+  const char *error = NULL;
+  dt_mipmap_buffer_t buf;
+  if(dt_imageio_open_standalone(img, path, &buf) != DT_IMAGEIO_OK || IS_NULL_PTR(buf.buf)
+     || img->dsc.filters == 0u || img->p_width < size || img->p_height < size)
+  {
+    error = _("This shot could not be read as a raw image.");
+  }
+  else
+  {
+    // The square, inside the visible area, around the point.
+    const int left = img->crop_x + CLAMP((int)lround(x * img->p_width) - size / 2, 0, img->p_width - size);
+    const int top = img->crop_y + CLAMP((int)lround(y * img->p_height) - size / 2, 0, img->p_height - size);
+    const gboolean is_float = (img->dsc.datatype == TYPE_FLOAT);
+    const float white = (float)img->raw_white_point;
+    double sum[3] = { 0.0 };
+    double range[3] = { 0.0 };
+    size_t count[3] = { 0 };
+    size_t at_white[3] = { 0 };
+    for(int row = top; row < top + size; row++)
+      for(int col = left; col < left + size; col++)
+      {
+        const size_t k = (size_t)row * img->width + col;
+        const float v = is_float ? ((const float *)buf.buf)[k] : (float)((const uint16_t *)buf.buf)[k];
+        const float black = (float)img->raw_black_level_separate[((row & 1) << 1) | (col & 1)];
+        const int c = _led_cfa_colour(img, col, row);
+        sum[c] += v - black;
+        range[c] += white - black;
+        count[c]++;
+        if(v >= white - 1e-3f * (white - black)) at_white[c]++;
+      }
+
+    for(int c = 0; c < 3; c++)
+    {
+      mean[c] = range[c] > 0.0 ? sum[c] / range[c] : 0.0;
+      clipped[c] = at_white[c] > 0;
+    }
+    int best = mean[1] >= mean[2] ? 1 : 2;
+    if(mean[0] >= mean[best]) best = 0;
+    const gboolean stands_out = mean[best] > 0.0
+                                && mean[best] >= 1.5 * fmax(mean[(best + 1) % 3], mean[(best + 2) % 3]);
+    *colour = stands_out ? best : -1;
+  }
+
+  dt_imageio_close_standalone(&buf);
+  g_list_free_full(img->dng_gain_maps, dt_free_gpointer);
+  dt_free_align(img);
+  return error;
+}
+
 /**
  * Measure the three calibration shots into the response of the sensor to each LED.
  *

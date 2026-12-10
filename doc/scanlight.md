@@ -152,7 +152,7 @@ the session's settings, the right one what is used while shooting.
   (`firmware_bsl1/main.c`, `update_pwm_pin()`), but the light is not proportional to the level:
   measured with the camera, it is proportional to the level plus an offset of each LED, about 52
   levels for green and 17 for blue, both found again in two normalizations; red's could not be told
-  from the noise. The EV of a slider is that of the duty
+  from the noise ([below](#normalizing-red-green-and-blue)). The EV of a slider is that of the duty
   cycle, not of the light. What is stored, sent and kept in presets is
   still the level, 1 to 255: the EV set goes to the nearest level, so near −8 EV the light moves by
   whole levels (level 1 is −7.99 EV, 2 is −6.99).
@@ -174,13 +174,98 @@ the session's settings, the right one what is used while shooting.
   `dt_scanlight_state_t.sequence_shots`. Lost while idle, the module's status says it.
 - **The colours of a frame are merged once imported**, when the Camera module fires the camera:
   [Merging a frame once it is imported](studio-capture.md#merging-a-frame-once-it-is-imported).
+- **Normalize RGB** sets the three levels and the camera's shutter speed from shots of a spot:
+  [Normalizing red, green and blue](#normalizing-red-green-and-blue).
 - **Its sliders are given no module** (`DT_GUI_MODULE(NULL)`, as in the other utility modules).
   Given the utility module, bauhaus takes them for a processing module's controls. It printed
   `has an IOP module but doesn't use default callback` on every change (142 lines in one test
   session), and would have registered their focus actions under `Darkroom/Modules`.
   `studio_import.c`'s two comboboxes still pass their module.
 
+## Normalizing red, green and blue
+
+*On top of `f63b0d4746`, 2026-12-10. Run once with the light and a Nikon Z6: from level 255, 199, 47
+at 0.2 s, three rounds to 239, 135, 73 at 0.5 s, each colour within 2.5 % of the target. Later runs,
+with the rules below, are reported further down. Cancel stops it.*
+
+**Normalize RGB** makes the three LEDs give the same raw signal on one spot of the frame, the
+camera's focus point, between a third and two thirds of a stop under white (`DT_LIGHT_BALANCE_TARGET`,
+0.7937 of the range from black to white, and `DT_LIGHT_BALANCE_FLOOR`, 0.63). On the clear base of a negative, that is a film's balance and its exposure in
+one click. It needs the Camera module: the camera fired over USB, the focus point set from its live
+view, the shutter speed settable (manual exposure), and raw files.
+
+- **Normalize white** is the same with one shot a round, the white LEDs alone, on boards that have
+  them: the brightest of the sensor's three colours on the spot is given to the arithmetic as all
+  three signals, so white stays at full power and the shutter speed is set. No offset is assumed for
+  white. Run on the light: one shot at 0.4 s read 0.870 / 0.824 / 0.448 and set 1/3 s.
+- **A round is three shots, one LED each**, every one a one-step sequence at the R, G or B level, with
+  the page's before and after delays. One at a time, so the round knows which LED lit each file
+  without reading the camera's names, whose counter goes round. While it runs, the camera's files go
+  to a folder of its own (`g_dir_make_tmp()`, `ansel-normalize-XXXXXX`), through
+  `dt_camera_trigger_redirect()`: neither imported nor told to the frame tracker. Each shot is
+  measured, then deleted with its JPEG if any; the folder goes at the end. Whether a shot is also
+  deleted from the camera is the Camera module's setting.
+- **The measure** is `dt_imageio_trichrome_measure_spot()`: the raw decoded without the library
+  (`dt_imageio_open_standalone()`), a square of 20 × 20 photosites (ten pixels of two) centred on the
+  focus point, mapped onto the raw's visible area (`crop_x`, `p_width`), and the mean of each sensor
+  colour, black subtracted per CFA position, over white minus black. The focus point is in fractions of
+  the whole frame, and the live view and the raw are both the sensor unrotated; that they cover the
+  same area is assumed, not measured. A photosite of the colour at white marks the shot clipped. If
+  another colour than the LED's stands out on the spot (1.5 times both others, as the LED
+  correction's calibration reads it), it stops: the spot is lit by something else.
+- **What to set next is `dt_light_balance_next()`** (`common/light_balance.c`, pure arithmetic), from
+  the round just shot and the one before it. It takes the signal as proportional to the exposure time
+  (a raw) and to the level plus an offset of each LED:
+  - the offset is the module's prior (`BALANCE_OFFSETS`, 20, 52 and 17 levels for red, green and blue)
+    until two rounds tell it: for an LED whose level changed by a tenth or more between them, with a
+    signal of 0.05 or more in both. Closer levels gave offsets of 13 and 74 for red; signals under
+    0.02 gave 96 for green;
+  - **the weakest LED stays at full power**, 0 EV on its slider, and the two others are lowered to
+    give what it gives;
+  - the one shutter speed is the longest that does not bring them over the target by more than 4 %, so
+    they end between the target and the floor, a third of a stop lower (`DT_LIGHT_BALANCE_FLOOR`),
+    which is the step between two speeds. Only the shortest speed, still too long, lowers the weakest;
+  - a clipped colour's signal is not known: two stops down, by the speed, else by the levels; a colour
+    under a thousandth of the range goes to full power, four stops up. From measured signals a round
+    changes the exposure by up to eight stops;
+  - it is done when the next round would set what was shot, or has a speed within a stop of it and
+    every level within 35 % of the level shot when its offset was read (`BALANCE_TRUSTED_OFFSET`), 12 %
+    when it was not (`BALANCE_TRUSTED`): those settings are set without a round to measure them.
+
+  Measured with a Nikon Z6 on top of `f63b0d4746`, 2026-12-10. Taken as proportional to the level
+  alone, the light came out above the prediction for a level lowered and under it for a level raised:
+  green from 199 to 148 gave 9.7 % over, blue from 47 to 68 6.3 % under, and each normalization took
+  three rounds, nine shots. Two pairs of rounds at the same speed, 0.5 s, give an offset of 52 and 53
+  levels for green, 17.7 and 17.3 for blue; red's came out between 13 and 74, and its prior is a guess
+  that matters little, red being the weakest LED there, at full power. Replayed with the rules above,
+  the first two rounds of two normalizations set levels that the lines through their measured third
+  rounds put within 1 % of each other, at 0.67 and 0.76 of white. A start seven stops dark (1/320 s)
+  took nine shots with four stops a round; it now goes to the speed in one. Run on the light
+  with them: from 1/640 s with the three at 255, two rounds, six shots, to 255, 175, 98 at 0.4 s.
+  A normalization shot 70 s later measured red 0.804, green 0.839 and blue 0.852 there, up to 6 %
+  apart, where its second round had red and green within 0.1 % of each other at 255 and 175: the
+  signals drift by a few percent between runs, the cause not looked for. It set 255, 166, 92, which a
+  third run measured at 0.805, 0.807, 0.808.
+
+  Too little light even at full power and the longest speed sets that, balanced, and says how far
+  under the target ("Normalization incomplete"); still white at the shortest speed and level 1 stops
+  ("Normalization failed"). Five rounds at most.
+- **The shutter speed is set through `dt_camera_trigger_set_shutter_speed()`**, which waits until the
+  camera reads back the choice. A failure or a cancel sets back the speed the normalization found; the
+  levels are put in the sliders only once it ends well, and the light is left off.
+- **It runs on a thread of its own**, which owns the light's sequences while it runs: the page's poll
+  shows its round and shot, and picks up its end (an atomic flag, then `g_thread_join()`), as it does
+  the connection. **Cancel** stops it before its next shot. Disconnecting, or the page going, stops it
+  and waits for the shot in progress and its measure.
+
 ## Tests
+
+`tests/unittests/test_light_balance.c` runs the normalization's arithmetic against a simulated camera
+whose signal is proportional to level and time and clips at white: balanced in three rounds from all
+LEDs at full power, clipped shots, white at the lowest settings, too little light, a colour too dark to
+measure, a camera whose speed cannot be set, levels close enough to set unmeasured against a change too large
+to trust, a simulated light with an offset per LED balanced in two rounds, the two rounds of a
+normalization on the scanlight, whose levels are set without a third, and its very dark start.
 
 `tests/unittests/test_scanlight.c` plays the light on the master side of a pseudo-terminal and
 gives its slave to `dt_scanlight_open()`: the handshake and what it reads back (a telemetry packet
