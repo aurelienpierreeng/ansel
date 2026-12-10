@@ -3,17 +3,17 @@
     Copyright (C) 2025 Aurélien PIERRE.
     Copyright (C) 2026 Guillaume Stutin.
     Copyright (C) 2026 Roland Sahli.
-    
+
     Ansel is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
     the Free Software Foundation, either version 3 of the License, or
     (at your option) any later version.
-    
+
     Ansel is distributed in the hope that it will be useful,
     but WITHOUT ANY WARRANTY; without even the implied warranty of
     MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
     GNU General Public License for more details.
-    
+
     You should have received a copy of the GNU General Public License
     along with Ansel.  If not, see <http://www.gnu.org/licenses/>.
 */
@@ -58,7 +58,6 @@ typedef struct dt_preview_window_t
   dt_view_image_surface_fetcher_t fetcher;
   GtkWidget *area;
   GtkWidget *dialog;
-  struct dt_preview_window_t *prev_preview;
   gboolean close_prepared;
   gboolean maximized;
   int width;
@@ -97,7 +96,6 @@ static GdkMonitor *_preview_get_window_monitor(GtkWidget *widget)
   return IS_NULL_PTR(display) ? NULL : gdk_display_get_monitor_at_window(display, gdk_win);
 }
 
-
 /* Record the window's monitor identity, plus position and size when not maximized. */
 static void _preview_window_store_geometry(GtkWidget *dialog, const dt_preview_window_t *preview)
 {
@@ -118,21 +116,41 @@ static void _preview_window_store_geometry(GtkWidget *dialog, const dt_preview_w
 
 static gboolean _preview_window_state_changed(GtkWidget *dialog, GdkEventWindowState *event, gpointer user_data)
 {
-  dt_preview_window_t *preview = (dt_preview_window_t *)user_data;
+   dt_preview_window_t *preview = (dt_preview_window_t *)user_data;
 
-  /* Update this window's own maximized state unconditionally. */
-  preview->maximized = (event->new_window_state & GDK_WINDOW_STATE_MAXIMIZED) != 0;
+  if(preview->close_prepared) return FALSE;
 
-  /* Only the most recently opened preview owns the global restore slot. */
-  if(preview != _last_opened_preview) return FALSE;
+  const gboolean maximized = (event->new_window_state & GDK_WINDOW_STATE_MAXIMIZED) != 0;
+  preview->maximized = maximized;
 
-  _preview_geometry.is_maximized = preview->maximized;
+  if(preview != _last_opened_preview)
+    return FALSE;
+
+  /* Only update the global state if the MAXIMIZED bit has actually changed */
+  if(event->changed_mask & GDK_WINDOW_STATE_MAXIMIZED)
+    _preview_geometry.is_maximized = maximized;
 
   GdkMonitor *mon = _preview_get_window_monitor(dialog);
   if(!IS_NULL_PTR(mon))
     _preview_geometry.session_monitor = mon;
   return FALSE;
 }
+
+
+/* Record geometry changes for the most recently opened preview window. */
+static gboolean _preview_window_configure(GtkWidget *dialog,
+                                          GdkEventConfigure *event __attribute__((unused)),
+                                          gpointer user_data)
+{
+  const dt_preview_window_t *preview = (dt_preview_window_t *)user_data;
+
+  if(preview->close_prepared || preview != _last_opened_preview || !gtk_widget_get_mapped(dialog))
+    return FALSE;
+
+  _preview_window_store_geometry(dialog, preview);
+  return FALSE;
+}
+
 /* Re-maximize a maximized preview window when a monitor is connected. */
 static void _preview_window_monitor_added(__attribute__((unused)) GdkDisplay *display,
                                           __attribute__((unused)) GdkMonitor *monitor,
@@ -159,7 +177,7 @@ static void _preview_window_monitor_removed(__attribute__((unused)) GdkDisplay *
 
 /* Global handler: clears the stored monitor pointer if it matches the removed one.
  * Active for the entire lifetime of the preview subsystem (first spawn → last close). */
-static void _preview_global_monitor_removed(__attribute__((unused)) GdkDisplay *display,
+static void _preview_global_monitor_removed(GdkDisplay *display __attribute__((unused)),
                                             GdkMonitor *monitor,
                                             gpointer user_data __attribute__((unused)))
 {
@@ -167,39 +185,25 @@ static void _preview_global_monitor_removed(__attribute__((unused)) GdkDisplay *
     _preview_geometry.session_monitor = NULL;
 }
 
-/* Record geometry changes for the most recently opened preview window. */
-static gboolean _preview_window_configure(GtkWidget *dialog,
-                                          __attribute__((unused)) GdkEventConfigure *event,
-                                          gpointer user_data)
-{
-  const dt_preview_window_t *preview = (dt_preview_window_t *)user_data;
-  if(preview != _last_opened_preview)
-    return FALSE;
-
-  _preview_window_store_geometry(dialog, preview);
-  return FALSE;
-}
-
 static void _preview_window_prepare_close(GtkWidget *dialog, dt_preview_window_t *preview)
 {
   if(preview->close_prepared) return;
 
   if(preview == _last_opened_preview)
-{
-    _preview_window_store_geometry(dialog, preview);
-    _last_opened_preview = preview->prev_preview;
-}
-else
-{
-    dt_preview_window_t *current = _last_opened_preview;
-    while(!IS_NULL_PTR(current) && current->prev_preview != preview)
-      current = current->prev_preview;
-    if(!IS_NULL_PTR(current))
-      current->prev_preview = preview->prev_preview;
-}
+  {
+    /* Lock in the final geometry and maximize state of the last-opened preview,
+     * then clear _last_opened_preview so older remaining windows cannot overwrite it. */
+    if(gtk_widget_get_mapped(dialog))
+    {
+      _preview_window_store_geometry(dialog, preview);
+      _preview_geometry.is_maximized = preview->maximized;
+    }
+    _last_opened_preview = NULL;
 
-if(!IS_NULL_PTR(_last_opened_preview) && !IS_NULL_PTR(_last_opened_preview->dialog))
-    gtk_window_present_with_time(GTK_WINDOW(_last_opened_preview->dialog), gtk_get_current_event_time());
+  }
+
+  /* Mark as closing before widget destruction so teardown events are ignored. */
+    preview->close_prepared = TRUE;
 
   if(_preview_count == 1)
   {
@@ -207,10 +211,7 @@ if(!IS_NULL_PTR(_last_opened_preview) && !IS_NULL_PTR(_last_opened_preview->dial
     if(!IS_NULL_PTR(main_window))
       gtk_window_present_with_time(GTK_WINDOW(main_window), gtk_get_current_event_time());
   }
-
-  preview->close_prepared = TRUE;
 }
-
 static void _preview_window_destroy(GtkWidget *dialog, gpointer user_data)
 {
   dt_preview_window_t *preview = (dt_preview_window_t *)user_data;
@@ -230,10 +231,11 @@ static void _preview_window_destroy(GtkWidget *dialog, gpointer user_data)
   _preview_count--;
   if(_preview_count == 0)
   {
-    GdkDisplay *display = gtk_widget_get_display(dialog);
     g_signal_handlers_disconnect_by_func(display,
         G_CALLBACK(_preview_global_monitor_removed), NULL);
-    _last_opened_preview = NULL;
+   /* Redundant with prepare_close (head is always the last alive), but guards
+    * against a dangling pointer if close/destroy ordering ever changes. */
+        _last_opened_preview = NULL;
   }
 }
 
@@ -428,6 +430,8 @@ void dt_preview_window_spawn(const int32_t imgid)
   const dt_image_t *img = dt_image_cache_get(imgid, 'r');
   if(IS_NULL_PTR(img))
   {
+    /* To be fixed: If no image found in the cache, display an error message and destroy the preview window */
+    dt_print(DT_DEBUG_CONTROL, "Preview window: image %d not found in cache\n", imgid);
     dt_control_log(_("No image to open !"));
     return;
   }
@@ -437,7 +441,6 @@ void dt_preview_window_spawn(const int32_t imgid)
 
   dt_preview_window_t *preview = g_malloc0(sizeof(dt_preview_window_t));
   preview->imgid = imgid;
-  preview->prev_preview = _last_opened_preview;
   dt_view_image_surface_fetcher_init(&preview->fetcher);
   _preview_count++;
   if(_preview_count == 1)
@@ -447,6 +450,7 @@ void dt_preview_window_spawn(const int32_t imgid)
       g_signal_connect(display, "monitor-removed",
                        G_CALLBACK(_preview_global_monitor_removed), NULL);
   }
+
   _last_opened_preview = preview;
 
   GtkWidget *dialog = gtk_window_new(GTK_WINDOW_TOPLEVEL);
@@ -492,29 +496,29 @@ void dt_preview_window_spawn(const int32_t imgid)
                                   G_CALLBACK(_preview_redraw), preview);
   gtk_widget_set_visible(preview->area, TRUE);
 
+  /* Captures the restore state BEFORE displaying the window (mapping signals*/
+  const gboolean restore_maximized = (_preview_geometry.valid && _preview_geometry.is_maximized);
+  preview->maximized = restore_maximized;
+
   gtk_widget_show_all(dialog);
 
   /* After mapping, update the monitor identity from the realized window. */
   GdkWindow *gdk_win = gtk_widget_get_window(dialog);
   if(!IS_NULL_PTR(gdk_win))
   {
-  
 #ifdef GDK_WINDOWING_WIN32
-    /* Win32: remove the minimize button from the title bar. */
     gdk_window_set_decorations(gdk_win,
         GDK_DECOR_BORDER | GDK_DECOR_TITLE | GDK_DECOR_RESIZEH
     |   GDK_DECOR_MENU  | GDK_DECOR_MAXIMIZE);
 #endif
-
-    /* Derive monitor identity from the realized window if none was set yet. */
     if(IS_NULL_PTR(_preview_geometry.session_monitor))
       _preview_geometry.session_monitor = _preview_get_window_monitor(dialog);
   }
- 
+
   gdk_display_flush(display);
 
   /* Maximize after mapping so the WM/compositor assigns the target monitor. */
-  if(_preview_geometry.valid && _preview_geometry.is_maximized)
+  if(restore_maximized)
   {
     gtk_window_maximize(GTK_WINDOW(dialog));
   }
