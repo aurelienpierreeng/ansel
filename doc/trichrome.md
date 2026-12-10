@@ -82,7 +82,15 @@ library** box are kept in `ui_last/merge_trichrome` and `ui_last/merge_remove_so
 entry is sensitive in the lighttable only, as **Remove from library** is, since the merge can remove
 images.
 
-The removal holds for HDR as for RGB trichrome: only once the raw is written. An exposure that
+A second box, **Delete original images from disk**, active only while the first is checked, deletes
+the originals' files and sidecars as **Delete from disk** does (`_delete_images()`, shared with it):
+into the trash when the `send_to_trash` preference is on (`DT_MERGE_SOURCES_TRASH`), for good when it
+is off (`DT_MERGE_SOURCES_DELETE`). A QUESTION alert says which before the merge starts, whatever
+`ask_before_delete` says: **Cancel** goes back to the window. The window reads the preference when
+**Run** is clicked and hands the job the answer, so what the alert said holds. The box is not
+remembered. A file that another version of the image uses is kept.
+
+The removal and the deletion hold for HDR as for RGB trichrome: only once the raw is written. An exposure that
 cannot be loaded stops the HDR merge with an alert, as does a raw that cannot be written, and a
 merge cancelled before its last exposure is read writes and removes nothing.
 
@@ -93,6 +101,12 @@ folder without write permission, an alert was raised and the three stayed. The w
 broadway display, driven from a timeout: the label and **Run** follow a selection changed while it
 is up, a second call opens no second window, **Cancel** changes neither the library nor the
 settings, and **Run** merges the images selected at that moment with the box as set.
+
+Checked on top of `e5e4de973d`, 2026-12-10, the same way. With both boxes checked, **Run** asks
+first, and **Cancel** left the files and the window. With `send_to_trash` on, **Continue** left only
+the merged DNG and put the three DNGs and their sidecars in the trash, for both merges; with it off
+(RGB merge) they were erased and the trash stayed empty. The second box alone does nothing. The
+question asked when the trash cannot take a file was not exercised.
 
 ## Correcting the mix of the three LEDs in one shot
 

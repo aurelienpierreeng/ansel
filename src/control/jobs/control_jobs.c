@@ -622,6 +622,16 @@ static gchar *dt_control_merge_write_dng(dt_control_merge_hdr_t *d, const char *
 }
 
 static void _remove_images_from_library(dt_job_t *job, GList *imgs, const gboolean report_progress);
+static void _delete_images(dt_job_t *job, GList *imgs, const gboolean to_trash, const gboolean report_progress);
+
+/** Do with the sources of the raws written what the merge was asked to. */
+static void _merge_dispose_sources(dt_job_t *job, GList *imgs, const dt_control_merge_sources_t sources)
+{
+  if(sources == DT_MERGE_SOURCES_REMOVE)
+    _remove_images_from_library(job, imgs, FALSE);
+  else if(sources != DT_MERGE_SOURCES_KEEP)
+    _delete_images(job, imgs, sources == DT_MERGE_SOURCES_TRASH, FALSE);
+}
 
 static int32_t dt_control_merge_hdr_job_run(dt_job_t *job)
 {
@@ -681,7 +691,7 @@ static int32_t dt_control_merge_hdr_job_run(dt_job_t *job)
   {
     dt_control_log(_("wrote merged HDR `%s'"), written);
     // only once the raw is written: a failed merge keeps its sources
-    if(params->flag) _remove_images_from_library(job, params->index, FALSE);
+    _merge_dispose_sources(job, params->index, params->flag);
   }
   dt_free(written);
 
@@ -969,7 +979,7 @@ static gboolean _merge_rgb_three(dt_job_t *job, const GList *first, const int in
 static int32_t dt_control_merge_rgb_job_run(dt_job_t *job)
 {
   dt_control_image_enumerator_t *params = dt_control_job_get_params(job);
-  const gboolean remove_sources = params->flag;
+  const dt_control_merge_sources_t sources = params->flag;
   const guint total = g_list_length(params->index);
 
   // one image per colour and per frame: said before any image is read
@@ -1004,8 +1014,8 @@ static int32_t dt_control_merge_rgb_job_run(dt_job_t *job)
     for(int k = 0; k < 3 && first; k++) first = g_list_next(first);
   }
 
-  // only the shots of a frame that was written leave the library: a failed frame keeps its sources
-  if(remove_sources && merged) _remove_images_from_library(job, merged, FALSE);
+  // only the shots of a frame that was written are removed or deleted: a failed frame keeps its sources
+  if(!IS_NULL_PTR(merged)) _merge_dispose_sources(job, merged, sources);
 
   dt_control_job_set_progress(job, 1.0);
   g_list_free(merged);
@@ -1315,12 +1325,12 @@ static gint _dt_delete_file_display_modal_dialog(int send_to_trash, const char *
   return modal_dialog.dialog_result;
 }
 
-static enum _dt_delete_status delete_file_from_disk(const char *filename, gboolean *delete_on_trash_error)
+static enum _dt_delete_status delete_file_from_disk(const char *filename, gboolean send_to_trash,
+                                                   gboolean *delete_on_trash_error)
 {
   enum _dt_delete_status delete_status = _DT_DELETE_STATUS_UNKNOWN;
 
   GFile *gfile = g_file_new_for_path(filename);
-  int send_to_trash = dt_conf_get_bool("send_to_trash");
 
   while (delete_status == _DT_DELETE_STATUS_UNKNOWN)
   {
@@ -1409,21 +1419,15 @@ static enum _dt_delete_status delete_file_from_disk(const char *filename, gboole
 }
 
 
-static int32_t dt_control_delete_images_job_run(dt_job_t *job)
+/** Remove the images of @p imgs from the library and erase their files and sidecars from disk, through the
+ * trash if @p to_trash. A file another version of the image still uses is kept: only that version's sidecar goes.
+ * @p report_progress lets the deletion move the job's progress bar from 0 to 1. */
+static void _delete_images(dt_job_t *job, GList *imgs, const gboolean to_trash, const gboolean report_progress)
 {
-  dt_control_image_enumerator_t *params = dt_control_job_get_params(job);
-  GList *t = params->index;
-
+  GList *t = imgs;
   const guint total = g_list_length(t);
   double fraction = 0.0f;
-  char message[512] = { 0 };
   gboolean delete_on_trash_error = FALSE;
-  if(dt_conf_get_bool("send_to_trash"))
-    snprintf(message, sizeof(message), ngettext("trashing %d image", "trashing %d images", total), total);
-  else
-    snprintf(message, sizeof(message), ngettext("deleting %d image", "deleting %d images", total), total);
-  dt_control_job_set_progress_message(job, message);
-
 
   dt_collection_update(dt_collection_get_global());
 
@@ -1459,7 +1463,7 @@ static int32_t dt_control_delete_images_job_run(dt_job_t *job)
       dt_image_remove(imgid);
 
       // there are no further duplicates so we can remove the source data file
-      delete_status = delete_file_from_disk(filename, &delete_on_trash_error);
+      delete_status = delete_file_from_disk(filename, to_trash, &delete_on_trash_error);
       if(delete_status != _DT_DELETE_STATUS_OK_TO_REMOVE)
         goto delete_next_file;
 
@@ -1471,7 +1475,7 @@ static int32_t dt_control_delete_images_job_run(dt_job_t *job)
 
       for(GList *file_iter = files; file_iter; file_iter = g_list_next(file_iter))
       {
-        delete_status = delete_file_from_disk(file_iter->data, &delete_on_trash_error);
+        delete_status = delete_file_from_disk(file_iter->data, to_trash, &delete_on_trash_error);
         if(delete_status != _DT_DELETE_STATUS_OK_TO_REMOVE)
           break;
       }
@@ -1494,7 +1498,7 @@ static int32_t dt_control_delete_images_job_run(dt_job_t *job)
       dt_image_remove(imgid);
 
       // ... and delete afterwards because removing will re-write the XMP
-      delete_status = delete_file_from_disk(filename, &delete_on_trash_error);
+      delete_status = delete_file_from_disk(filename, to_trash, &delete_on_trash_error);
     }
 
 delete_next_file:
@@ -1503,7 +1507,7 @@ delete_next_file:
 #endif
     t = g_list_next(t);
     fraction += 1.0 / total;
-    dt_control_job_set_progress(job, fraction);
+    if(report_progress) dt_control_job_set_progress(job, fraction);
     if(delete_status == _DT_DELETE_STATUS_STOP_PROCESSING)
       break;
   }
@@ -1513,9 +1517,24 @@ delete_next_file:
   list = NULL;
   dt_film_remove_empty();
   dt_collection_update_query(dt_collection_get_global(), DT_COLLECTION_CHANGE_RELOAD, DT_COLLECTION_PROP_UNDEF,
-                             g_list_copy(params->index));
+                             g_list_copy(imgs));
   DT_DEBUG_CONTROL_SIGNAL_RAISE(dt_control_signal_get_global(), DT_SIGNAL_FILMROLLS_CHANGED);
   dt_control_queue_redraw_center();
+}
+
+static int32_t dt_control_delete_images_job_run(dt_job_t *job)
+{
+  dt_control_image_enumerator_t *params = dt_control_job_get_params(job);
+  const guint total = g_list_length(params->index);
+  const gboolean to_trash = dt_conf_get_bool("send_to_trash");
+  char message[512] = { 0 };
+  if(to_trash)
+    snprintf(message, sizeof(message), ngettext("trashing %d image", "trashing %d images", total), total);
+  else
+    snprintf(message, sizeof(message), ngettext("deleting %d image", "deleting %d images", total), total);
+  dt_control_job_set_progress_message(job, message);
+
+  _delete_images(job, params->index, to_trash, TRUE);
   return 0;
 }
 
@@ -1961,18 +1980,18 @@ void dt_control_save_xmps_forced(const GList *imgids)
   dt_control_add_job(dt_control_get_global(), DT_JOB_QUEUE_USER_FG, job);
 }
 
-void dt_control_merge_hdr(GList *imgs, const gboolean remove_sources)
+void dt_control_merge_hdr(GList *imgs, const dt_control_merge_sources_t sources)
 {
   dt_control_add_job(dt_control_get_global(), DT_JOB_QUEUE_USER_FG,
                      _images_job_create_with_list(&dt_control_merge_hdr_job_run, N_("merge hdr image"),
-                                                  remove_sources, NULL, PROGRESS_CANCELLABLE, imgs));
+                                                  sources, NULL, PROGRESS_CANCELLABLE, imgs));
 }
 
-void dt_control_merge_rgb(GList *imgs, const gboolean remove_sources)
+void dt_control_merge_rgb(GList *imgs, const dt_control_merge_sources_t sources)
 {
   dt_control_add_job(dt_control_get_global(), DT_JOB_QUEUE_USER_FG,
                      _images_job_create_with_list(&dt_control_merge_rgb_job_run, N_("merge rgb shots"),
-                                                  remove_sources, NULL, PROGRESS_CANCELLABLE, imgs));
+                                                  sources, NULL, PROGRESS_CANCELLABLE, imgs));
 }
 
 /* Written once, at startup, before any window can ask for it; read from the GUI thread. */
