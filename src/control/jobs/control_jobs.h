@@ -100,16 +100,24 @@ typedef struct dt_control_export_request_t
 
 /** Export @p imgid_list as @p request says. The job reads none of it from the configuration. */
 void dt_control_export(GList *imgid_list, const dt_control_export_request_t *request);
+/** What a merge does with the images a raw was written from, once it is written. */
+typedef enum dt_control_merge_sources_t
+{
+  DT_MERGE_SOURCES_KEEP,   // nothing
+  DT_MERGE_SOURCES_REMOVE, // remove them from the library, their files staying on disk
+  DT_MERGE_SOURCES_TRASH,  // remove them and move their files to the trash
+  DT_MERGE_SOURCES_DELETE, // remove them and erase their files from disk
+} dt_control_merge_sources_t;
 /** Merge raw exposures of one scene into one raw of a wider dynamic range.
  * @param imgs the exposures; the job takes the list
- * @param remove_sources TRUE to remove them from the library (not from disk) once the raw is written */
-void dt_control_merge_hdr(GList *imgs, const gboolean remove_sources);
+ * @param sources what becomes of them */
+void dt_control_merge_hdr(GList *imgs, const dt_control_merge_sources_t sources);
 /** Merge raw shots lit by a single red, green or blue light, three by three in the order they were taken,
  * each three into one raw whose every photosite comes from the shot of its own colour. The colour each
  * image supplies is found from the image.
  * @param imgs the shots, three per frame; the job takes the list
- * @param remove_sources TRUE to remove the shots of each frame written from the library (not from disk) */
-void dt_control_merge_rgb(GList *imgs, const gboolean remove_sources);
+ * @param sources what becomes of the shots of each frame written */
+void dt_control_merge_rgb(GList *imgs, const dt_control_merge_sources_t sources);
 
 /** Correct the crosstalk between the LEDs of a red, green and blue film scanning light, on images
  * already in the library: each image gets a channel mixer instance named "LED" right after its

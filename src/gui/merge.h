@@ -22,8 +22,9 @@
 /** Open the window that merges the selected images into raws, one way or the other: exposures of
  * one scene into an HDR (dt_control_merge_hdr()), or shots lit by a red, a green and a blue light,
  * three by three (dt_control_merge_rgb()). It can also remove from the library the images a raw was
- * written from. The window is not modal: the selection can be changed while it is up, and the images
- * merged are those selected when Run is clicked. Calling it again brings the window to the front. */
+ * written from, and delete their files, which it asks about first. The window is not modal: the selection can
+ * be changed while it is up, and the images merged are those selected when Run is clicked.
+ * Calling it again brings the window to the front. */
 void dt_gui_merge_dialog(void);
 
 #endif // DT_GUI_MERGE_H
