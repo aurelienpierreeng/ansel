@@ -1001,17 +1001,14 @@ static int32_t dt_control_merge_rgb_job_run(dt_job_t *job)
 
   GList *shots = _merge_rgb_sort_by_capture(params->index);
   GList *merged = NULL;
-  const GList *first = shots;
-  for(int index = 0; index < groups && first; index++)
+  GList *first = shots;
+  for(int index = 0; index < groups; index++)
   {
     if(dt_control_job_get_state(job) == DT_JOB_STATE_CANCELLED) break;
 
     if(_merge_rgb_three(job, first, index, groups))
-    {
-      const GList *t = first;
-      for(int k = 0; k < 3 && t; k++, t = g_list_next(t)) merged = g_list_prepend(merged, t->data);
-    }
-    for(int k = 0; k < 3 && first; k++) first = g_list_next(first);
+      for(int k = 0; k < 3; k++) merged = g_list_prepend(merged, g_list_nth_data(first, k));
+    first = g_list_nth(first, 3);
   }
 
   // only the shots of a frame that was written are removed or deleted: a failed frame keeps its sources
