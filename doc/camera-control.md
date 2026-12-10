@@ -211,8 +211,9 @@ and before it closes the camera. A driver without that setting stops by itself, 
 only logged (`[gphoto] live view off: …` under `-d control`). On the Z6, `PTP Property d1a2 changed,
 "Live View Status"` goes to `0` within a second of each `live view off: done`.
 
-**The module.** **Live view**, under **Take a picture**, opens a window kept above Ansel's, not modal,
-so shots can still be taken. Closing the window turns live view off. The button is hidden when the
+**The module.** **Live view**, under **Take a picture**, opens a window kept above Ansel's only
+(transient for the main window, not `gtk_window_set_keep_above()`: other applications can cover it), not
+modal, so shots can still be taken. Closing the window turns live view off. The button is hidden when the
 camera opened cannot preview. The module polls for a new frame every 20 ms.
 
 **Colour.** A live view JPEG carries no profile. Each frame is taken as sRGB and converted to the

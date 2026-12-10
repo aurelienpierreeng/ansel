@@ -605,7 +605,8 @@ static void _liveview_window_new(dt_lib_studio_camera_t *d)
   gtk_window_set_title(GTK_WINDOW(window), _("Live view"));
   gtk_window_set_type_hint(GTK_WINDOW(window), GDK_WINDOW_TYPE_HINT_UTILITY);
   gtk_window_set_modal(GTK_WINDOW(window), FALSE);
-  gtk_window_set_keep_above(GTK_WINDOW(window), TRUE);
+  // Being transient for Ansel's window keeps it above that one only: other applications can cover it,
+  // which gtk_window_set_keep_above() would not let them.
   gtk_window_set_transient_for(GTK_WINDOW(window), GTK_WINDOW(dt_gui_main_window()));
   // A UTILITY window lands at the root origin unless it asks (doc/gtk-patterns.md).
   gtk_window_set_position(GTK_WINDOW(window), GTK_WIN_POS_CENTER_ON_PARENT);
