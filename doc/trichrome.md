@@ -134,6 +134,11 @@ raws of the bare lights and undoes it on the images acted on. The window is
   the white point is refused as overexposed. The three must come from one camera, in three
   colours. `A[c][led]` is the mean of colour `c` over the mean of the LED's own colour, so the
   exposure of each shot only scales a column, which the inversion cancels.
+- **The same reading on a spot** is `dt_imageio_trichrome_measure_spot()`: the means over a square
+  around a point rather than the whole mosaic, the clipping of each colour, and the colour that
+  stands out or none. The Light module's normalization measures its shots with it
+  ([`scanlight.md`](scanlight.md#normalizing-red-green-and-blue), *on top of `f63b0d4746`,
+  2026-12-10*).
 - **The correction is carried through each image's own transforms.** A dummy pipe synchronised
   on the image's history gives the white balance (the temperature piece's `dsc_out`) and the input
   and working profiles: `T = work.matrix_out · input.matrix_in · diag(wb)`. The mix is

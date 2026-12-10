@@ -48,6 +48,8 @@ static gboolean _fire(void *owner)
   return camera->result;
 }
 
+static const dt_camera_trigger_t _ops = { .fire = _fire };
+
 static int _teardown(void **state)
 {
   // The registry is the process's: each test leaves it empty.
@@ -57,15 +59,36 @@ static int _teardown(void **state)
 
 static void _nothing_is_fired_without_an_offer(void **state)
 {
+  (void)state;
   assert_false(dt_camera_trigger_available());
   assert_false(dt_camera_trigger_fire());
+  assert_false(dt_camera_trigger_redirect(NULL));
+  assert_false(dt_camera_trigger_focus_point(NULL, NULL));
+}
+
+static void _what_the_camera_cannot_do_is_refused(void **state)
+{
+  static _camera_t camera = { 0, TRUE };
+  *state = &camera;
+  dt_camera_trigger_offer(&_ops, &camera);
+  double x = 0., y = 0., current = 0.;
+  double *speeds = NULL;
+  int count = 0;
+  assert_false(dt_camera_trigger_redirect("/tmp"));
+  assert_false(dt_camera_trigger_focus_point(&x, &y));
+  assert_false(dt_camera_trigger_shutter_speeds(&speeds, &count, &current));
+  assert_false(dt_camera_trigger_set_shutter_speed(0.01));
+  assert_null(speeds);
+  // And a withdrawal after them does not wait for calls that never ended.
+  dt_camera_trigger_withdraw(&camera);
+  assert_false(dt_camera_trigger_available());
 }
 
 static void _the_offered_camera_is_fired_and_its_answer_returned(void **state)
 {
   static _camera_t camera = { 0, TRUE };
   *state = &camera;
-  dt_camera_trigger_offer(_fire, &camera);
+  dt_camera_trigger_offer(&_ops, &camera);
   assert_true(dt_camera_trigger_available());
   assert_true(dt_camera_trigger_fire());
   camera.result = FALSE;
@@ -78,7 +101,7 @@ static void _another_owner_s_withdrawal_leaves_the_offer(void **state)
   static _camera_t camera = { 0, TRUE };
   static _camera_t other = { 0, TRUE };
   *state = &camera;
-  dt_camera_trigger_offer(_fire, &camera);
+  dt_camera_trigger_offer(&_ops, &camera);
   dt_camera_trigger_withdraw(&other);
   assert_true(dt_camera_trigger_fire());
   assert_int_equal(camera.fired, 1);
@@ -86,8 +109,9 @@ static void _another_owner_s_withdrawal_leaves_the_offer(void **state)
 
 static void _a_withdrawn_camera_is_not_fired(void **state)
 {
+  (void)state;
   static _camera_t camera = { 0, TRUE };
-  dt_camera_trigger_offer(_fire, &camera);
+  dt_camera_trigger_offer(&_ops, &camera);
   dt_camera_trigger_withdraw(&camera);
   assert_false(dt_camera_trigger_available());
   assert_false(dt_camera_trigger_fire());
@@ -98,6 +122,7 @@ int main(void)
 {
   const struct CMUnitTest tests[] = {
     cmocka_unit_test_teardown(_nothing_is_fired_without_an_offer, _teardown),
+    cmocka_unit_test_teardown(_what_the_camera_cannot_do_is_refused, _teardown),
     cmocka_unit_test_teardown(_the_offered_camera_is_fired_and_its_answer_returned, _teardown),
     cmocka_unit_test_teardown(_another_owner_s_withdrawal_leaves_the_offer, _teardown),
     cmocka_unit_test_teardown(_a_withdrawn_camera_is_not_fired, _teardown),

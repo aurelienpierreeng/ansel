@@ -38,6 +38,7 @@
 #include <gphoto2/gphoto2-result.h>
 #include <gphoto2/gphoto2-widget.h>
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 // How long the thread waits for an event before it looks at its commands again.
@@ -52,6 +53,9 @@
 #define PREVIEW_EVERY_US (G_USEC_PER_SEC / 25)
 // Live view stops, and says why, after this many frames in a row fail.
 #define PREVIEW_MAX_ERRORS 5
+// How long a shutter speed set for a light's normalization is waited for: queued, set, then read back
+// at the next quiet moment of the camera.
+#define SHUTTER_SET_TIMEOUT_US (5 * G_USEC_PER_SEC)
 
 // The names drivers give each setting, the first found is used: ptp2 calls the aperture "f-number"
 // on Nikon and Sony, "aperture" on Canon.
@@ -123,12 +127,13 @@ struct dt_gphoto_t
 
   // Shared, under lock.
   GMutex lock;
-  GCond changed;        // a shot copied, a failure, the status changed, or closing
+  GCond changed;        // a shot copied, a failure, the status or a setting changed, or closing
   int failures_queued;  // ever: a waiting shot sees one more as its failure
   dt_gphoto_state_t state;
   _setting_t settings[DT_GPHOTO_SETTINGS];
   GQueue failures;
   char *destination;
+  char *redirect;       // where the files go instead, untold to the library, while a light calibrates
   gboolean delete_after;
   gboolean liveview_wanted;
   GBytes *preview;
@@ -287,7 +292,8 @@ char *dt_gphoto_destination_path(const char *folder, const char *name)
 static void _download(dt_gphoto_t *cam, const char *camera_folder, const char *name)
 {
   g_mutex_lock(&cam->lock);
-  char *folder = g_strdup(cam->destination);
+  const gboolean redirected = cam->redirect != NULL;
+  char *folder = g_strdup(redirected ? cam->redirect : cam->destination);
   const gboolean delete_after = cam->delete_after;
   g_mutex_unlock(&cam->lock);
 
@@ -327,8 +333,8 @@ static void _download(dt_gphoto_t *cam, const char *camera_folder, const char *n
   else
   {
     // A shot of a light's sequence: its frame follows the file to the library. Told before the
-    // count below, which a sequence waits on to go on.
-    dt_capture_frame_file(path);
+    // count below, which a sequence waits on to go on. A redirected file never reaches the library.
+    if(!redirected) dt_capture_frame_file(path);
     char *written = g_path_get_basename(path);
     g_mutex_lock(&cam->lock);
     cam->state.downloaded++;
@@ -533,7 +539,11 @@ static void _read_settings(dt_gphoto_t *cam)
       changed = TRUE;
     }
   }
-  if(changed) cam->state.settings_serial++;
+  if(changed)
+  {
+    cam->state.settings_serial++;
+    g_cond_broadcast(&cam->changed);
+  }
   cam->state.zoom_width = _zoom_width(cam->settings[DT_GPHOTO_LIVEVIEW_ZOOM].name
                                         ? cam->settings[DT_GPHOTO_LIVEVIEW_ZOOM].value : "0",
                                       cam->focus_width);
@@ -807,6 +817,111 @@ static gboolean _fire(void *owner)
   return taken;
 }
 
+static void _redirect(void *owner, const char *folder)
+{
+  dt_gphoto_t *cam = (dt_gphoto_t *)owner;
+  g_mutex_lock(&cam->lock);
+  dt_free(cam->redirect);
+  cam->redirect = g_strdup(folder);
+  g_mutex_unlock(&cam->lock);
+}
+
+static gboolean _focus_point(void *owner, double *x, double *y)
+{
+  dt_gphoto_t *cam = (dt_gphoto_t *)owner;
+  g_mutex_lock(&cam->lock);
+  const gboolean known = cam->state.focus_known;
+  *x = cam->state.focus_x;
+  *y = cam->state.focus_y;
+  g_mutex_unlock(&cam->lock);
+  return known;
+}
+
+static int _compare_doubles(gconstpointer a, gconstpointer b)
+{
+  const double x = *(const double *)a, y = *(const double *)b;
+  return (x > y) - (x < y);
+}
+
+static gboolean _shutter_speeds(void *owner, double **speeds, int *count, double *current)
+{
+  dt_gphoto_t *cam = (dt_gphoto_t *)owner;
+  g_mutex_lock(&cam->lock);
+  const _setting_t *s = &cam->settings[DT_GPHOTO_SHUTTER];
+  const gboolean settable = s->name && s->value && s->choices && !s->readonly;
+  int n = 0;
+  double *list = settable ? g_new(double, g_strv_length(s->choices)) : NULL;
+  for(int k = 0; settable && s->choices[k]; k++)
+  {
+    const double seconds = _shutter_seconds(s->choices[k]);
+    if(seconds > 0.) list[n++] = seconds;
+  }
+  *current = settable ? _shutter_seconds(s->value) : 0.;
+  g_mutex_unlock(&cam->lock);
+
+  if(!settable || n == 0 || *current <= 0.)
+  {
+    dt_free(list);
+    return FALSE;
+  }
+  qsort(list, n, sizeof(double), _compare_doubles);
+  *speeds = list;
+  *count = n;
+  return TRUE;
+}
+
+/** The choice of the shutter speed setting that names @p seconds, within a sixth of a stop; newly
+ * allocated, or NULL. Under the lock. */
+static char *_shutter_choice(const dt_gphoto_t *cam, const double seconds)
+{
+  const _setting_t *s = &cam->settings[DT_GPHOTO_SHUTTER];
+  const char *best = NULL;
+  double best_distance = log(1.26) / 2.;
+  for(int k = 0; s->choices && s->choices[k]; k++)
+  {
+    const double choice = _shutter_seconds(s->choices[k]);
+    if(choice <= 0.) continue;
+    const double distance = fabs(log(choice / seconds));
+    if(distance < best_distance)
+    {
+      best_distance = distance;
+      best = s->choices[k];
+    }
+  }
+  return g_strdup(best);
+}
+
+static gboolean _set_shutter_speed(void *owner, const double seconds)
+{
+  dt_gphoto_t *cam = (dt_gphoto_t *)owner;
+  g_mutex_lock(&cam->lock);
+  char *choice = seconds > 0. ? _shutter_choice(cam, seconds) : NULL;
+  g_mutex_unlock(&cam->lock);
+  if(IS_NULL_PTR(choice)) return FALSE;
+
+  dt_gphoto_set_setting(cam, DT_GPHOTO_SHUTTER, choice);
+  // Set, then read back once the camera is quiet: until then the old value is what is known.
+  const gint64 deadline = g_get_monotonic_time() + SHUTTER_SET_TIMEOUT_US;
+  gboolean timed_out = FALSE;
+  g_mutex_lock(&cam->lock);
+  while(!g_atomic_int_get(&cam->quit) && cam->state.status == DT_GPHOTO_READY
+        && g_strcmp0(cam->settings[DT_GPHOTO_SHUTTER].value, choice) && !timed_out)
+    timed_out = !g_cond_wait_until(&cam->changed, &cam->lock, deadline);
+  const gboolean set = !g_strcmp0(cam->settings[DT_GPHOTO_SHUTTER].value, choice);
+  g_mutex_unlock(&cam->lock);
+  dt_print(DT_DEBUG_CONTROL, "[gphoto] shutter speed %s for a light: %s\n", choice, set ? "set" : "not set");
+  dt_free(choice);
+  return set;
+}
+
+static const dt_camera_trigger_t _trigger = {
+  .fire = _fire,
+  .redirect = _redirect,
+  .focus_point = _focus_point,
+  .shutter_speeds = _shutter_speeds,
+  .set_shutter_speed = _set_shutter_speed,
+};
+
 static gpointer _worker(gpointer user_data)
 {
   dt_gphoto_t *cam = (dt_gphoto_t *)user_data;
@@ -833,7 +948,7 @@ static gpointer _worker(gpointer user_data)
     _read_settings(cam);
     _set_message(cam, NULL);
     _set_status(cam, DT_GPHOTO_READY, DT_GPHOTO_OK);
-    if(cam->state.can_capture) dt_camera_trigger_offer(_fire, cam);
+    if(cam->state.can_capture) dt_camera_trigger_offer(&_trigger, cam);
 
     int errors = 0;
     gint64 battery_read = g_get_monotonic_time();
@@ -927,6 +1042,7 @@ void dt_gphoto_close(dt_gphoto_t *camera)
   for(int s = 0; s < DT_GPHOTO_SETTINGS; s++) _setting_clear(&camera->settings[s]);
   g_queue_clear_full(&camera->failures, _failure_free);
   dt_free(camera->destination);
+  dt_free(camera->redirect);
   dt_free(camera->model_hint);
   if(camera->preview) g_bytes_unref(camera->preview);
   g_cond_clear(&camera->changed);

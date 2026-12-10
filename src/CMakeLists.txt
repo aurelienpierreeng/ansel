@@ -98,6 +98,7 @@ FILE(GLOB SOURCE_FILES
   "common/file_location.c"
   "common/camera_trigger.c"
   "common/capture_frame.c"
+  "common/light_balance.c"
   "common/folder_survey.c"
   "common/fp_mode.c"
   "pixel/gaussian.c"

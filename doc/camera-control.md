@@ -148,8 +148,24 @@ download failed"), and the light's module raises "Capture interrupted" with the 
 as soon as the camera's status or `quit` changes. So the camera is never freed under a waiting
 sequence. Disconnecting the light during a shot waits for that shot.
 
-`test_camera_trigger` covers the registry: who is fired, and that another owner's withdrawal leaves the
-offer.
+The camera offers itself as a table of operations, `dt_camera_trigger_t`, of which only `fire` is
+required (*on top of `f63b0d4746`, 2026-12-10*). The others serve the light's normalization
+([`scanlight.md`](scanlight.md#normalizing-red-green-and-blue)), run on a Nikon Z6:
+- `redirect` writes the files the camera adds into another folder until set back to NULL. A
+  redirected file is not told to the frame tracker;
+- `focus_point` gives the point set from the live view, and nothing when none was: the camera's own
+  is not read;
+- `shutter_speeds` gives the driver's choices that name a duration, in seconds and ascending, and
+  refuses when the setting is read-only, its dial in another mode than manual;
+- `set_shutter_speed` queues the choice within a sixth of a stop, and waits up to 5 s for the camera
+  to read it back. The settings are read again on the event wait's timeout, and `_read_settings()`
+  now signals `changed` when one changed.
+
+Every call through the registry is counted, like a shot, so `dt_camera_trigger_withdraw()` waits for
+all of them.
+
+`test_camera_trigger` covers the registry: who is fired, that another owner's withdrawal leaves the
+offer, and that what a camera does not offer is refused.
 
 Each file copied is also told to `common/capture_frame.c` (`dt_capture_frame_file()`), before the count
 that `fire` waits on, so that the frame of a sequence knows its files before the sequence goes on: see

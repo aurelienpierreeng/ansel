@@ -21,14 +21,14 @@
 // Statically allocated, a GMutex and a GCond need no init.
 static GMutex _lock;
 static GCond _idle;
-static dt_camera_trigger_fire_t _fire = NULL;
+static const dt_camera_trigger_t *_ops = NULL;
 static void *_owner = NULL;
-static int _firing = 0;  // shots in progress: withdraw() waits for none
+static int _calls = 0;  // calls in progress: withdraw() waits for none
 
-void dt_camera_trigger_offer(dt_camera_trigger_fire_t fire, void *owner)
+void dt_camera_trigger_offer(const dt_camera_trigger_t *ops, void *owner)
 {
   g_mutex_lock(&_lock);
-  _fire = fire;
+  _ops = ops;
   _owner = owner;
   g_mutex_unlock(&_lock);
 }
@@ -38,38 +38,89 @@ void dt_camera_trigger_withdraw(void *owner)
   g_mutex_lock(&_lock);
   if(_owner == owner)
   {
-    _fire = NULL;
+    _ops = NULL;
     _owner = NULL;
   }
-  // A shot of another owner, offered since, is waited for too: rare, and short.
-  while(_firing) g_cond_wait(&_idle, &_lock);
+  // A call of another owner, offered since, is waited for too: rare, and short.
+  while(_calls) g_cond_wait(&_idle, &_lock);
   g_mutex_unlock(&_lock);
 }
 
 gboolean dt_camera_trigger_available(void)
 {
   g_mutex_lock(&_lock);
-  const gboolean available = _fire != NULL;
+  const gboolean available = _ops && _ops->fire;
   g_mutex_unlock(&_lock);
   return available;
 }
 
-gboolean dt_camera_trigger_fire(void)
+/** The offered camera, counted as called until _end(): withdraw() does not return under a call. */
+static const dt_camera_trigger_t *_begin(void **owner)
 {
   g_mutex_lock(&_lock);
-  const dt_camera_trigger_fire_t fire = _fire;
-  void *owner = _owner;
-  if(fire) _firing++;
+  const dt_camera_trigger_t *ops = _ops;
+  *owner = _owner;
+  if(ops) _calls++;
   g_mutex_unlock(&_lock);
-  if(!fire) return FALSE;
+  return ops;
+}
 
-  const gboolean taken = fire(owner);
-
+static void _end(void)
+{
   g_mutex_lock(&_lock);
-  _firing--;
+  _calls--;
   g_cond_broadcast(&_idle);
   g_mutex_unlock(&_lock);
+}
+
+gboolean dt_camera_trigger_fire(void)
+{
+  void *owner = NULL;
+  const dt_camera_trigger_t *ops = _begin(&owner);
+  if(!ops) return FALSE;
+  const gboolean taken = ops->fire && ops->fire(owner);
+  _end();
   return taken;
+}
+
+gboolean dt_camera_trigger_redirect(const char *folder)
+{
+  void *owner = NULL;
+  const dt_camera_trigger_t *ops = _begin(&owner);
+  if(!ops) return FALSE;
+  if(ops->redirect) ops->redirect(owner, folder);
+  _end();
+  return ops->redirect != NULL;
+}
+
+gboolean dt_camera_trigger_focus_point(double *x, double *y)
+{
+  void *owner = NULL;
+  const dt_camera_trigger_t *ops = _begin(&owner);
+  if(!ops) return FALSE;
+  const gboolean known = ops->focus_point && ops->focus_point(owner, x, y);
+  _end();
+  return known;
+}
+
+gboolean dt_camera_trigger_shutter_speeds(double **speeds, int *count, double *current)
+{
+  void *owner = NULL;
+  const dt_camera_trigger_t *ops = _begin(&owner);
+  if(!ops) return FALSE;
+  const gboolean settable = ops->shutter_speeds && ops->shutter_speeds(owner, speeds, count, current);
+  _end();
+  return settable;
+}
+
+gboolean dt_camera_trigger_set_shutter_speed(const double seconds)
+{
+  void *owner = NULL;
+  const dt_camera_trigger_t *ops = _begin(&owner);
+  if(!ops) return FALSE;
+  const gboolean set = ops->set_shutter_speed && ops->set_shutter_speed(owner, seconds);
+  _end();
+  return set;
 }
 
 // clang-format off
