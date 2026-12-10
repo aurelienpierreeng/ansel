@@ -94,19 +94,24 @@ typedef struct dt_scanlight_state_t
   gboolean has_trim;
   gboolean lost;                 // a read or a write failed, unplugged: every command will fail
   gboolean sequence_running;
-  int sequence_shots;            // pulses sent by the running sequence, or by the last one
+  int sequence_shots;            // shots fired by the running sequence, or by the last one
+  gboolean sequence_failed;      // the last sequence stopped on a shot its fire() did not get
 } dt_scanlight_state_t;
 
-/** One shot per step: the light is set to the step's levels, then the camera is fired. */
+/** One shot per step: the light is set to the step's levels, then the camera is fired: through the
+ * light's jack, or by @p fire when it is set. */
 typedef struct dt_scanlight_sequence_t
 {
   const uint8_t (*steps)[DT_SCANLIGHT_CHANNELS];
   int n_steps;
   int pre_ms;     // from the levels to the pulse: the LEDs settle
   int pulse_ms;   // how long the shutter contact is closed, 10 to 2550, in steps of 10
-  int post_ms;    // from the end of the pulse to the next step: the camera saves its file
+  int post_ms;    // from the end of the pulse, or the shot fire() waited for, to the next step
   uint8_t end[DT_SCANLIGHT_CHANNELS];  // the levels left once the sequence ends or is cancelled
   gboolean focus; // hold the focus contact (half-press) through the sequence
+  // Fires the camera another way, over its USB for one, and returns once its shot is in: then the
+  // jack is not used, nor pulse_ms. Called on the sequence's thread. FALSE stops the sequence.
+  gboolean (*fire)(void);
 } dt_scanlight_sequence_t;
 
 /** @brief What a board with hardware id @p hw_version can do, as the web app decides it. An
@@ -138,7 +143,7 @@ GList *dt_scanlight_list_ports(void);
 dt_scanlight_error_t dt_scanlight_open(const char *path, dt_scanlight_t **light);
 
 /** @brief Stop a running sequence, leaving its end levels, and release the port. The LEDs keep
- * the state they were last sent. */
+ * the state they were last sent. A sequence waiting in its fire() is waited for. */
 void dt_scanlight_close(dt_scanlight_t *light);
 
 /** @brief Copy what the light last said. Any thread. */

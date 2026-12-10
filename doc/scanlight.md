@@ -10,7 +10,8 @@ jack that fires the camera, and an RP2040 that a computer drives over USB. Its a
 (`automation/app_bsl`) lights it and takes the three shots of a frame, one per colour, which
 **File > Merge trichrome shots** turns into one raw ([`trichrome.md`](trichrome.md) on the branch
 that has it). `common/scanlight.c` does what the web app does, from Ansel, and
-`libs/studio_light.c` puts it in Studio Capture's right panel.
+its page in the Light module (`libs/studio_light_scanlight.c`) puts it in Studio Capture's right
+panel.
 
 ## The protocol
 
@@ -100,6 +101,11 @@ W, IR. The defaults were chosen on Fujifilm bodies in single-shot drive (about 3
   itself: `common/` may not include `control/` (`tools/check_layering.sh`), so the GUI that started
   the sequence is the one to tell the user that its last shots are missing.
 
+When `dt_scanlight_sequence_t.fire` is set, the sequencer calls it in place of the pulse, and goes
+on once it returns. The light's module sets it when a camera is open in the Camera module, to fire
+that camera over USB and wait for its picture ([`camera-control.md`](camera-control.md)). Then `pulse_ms` and the focus are not used, and a shot
+that does not come stops the sequence and sets `sequence_failed`.
+
 The waits are `g_cond_wait_until()` on the monotonic clock. On Windows, the port is a synchronous
 handle, on which a write waits for the reader's `ReadFile()` to time out: the read timeout is
 10 ms, one firmware tick, so that it cannot delay a pulse by more.
@@ -117,27 +123,30 @@ handle, on which a write waits for the reader's `ReadFile()` to time out: the re
 - **macOS**: `/dev/cu.usbmodem*`, the call-out device, as `tty.*` waits for a carrier on open; the
   reader uses `select()`, as `poll()` does not work on ttys there. Not run on a Mac.
 
-## The module: Scanning light, in Studio Capture
+## The page: Scanlight, in Studio Capture's Light module
 
 *On top of `a75141979c`, 2026-12-09; used on the same light, firmware v1.2.0: connection, status,
-telemetry and manual control.*
+telemetry and manual control. The module, written as Scanning light, became Light on top of
+`8d4c757f36`, and the scanlight one kind of light among others, its page
+`libs/studio_light_scanlight.c` ([`studio-capture.md`](studio-capture.md#kinds-of-light)).*
 
-`libs/studio_light.c` sits in Studio Capture's right panel, which the view used to hide: the left
-panel holds the session's settings, the right one what is used while shooting.
+The page sits in Studio Capture's right panel, which the view used to hide: the left panel holds
+the session's settings, the right one what is used while shooting.
 
 - **The GUI thread never waits on the light.** An open waits up to 1.5 s for a port that does not
-  answer, so connecting runs on a thread of its own: the port saved in `studio_capture/light/port`
+  answer, so connecting runs on a thread of its own: the port saved in `studio_capture/light/scanlight/port`
   first, then every other. A 200 ms timer picks up the result (an atomic flag, then
   `g_thread_join()`) and, while connected, copies the light's state. It removes itself when there
   is neither a light nor an attempt. Nothing is queued with `g_idle_add()` or
-  `g_main_context_invoke()`, so nothing can run after `gui_cleanup()`, which joins the thread.
+  `g_main_context_invoke()`, so nothing can run after the page's cleanup, which joins the thread.
 - **A failure says why**, keeping the most telling outcome over all ports: a port held by another
   program (the web app, `EBUSY`), then one that did not answer, then one that would not open (on
   Linux, the `dialout` group). No port at all says to plug the light in by its control port.
 - **Connecting sends nothing.** The web app loads the light's default R, G, B into its sliders and
-  sends zeros. The module keeps its own levels (`studio_capture/light/{red,green,blue,white}`,
-  which are a film's balance and survive the session; a preset holds those four and nothing else),
-  and leaves alone a light that was lit with its button. **Load the light's default** copies the
+  sends zeros. The page keeps its own levels
+  (`studio_capture/light/scanlight/{red,green,blue,white}`, which are a film's balance and survive
+  the session; a preset holds those four, after the name of the kind, and nothing else), and leaves
+  alone a light that was lit with its button. **Load the light's default** copies the
   default into the sliders on request.
 - **What a board can do is the web app's choice, by hardware id** (`dt_scanlight_features()`):
   white, shutter and telemetry on every board but 2; infrared and trim on 0 and 4; focus on 3 and

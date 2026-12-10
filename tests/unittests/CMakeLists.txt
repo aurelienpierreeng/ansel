@@ -70,7 +70,12 @@ set(LIB_ANSEL_UNIT_TESTS
   test_interpolation_resample_window
   test_import_jobs
   test_scanlight
+  test_camera_trigger
 )
+# common/gphoto.c is in lib_ansel only where libgphoto2 was found (top-level CMakeLists.txt).
+if(GPHOTO2_FOUND)
+  list(APPEND LIB_ANSEL_UNIT_TESTS test_gphoto)
+endif()
 
 foreach(test ${LIB_ANSEL_UNIT_TESTS})
   add_cmocka_test(${test}

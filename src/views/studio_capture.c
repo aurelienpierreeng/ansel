@@ -488,7 +488,7 @@ void enter(dt_view_t *self)
   dt_view_active_images_reset(FALSE);
 
   dt_ui_panel_show(dt_gui_get_ui(), DT_UI_PANEL_LEFT, TRUE, TRUE);
-  // The right panel holds what is used while shooting: the scanning light.
+  // The right panel holds what is used while shooting: the camera and the light.
   dt_ui_panel_show(dt_gui_get_ui(), DT_UI_PANEL_RIGHT, TRUE, TRUE);
   dt_ui_panel_show(dt_gui_get_ui(), DT_UI_PANEL_BOTTOM, TRUE, TRUE);
 

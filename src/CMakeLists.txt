@@ -96,6 +96,7 @@ FILE(GLOB SOURCE_FILES
   "common/xmp_sidecar.cc"
   "common/film.c"
   "common/file_location.c"
+  "common/camera_trigger.c"
   "common/folder_survey.c"
   "common/fp_mode.c"
   "pixel/gaussian.c"
@@ -775,6 +776,18 @@ if(BUILD_PRINT)
 else(BUILD_PRINT)
   message(STATUS "Print mode: disabled")
 endif(BUILD_PRINT)
+
+# Camera control in Studio Capture: libgphoto2 opens the camera, fires it and fetches its files.
+# Probed in the top-level CMakeLists.txt. Without it the module is not built.
+if(GPHOTO2_FOUND)
+  target_link_libraries(ansel_deps INTERFACE PkgConfig::GPHOTO2)
+  list(APPEND SOURCES "common/gphoto.c")
+  message(STATUS "Camera control: enabled, libgphoto2 ${GPHOTO2_VERSION}")
+elseif(USE_GPHOTO2)
+  message(STATUS "Camera control: disabled, please install the libgphoto2 dev package")
+else()
+  message(STATUS "Camera control: disabled")
+endif()
 
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
   if(HAVE_EXECINFO_H)
