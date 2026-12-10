@@ -169,21 +169,24 @@ static void _merge_dialog_response(GtkDialog *window, gint response, gpointer us
   dialog->question = dt_gui_alert_new(DT_GUI_ALERT_QUESTION, _("Delete the original images?"),
                                       to_trash ? _("The original images will go to the trash")
                                                : _("Deleting the original images is permanent"));
-  const char *format
+  gchar *text
       = to_trash
-            ? ngettext("Once its merged raw is written, the %d original image is removed from the library and "
-                       "moved to the trash with its sidecar. If the trash cannot take a file, you are asked what "
-                       "to do with it.",
-                       "Once their merged raw is written, the %d original images are removed from the library and "
-                       "moved to the trash with their sidecars. If the trash cannot take a file, you are asked what "
-                       "to do with it.",
-                       images)
-            : ngettext("Once its merged raw is written, the %d original image is erased from disk with its sidecar. "
-                       "It does not go to the trash and cannot be recovered.",
-                       "Once their merged raw is written, the %d original images are erased from disk with their "
-                       "sidecars. They do not go to the trash and cannot be recovered.",
-                       images);
-  gchar *text = g_strdup_printf(format, images);
+            ? g_strdup_printf(
+                  ngettext("Once its merged raw is written, the %d original image is removed from the library and "
+                           "moved to the trash with its sidecar. If the trash cannot take a file, you are asked "
+                           "what to do with it.",
+                           "Once their merged raw is written, the %d original images are removed from the library "
+                           "and moved to the trash with their sidecars. If the trash cannot take a file, you are "
+                           "asked what to do with it.",
+                           images),
+                  images)
+            : g_strdup_printf(
+                  ngettext("Once its merged raw is written, the %d original image is erased from disk with its "
+                           "sidecar. It does not go to the trash and cannot be recovered.",
+                           "Once their merged raw is written, the %d original images are erased from disk with "
+                           "their sidecars. They do not go to the trash and cannot be recovered.",
+                           images),
+                  images);
   dt_gui_alert_add_text(dialog->question, text);
   dt_free(text);
 
