@@ -23,7 +23,6 @@
     panels are intentionally absent: this is a viewer, not an editor. */
 
 #include "develop/masks_gui.h"
-#include "system/atomic.h"
 #include "widgets/widget_settings.h"
 #include "widgets/accelerators.h"
 #include "common/collection.h"
@@ -289,10 +288,9 @@ static void _studio_dev_teardown(dt_studio_capture_t *d)
 
   dt_develop_t *dev = d->dev;
 
-  dev->exit = 1;
-  dt_atomic_set_int(&dev->pipe->shutdown, TRUE);
-  dt_atomic_set_int(&dev->preview_pipe->shutdown, TRUE);
-  dev->pipelines_started = FALSE;
+  // Everything below tears down what the pipeline thread reads, and _studio_dev_setup() resets
+  // dev->exit for the next image: the thread must have returned first.
+  dt_dev_stop_all_pipelines(dev);
 
   // Stop module background threads before freeing the nodes/history they read.
   for(GList *m = dev->iop; m; m = g_list_next(m))
