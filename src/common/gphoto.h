@@ -79,6 +79,10 @@ typedef struct dt_gphoto_state_t
   int downloaded;           // files written to the folder since dt_gphoto_open()
   gboolean can_capture;     // the driver can fire it over USB
   gboolean capturing;       // dt_gphoto_capture() asked, and the camera has not answered yet
+  gboolean can_preview;     // the driver gives live view frames
+  gboolean liveview;        // frames are coming: dt_gphoto_get_preview() has one
+  guint preview_serial;     // changes with each new frame
+  char liveview_error[256]; // why live view stopped by itself; empty while it runs or was not asked
   guint settings_serial;    // changes with any setting's value or choices: read them again
 } dt_gphoto_state_t;
 
@@ -111,6 +115,15 @@ void dt_gphoto_set_setting(dt_gphoto_t *camera, const dt_gphoto_setting_t settin
 
 /** @brief Ask the camera to take a picture. Its file arrives like any other it adds. */
 void dt_gphoto_capture(dt_gphoto_t *camera);
+
+/** @brief Start or stop live view. While on, the camera's thread fetches frames between its other
+ * work, and holds off while a shot is taken. Stopping turns the camera's own live view off. */
+void dt_gphoto_set_liveview(dt_gphoto_t *camera, const gboolean on);
+
+/** @brief The last live view frame, as the camera sends it: a JPEG on the cameras measured.
+ * @param serial set to the frame's dt_gphoto_state_t.preview_serial.
+ * @return a new reference, or NULL before the first frame; free with g_bytes_unref(). */
+GBytes *dt_gphoto_get_preview(dt_gphoto_t *camera, guint *serial);
 
 /** @brief The oldest shot that did not reach the folder, with what happened to it.
  * @return newly allocated "file: reason", or NULL when there is none; free with g_free(). */

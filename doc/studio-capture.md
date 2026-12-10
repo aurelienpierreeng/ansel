@@ -146,6 +146,11 @@ instance is simply shown or hidden by the toolbox depending on the active
 view, and its state (a global toggle, not tied to any one `dev`) is correct
 in both views already.
 
+Each `dt_guides_popover()` keeps its own widgets (on top of `63e1b0e036`, 2026-12-10): the
+toolbox's popover and the camera's live view window's are two popovers over the same settings.
+Before, the type, colour and contrast widgets sat on the view manager, so a second popover would
+have taken them over from the first.
+
 Auto-set, the pipeline node graph (both darkroom-editing concepts) and the
 shape manager popup (`libs/shape_manager.c`) stay `DT_VIEW_DARKROOM` only, unextracted.
 

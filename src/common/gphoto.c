@@ -47,6 +47,10 @@
 #define CAPTURE_TIMEOUT_US (60 * G_USEC_PER_SEC)
 // The battery is read again this often; other settings when the camera says one changed.
 #define BATTERY_EVERY_US (30 * G_USEC_PER_SEC)
+// At most 25 live view frames a second: the camera's USB serves the events and the shots too.
+#define PREVIEW_EVERY_US (G_USEC_PER_SEC / 25)
+// Live view stops, and says why, after this many frames in a row fail.
+#define PREVIEW_MAX_ERRORS 5
 
 // The names drivers give each setting, the first found is used: ptp2 calls the aperture "f-number"
 // on Nikon and Sony, "aperture" on Canon.
@@ -100,6 +104,9 @@ struct dt_gphoto_t
   char *model_hint;
   gint64 capture_deadline;
   gboolean settings_dirty;
+  gboolean liveview_on;     // frames were asked of the camera, so its live view is to be turned off
+  gint64 preview_last;      // when the last frame was asked for
+  int preview_errors;       // frames that failed in a row
 
   // Shared, under lock.
   GMutex lock;
@@ -110,6 +117,8 @@ struct dt_gphoto_t
   GQueue failures;
   char *destination;
   gboolean delete_after;
+  gboolean liveview_wanted;
+  GBytes *preview;
 };
 
 static void _setting_clear(_setting_t *s)
@@ -514,6 +523,7 @@ static dt_gphoto_error_t _connect(dt_gphoto_t *cam, int *result)
     g_mutex_lock(&cam->lock);
     cam->state.can_capture
         = (abilities.operations & (GP_OPERATION_CAPTURE_IMAGE | GP_OPERATION_TRIGGER_CAPTURE)) != 0;
+    cam->state.can_preview = (abilities.operations & GP_OPERATION_CAPTURE_PREVIEW) != 0;
     g_mutex_unlock(&cam->lock);
     return DT_GPHOTO_OK;
   }
@@ -533,19 +543,83 @@ static void _set_status(dt_gphoto_t *cam, const dt_gphoto_status_t status, const
   g_mutex_unlock(&cam->lock);
 }
 
-/** Handle what the camera says. @return FALSE when it stopped answering. */
-static gboolean _wait_for_event(dt_gphoto_t *cam, int *errors)
+/** Turn the camera's own live view off, if it was asked for frames. Nikon's driver leaves it on
+ * after the last frame, the camera's screen and sensor running, until `viewfinder` is cleared; a
+ * driver without that entry stops by itself. */
+static void _liveview_off(dt_gphoto_t *cam)
+{
+  if(!cam->liveview_on) return;
+  cam->liveview_on = FALSE;
+  CameraWidget *widget = NULL;
+  int result = gp_camera_get_single_config(cam->camera, "viewfinder", &widget, cam->context);
+  if(result >= GP_OK)
+  {
+    const int off = 0;
+    result = gp_widget_set_value(widget, &off);
+    if(result >= GP_OK) result = gp_camera_set_single_config(cam->camera, "viewfinder", widget, cam->context);
+  }
+  if(widget) gp_widget_free(widget);
+  dt_print(DT_DEBUG_CONTROL, "[gphoto] live view off: %s\n", result >= GP_OK ? "done" : gp_result_as_string(result));
+
+  g_mutex_lock(&cam->lock);
+  cam->state.liveview = FALSE;
+  g_mutex_unlock(&cam->lock);
+}
+
+/** Fetch one live view frame and keep it for the GUI. */
+static void _preview(dt_gphoto_t *cam)
+{
+  cam->preview_last = g_get_monotonic_time();
+  cam->liveview_on = TRUE;
+  CameraFile *file = NULL;
+  gp_file_new(&file);
+  const char *data = NULL;
+  unsigned long int size = 0;
+  int result = gp_camera_capture_preview(cam->camera, file, cam->context);
+  if(result >= GP_OK) result = gp_file_get_data_and_size(file, &data, &size);
+  if(result >= GP_OK && size > 0)
+  {
+    GBytes *frame = g_bytes_new(data, size);
+    g_mutex_lock(&cam->lock);
+    if(cam->preview) g_bytes_unref(cam->preview);
+    cam->preview = frame;
+    cam->state.preview_serial++;
+    cam->state.liveview = TRUE;
+    cam->state.liveview_error[0] = '\0';
+    g_mutex_unlock(&cam->lock);
+    cam->preview_errors = 0;
+  }
+  else if(++cam->preview_errors >= PREVIEW_MAX_ERRORS)
+  {
+    // A camera that will not give frames, in a mode or with a setting that forbids live view, says
+    // so the same way every time: stop asking, and say why.
+    char *reason = _reason(cam, result < GP_OK ? result : GP_ERROR);
+    dt_print(DT_DEBUG_CONTROL, "[gphoto] live view stopped: %s\n", reason);
+    _liveview_off(cam);
+    g_mutex_lock(&cam->lock);
+    cam->liveview_wanted = FALSE;
+    g_strlcpy(cam->state.liveview_error, reason, sizeof(cam->state.liveview_error));
+    g_mutex_unlock(&cam->lock);
+    dt_free(reason);
+    cam->preview_errors = 0;
+  }
+  gp_file_unref(file);
+}
+
+/** Handle what the camera says, waiting at most @p wait_ms for it. @return FALSE when it stopped
+ * answering. */
+static gboolean _wait_for_event(dt_gphoto_t *cam, int *errors, const int wait_ms)
 {
   CameraEventType type = GP_EVENT_TIMEOUT;
   void *data = NULL;
-  const int result = gp_camera_wait_for_event(cam->camera, EVENT_WAIT_MS, &type, &data, cam->context);
+  const int result = gp_camera_wait_for_event(cam->camera, wait_ms, &type, &data, cam->context);
   if(result < GP_OK)
   {
     free(data);
     dt_print(DT_DEBUG_CONTROL, "[gphoto] waiting for an event: %s\n", gp_result_as_string(result));
     if(result == GP_ERROR_CAMERA_BUSY) return TRUE;
     if(++*errors >= LOST_AFTER_ERRORS) return FALSE;
-    g_usleep(EVENT_WAIT_MS * 1000);
+    g_usleep(wait_ms * 1000);
     return TRUE;
   }
   *errors = 0;
@@ -647,7 +721,27 @@ static gpointer _worker(gpointer user_data)
         continue;
       }
 
-      if(!_wait_for_event(cam, &errors))
+      // Live view: a frame when one is due, unless a shot is being taken, then only the events
+      // waiting already. Otherwise a tenth of a second for the camera to say something.
+      g_mutex_lock(&cam->lock);
+      const gboolean liveview = cam->liveview_wanted && cam->state.can_preview;
+      const gboolean capturing = cam->state.capturing;
+      g_mutex_unlock(&cam->lock);
+      int wait_ms = EVENT_WAIT_MS;
+      if(liveview && !capturing)
+      {
+        const gint64 due = cam->preview_last + PREVIEW_EVERY_US - g_get_monotonic_time();
+        if(due <= 0)
+        {
+          _preview(cam);
+          continue;
+        }
+        wait_ms = MAX((int)(due / 1000), 1);
+      }
+      else if(!liveview)
+        _liveview_off(cam);
+
+      if(!_wait_for_event(cam, &errors, wait_ms))
       {
         dt_print(DT_DEBUG_CONTROL, "[gphoto] %s stopped answering\n", cam->state.model);
         _set_status(cam, DT_GPHOTO_LOST, DT_GPHOTO_OK);
@@ -664,6 +758,7 @@ static gpointer _worker(gpointer user_data)
     }
     // A shot a sequence waits for gave up when the status or quit changed: this returns at once.
     dt_camera_trigger_withdraw(cam);
+    if(g_atomic_int_get(&cam->quit)) _liveview_off(cam);
     gp_camera_exit(cam->camera, cam->context);
   }
 
@@ -702,6 +797,7 @@ void dt_gphoto_close(dt_gphoto_t *camera)
   g_queue_clear_full(&camera->failures, _failure_free);
   dt_free(camera->destination);
   dt_free(camera->model_hint);
+  if(camera->preview) g_bytes_unref(camera->preview);
   g_cond_clear(&camera->changed);
   g_mutex_clear(&camera->lock);
   dt_free(camera);
@@ -758,6 +854,23 @@ void dt_gphoto_capture(dt_gphoto_t *camera)
   _command_t *command = g_malloc0(sizeof(_command_t));
   command->type = COMMAND_CAPTURE;
   g_async_queue_push(camera->commands, command);
+}
+
+void dt_gphoto_set_liveview(dt_gphoto_t *camera, const gboolean on)
+{
+  g_mutex_lock(&camera->lock);
+  camera->liveview_wanted = on;
+  if(on) camera->state.liveview_error[0] = '\0';
+  g_mutex_unlock(&camera->lock);
+}
+
+GBytes *dt_gphoto_get_preview(dt_gphoto_t *camera, guint *serial)
+{
+  g_mutex_lock(&camera->lock);
+  GBytes *frame = camera->preview ? g_bytes_ref(camera->preview) : NULL;
+  if(serial) *serial = camera->state.preview_serial;
+  g_mutex_unlock(&camera->lock);
+  return frame;
 }
 
 char *dt_gphoto_pop_failure(dt_gphoto_t *camera, dt_gphoto_failure_t *kind)

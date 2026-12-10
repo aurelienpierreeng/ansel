@@ -1007,6 +1007,13 @@
     <shortdescription>delete shots from the camera once copied</shortdescription>
     <longdescription>once a shot is copied into the folder the import watches, delete it from the camera's card or memory</longdescription>
   </dtconfig>
+  <dtconfig>
+    <name>studio_capture/camera/liveview_guides</name>
+    <type>bool</type>
+    <default>false</default>
+    <shortdescription>guide lines over the live view</shortdescription>
+    <longdescription>draw the guide lines chosen in the guides options over the live view frame</longdescription>
+  </dtconfig>
   <dtconfig ui="yes">
     <name>ui_last/import_keep_open</name>
     <type>bool</type>
