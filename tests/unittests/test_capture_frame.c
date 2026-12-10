@@ -88,7 +88,10 @@ static void _a_frame_is_merged_once_its_raws_are_imported(void **state)
   assert_int_equal(_merged[0], 11);
   assert_int_equal(_merged[1], 12);
   assert_int_equal(_merged[2], 13);
-  assert_string_equal(_first_source, "/in/DSC_0001.NEF");
+  // The path is handed back canonical: on Windows, with backslashes.
+  gchar *first = g_canonicalize_filename("/in/DSC_0001.NEF", NULL);
+  assert_string_equal(_first_source, first);
+  g_free(first);
 }
 
 static void _a_frame_waits_for_its_sequence_to_end(void **state)
