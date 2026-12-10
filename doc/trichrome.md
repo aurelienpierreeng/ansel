@@ -16,7 +16,12 @@ window; the work is the job `dt_control_merge_rgb()` (`control/jobs/control_jobs
   whole frame. A shot lit by one narrow light has its own colour far above the two others,
   whatever the crosstalk of the sensor; the colour kept is the brightest, and only if it is at
   least 1.5 times the second. White light, two lights, or two shots of the same colour stop that
-  frame with an alert naming the file.
+  frame with an alert naming the file. A shot whose colour does not stand out while more than one
+  photosite in 1,000 of one colour reaches the white point (0.99 after rawprepare) is called
+  overexposed instead, and its alert asks to check the camera's exposure and the light's power:
+  a blue LED that clips the sensor flattens blue against the two others, and the first frame
+  shot through Studio Capture with the scanning light failed that way (on top of `f63b0d4746`,
+  2026-12-10).
 - **The pattern is rawprepare's.** The buffer comes out of rawprepare, trimmed of the sensor's
   borders, so the colour of a photosite is read from the pattern shifted by that trim, and the DNG
   declares the same pattern. For Bayer, `_merge_trimmed_filters()` rebuilds the shifted pattern
@@ -68,6 +73,10 @@ Run on Xephyr, 2026-12-01, with six Nikon Z6 NEFs (two frames of three shots) on
 the job wrote both DNGs and the six shots left the collection. With `--disable-opencl` the second
 frame took 27 s against 2.6 s for the first: its exports waited for the first DNG's thumbnail,
 whose highlight reconstruction ran 23.4 s on the CPU (`-d perf`), since one pipe runs at a time.
+
+Studio Capture merges the frames of a scanning light's sequences by itself, once their shots are
+imported, through `dt_control_merge_rgb_capture()`: one frame, the DNG written into the folder the
+survey watches and imported by it ([`studio-capture.md`](studio-capture.md#merging-a-frame-once-it-is-imported)).
 
 ## The window of the merges
 

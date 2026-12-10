@@ -77,6 +77,52 @@ A flash is fired by the camera's own sync, not by the computer: a sequence that 
 between shots fires the camera with `dt_camera_trigger_fire()`, as the scanlight's does when
 the Camera module holds the camera.
 
+### Merging a frame once it is imported
+
+*On top of `f63b0d4746`, 2026-12-10. Unit-tested, and run with a Nikon Z6 and the light.*
+
+A sequence of the scanlight that lights red, green and blue in turn (R, G, B, and R, G, B, IR) makes
+one frame. With **Merge the colours into one raw** checked (`studio_capture/light/scanlight/merge`, on
+by default), its three colour shots are merged into one raw once all three are in the library
+([`trichrome.md`](trichrome.md)), and that raw is imported like a capture: with the session's styles,
+copied and renamed if the import copies, and shown in the centre view.
+
+- **Only with the Camera module.** Which files a shot made is known only from the camera's copy:
+  through the jack, the camera keeps its files and nothing says which arrive in the folder, or when.
+  The box is greyed out unless the Camera module fires the camera.
+- **A frame is followed by the paths of its files** (`common/capture_frame.c`, no GTK, a registry of
+  the process). The page opens a frame before the first shot (`dt_capture_frame_begin()`); the
+  Camera module tells each file it writes (`dt_capture_frame_file()`), and only the raws count; the
+  survey tells what each file became in the library, through the import's `file_imported` callback,
+  which now carries the image id (`dt_capture_frame_imported()`). The page closes the frame with the
+  number of shots taken once its sequence ends (`dt_capture_frame_end()`).
+- **The survey's times could not do it.** It keeps modification times to the second, and the frames of
+  two quick sequences would share one.
+- **A frame is merged once its sequence took all its shots and each of its raws is imported**, in any
+  order: the raws are handed in the order the camera wrote them, the first three, so an R, G, B, IR
+  frame leaves its infrared shot out.
+- **A frame is dropped**, its shots kept as they are, when its sequence stops short (cancelled, a shot
+  missing, the light lost), when a raw fails to import, when more raws come than shots (the camera's
+  own button pressed during the sequence: which raw is which colour is then unknown), and when the
+  next frame opens before all its raws came. At most 8 frames wait for their imports: the next frame
+  is usually shot before the survey has imported the last one.
+- **The merge is installed by the page** (`dt_capture_frame_set_merge_handler()`): this layer starts no
+  job, since `common/` calling `control/` is a layering violation (`tools/check_layering.sh`). The
+  handler runs on the import's thread, under the registry's lock, and only queues
+  `dt_control_merge_rgb_capture()`. Once the page has removed it, no frame is merged.
+- **The raw is written into the watched folder**, next to the camera's file of the first shot and named
+  after it (`DSC_0001-rgb.dng`, `DSC_0001-rgb_1.dng` when that exists), under a `.part` name that no
+  import takes for an image, then renamed. The merge does not import it: the survey does, as it imports
+  every file arriving there. Imported by the merge itself, the raw would miss the styles, and without
+  copy the survey would then import it again and apply them on top (`dt_image_import()` returns the id
+  of a file already in the library, and `_import_image()` applies the styles to it all the same: read
+  from the code, not run).
+- **Remove the shots once merged** (`studio_capture/light/scanlight/merge_remove`, off by default)
+  removes the three colour shots from the library, their files staying on disk.
+
+`test_capture_frame` covers the frames: the order of a merge, the infrared shot left out, a frame
+waiting for its sequence, one still importing when the next opens, and each way a frame is dropped.
+
 Raw overexposed, clipping, soft-proof and gamut check, ISO 12646 and Picture
 display are built by `views/dev_toolbox.c`/`.h` — a shared unit extracted out
 of `darkroom.c`, designed so any future atelier with its own `dt_develop_t`

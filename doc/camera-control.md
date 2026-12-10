@@ -151,6 +151,10 @@ sequence. Disconnecting the light during a shot waits for that shot.
 `test_camera_trigger` covers the registry: who is fired, and that another owner's withdrawal leaves the
 offer.
 
+Each file copied is also told to `common/capture_frame.c` (`dt_capture_frame_file()`), before the count
+that `fire` waits on, so that the frame of a sequence knows its files before the sequence goes on: see
+[Merging a frame once it is imported](studio-capture.md#merging-a-frame-once-it-is-imported).
+
 ## The module
 
 What it shows:

@@ -25,7 +25,9 @@
 
 #include "common/scanlight.h"
 #include "common/camera_trigger.h"
+#include "common/capture_frame.h"
 #include "common/conf.h"
+#include "control/jobs/control_jobs.h"
 #include "control/user_message.h"
 #include "gui/alert.h"
 #include "libs/studio_light_device.h"
@@ -70,13 +72,14 @@ typedef struct dt_lib_scanlight_sequence_t
   int n_steps;
   dt_lib_scanlight_mask_t keep_on;  // what "keep the light on" leaves lit
   gboolean ir;                         // needs the infrared LEDs
+  int merged;                          // the first shots, one a colour, merged into one raw
 } dt_lib_scanlight_sequence_t;
 
 static const dt_lib_scanlight_sequence_t _sequences[] = {
-  { N_("R, G, B"), { LIGHT_RED, LIGHT_GREEN, LIGHT_BLUE }, 3, LIGHT_RGB, FALSE },
-  { N_("R, G, B, IR"), { LIGHT_RED, LIGHT_GREEN, LIGHT_BLUE, LIGHT_IR }, 4, LIGHT_RGB, TRUE },
-  { N_("RGB, IR"), { LIGHT_RGB, LIGHT_IR }, 2, LIGHT_RGB, TRUE },
-  { N_("W, IR"), { LIGHT_WHITE, LIGHT_IR }, 2, LIGHT_WHITE, TRUE },
+  { N_("R, G, B"), { LIGHT_RED, LIGHT_GREEN, LIGHT_BLUE }, 3, LIGHT_RGB, FALSE, 3 },
+  { N_("R, G, B, IR"), { LIGHT_RED, LIGHT_GREEN, LIGHT_BLUE, LIGHT_IR }, 4, LIGHT_RGB, TRUE, 3 },
+  { N_("RGB, IR"), { LIGHT_RGB, LIGHT_IR }, 2, LIGHT_RGB, TRUE, 0 },
+  { N_("W, IR"), { LIGHT_WHITE, LIGHT_IR }, 2, LIGHT_WHITE, TRUE, 0 },
 };
 #define LIGHT_SEQUENCES ((int)G_N_ELEMENTS(_sequences))
 
@@ -112,6 +115,8 @@ typedef struct dt_lib_scanlight_t
   GtkWidget *post_delay;
   GtkWidget *keep_on;
   GtkWidget *focus;
+  GtkWidget *merge;
+  GtkWidget *merge_remove;
   GtkWidget *sequence_button[LIGHT_SEQUENCES];
   GtkWidget *test_shutter;
   GtkWidget *cancel;
@@ -136,6 +141,7 @@ typedef struct dt_lib_scanlight_t
   char *found_path;
   dt_scanlight_error_t error;
   gboolean dropped;             // another kind of light was chosen while searching: close what is found
+  gboolean frame_open;          // the running sequence's shots are followed to be merged
 } dt_lib_scanlight_t;
 
 /**
@@ -253,6 +259,9 @@ static void _disconnect(dt_lib_scanlight_t *d)
   // a tenth of a second, or until the shot the camera is taking over USB is in.
   dt_scanlight_close(d->light);
   d->light = NULL;
+  // Stopped before the poll saw it end: which shots it took is not known, so its frame is dropped.
+  if(d->frame_open) dt_capture_frame_end(0);
+  d->frame_open = FALSE;
   d->running = -1;
   _reset_state(d);
 }
@@ -401,6 +410,9 @@ static void _update_labels(dt_lib_scanlight_t *d)
   // The pulse and the half-press are the jack's: unused while the camera is fired over USB.
   gtk_widget_set_sensitive(d->pulse, !usb);
   gtk_widget_set_sensitive(d->focus, !usb);
+  // Only the Camera module says which files a shot made: without it, nothing to merge.
+  gtk_widget_set_sensitive(d->merge, usb);
+  gtk_widget_set_sensitive(d->merge_remove, usb && dt_conf_get_bool("studio_capture/light/scanlight/merge"));
 }
 
 static void _show_trim(dt_lib_scanlight_t *d)
@@ -455,6 +467,9 @@ static gboolean _poll(gpointer user_data)
     else if(d->running >= 0 && !d->state.sequence_running)
     {
       if(d->state.sequence_failed) _interrupted(d);
+      // Short of shots, cancelled or failed, the frame is dropped: its shots stay as they are.
+      if(d->frame_open) dt_capture_frame_end(d->state.sequence_shots);
+      d->frame_open = FALSE;
       // Ended or cancelled, the sequence left its end levels: the buttons now say so.
       d->mask = dt_conf_get_bool("studio_capture/light/scanlight/keep_on") ? _sequences[d->running].keep_on : LIGHT_OFF;
       d->running = -1;
@@ -563,6 +578,43 @@ static void _check_toggled(GtkToggleButton *button, const char *key)
   dt_conf_set_bool(key, gtk_toggle_button_get_active(button));
 }
 
+static void _merge_toggled(GtkToggleButton *button, dt_lib_scanlight_t *d)
+{
+  dt_conf_set_bool("studio_capture/light/scanlight/merge", gtk_toggle_button_get_active(button));
+  _update_labels(d);
+}
+
+/** What a frame whose shots are all in becomes: one raw, in the folder the survey watches, next to the
+ * camera's file of its first shot and named after it, so that the survey imports it with the session's
+ * styles and Studio Capture shows it. Called on the import's thread: it reads the configuration and
+ * queues a job, nothing of the page. */
+static void _merge_frame(GList *imgs, const char *first_source)
+{
+  gchar *folder = g_path_get_dirname(first_source);
+  gchar *stem = g_path_get_basename(first_source);
+  char *dot = strrchr(stem, '.');
+  if(dot) *dot = '\0';
+  gchar *name = g_strdup_printf("%s-rgb.dng", stem);
+  gchar *path = g_build_filename(folder, name, NULL);
+  // A frame shot again under the same name, the camera's counter having gone round, does not
+  // replace the raw of the first.
+  for(int k = 1; g_file_test(path, G_FILE_TEST_EXISTS); k++)
+  {
+    dt_free(name);
+    dt_free(path);
+    name = g_strdup_printf("%s-rgb_%d.dng", stem, k);
+    path = g_build_filename(folder, name, NULL);
+  }
+  const dt_control_merge_sources_t sources = dt_conf_get_bool("studio_capture/light/scanlight/merge_remove")
+                                                 ? DT_MERGE_SOURCES_REMOVE
+                                                 : DT_MERGE_SOURCES_KEEP;
+  dt_control_merge_rgb_capture(imgs, sources, path);
+  dt_free(path);
+  dt_free(name);
+  dt_free(stem);
+  dt_free(folder);
+}
+
 static int _ms(GtkWidget *slider)
 {
   return (int)(dt_bauhaus_slider_get(slider) * 1000.f + 0.5f);
@@ -594,10 +646,20 @@ static void _sequence_clicked(GtkButton *button, dt_lib_scanlight_t *d)
   }
   _levels_of(d, dt_conf_get_bool("studio_capture/light/scanlight/keep_on") ? s->keep_on : LIGHT_OFF, sequence.end);
 
+  // The files the camera writes from now on are this frame's, followed to the library and merged
+  // there. The frame opens before the first shot can be fired.
+  d->frame_open = sequence.fire && s->merged && dt_conf_get_bool("studio_capture/light/scanlight/merge");
+  if(d->frame_open) dt_capture_frame_begin(s->n_steps, s->merged);
+
   if(dt_scanlight_run_sequence(d->light, &sequence) == DT_SCANLIGHT_OK)
   {
     d->running = k;
     d->state.sequence_shots = 0;
+  }
+  else if(d->frame_open)
+  {
+    dt_capture_frame_end(0);
+    d->frame_open = FALSE;
   }
   _update_labels(d);
   _update_sensitivity(d);
@@ -654,6 +716,7 @@ static void *_gui_init(GtkWidget *page)
   dt_lib_scanlight_t *d = (dt_lib_scanlight_t *)g_malloc0(sizeof(dt_lib_scanlight_t));
   d->running = -1;
   _reset_state(d);
+  dt_capture_frame_set_merge_handler(_merge_frame);
 
   /* The connection: what the light is, its supply, and the button. */
   GtkWidget *connection = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, DT_GUI_BOX_SPACING);
@@ -793,6 +856,23 @@ static void *_gui_init(GtkWidget *page)
   g_signal_connect(G_OBJECT(d->focus), "toggled", G_CALLBACK(_check_toggled), (gpointer) "studio_capture/light/scanlight/focus");
   gtk_box_pack_start(GTK_BOX(d->capture), d->focus, FALSE, FALSE, 0);
 
+  d->merge = gtk_check_button_new_with_label(_("Merge the colours into one raw"));
+  gtk_widget_set_tooltip_text(d->merge, _("Once the red, green and blue shots of a frame are imported, merge them into "
+                                          "one raw, which is imported in turn with the session's styles. Needs the "
+                                          "Camera module, which says which files each shot made."));
+  gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(d->merge), dt_conf_get_bool("studio_capture/light/scanlight/merge"));
+  g_signal_connect(G_OBJECT(d->merge), "toggled", G_CALLBACK(_merge_toggled), d);
+  gtk_box_pack_start(GTK_BOX(d->capture), d->merge, FALSE, FALSE, 0);
+
+  d->merge_remove = gtk_check_button_new_with_label(_("Remove the shots once merged"));
+  gtk_widget_set_tooltip_text(d->merge_remove, _("Remove the red, green and blue shots of a merged frame from the "
+                                                 "library. Their files stay on disk."));
+  gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(d->merge_remove),
+                               dt_conf_get_bool("studio_capture/light/scanlight/merge_remove"));
+  g_signal_connect(G_OBJECT(d->merge_remove), "toggled", G_CALLBACK(_check_toggled),
+                   (gpointer) "studio_capture/light/scanlight/merge_remove");
+  gtk_box_pack_start(GTK_BOX(d->capture), d->merge_remove, FALSE, FALSE, 0);
+
   GtkWidget *sequence_rows[2] = { _row(), _row() };
   for(int k = 0; k < LIGHT_SEQUENCES; k++)
   {
@@ -851,6 +931,8 @@ static void _release(void *data)
 static void _gui_cleanup(void *data)
 {
   dt_lib_scanlight_t *d = (dt_lib_scanlight_t *)data;
+  // Frames still waiting for their imports are not merged once the page is gone.
+  dt_capture_frame_set_merge_handler(NULL);
   if(d->poll) g_source_remove(d->poll);
   if(d->connector)
   {
