@@ -994,6 +994,20 @@
     <longdescription>hold the shutter release half-pressed while the LEDs are on, on lights that have the contact</longdescription>
   </dtconfig>
   <dtconfig>
+    <name>studio_capture/light/scanlight/merge</name>
+    <type>bool</type>
+    <default>true</default>
+    <shortdescription>merge the colours of a frame into one raw</shortdescription>
+    <longdescription>once the red, green and blue shots of a sequence fired by the Camera module are imported, merge them into one raw, imported in turn with the session's styles</longdescription>
+  </dtconfig>
+  <dtconfig>
+    <name>studio_capture/light/scanlight/merge_remove</name>
+    <type>bool</type>
+    <default>false</default>
+    <shortdescription>remove the shots of a merged frame</shortdescription>
+    <longdescription>remove the red, green and blue shots of a merged frame from the library, their files staying on disk</longdescription>
+  </dtconfig>
+  <dtconfig>
     <name>studio_capture/camera/model</name>
     <type>string</type>
     <default></default>

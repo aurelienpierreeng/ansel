@@ -21,6 +21,7 @@
 
 #include "common/gphoto.h"
 #include "common/camera_trigger.h"
+#include "common/capture_frame.h"
 #include "common/logging.h"
 #include "system/macros.h"
 #include "system/mem_alloc.h"
@@ -325,6 +326,9 @@ static void _download(dt_gphoto_t *cam, const char *camera_folder, const char *n
   }
   else
   {
+    // A shot of a light's sequence: its frame follows the file to the library. Told before the
+    // count below, which a sequence waits on to go on.
+    dt_capture_frame_file(path);
     char *written = g_path_get_basename(path);
     g_mutex_lock(&cam->lock);
     cam->state.downloaded++;

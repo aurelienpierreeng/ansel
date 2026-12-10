@@ -8,8 +8,7 @@ The scanlight is an open-hardware light for scanning film with a camera: red (66
 (525 nm), blue (455 nm), white (5000 K) and infrared (850 nm) LEDs behind a diffuser, a 3.5 mm
 jack that fires the camera, and an RP2040 that a computer drives over USB. Its author's web app
 (`automation/app_bsl`) lights it and takes the three shots of a frame, one per colour, which
-**File > Merge trichrome shots** turns into one raw ([`trichrome.md`](trichrome.md) on the branch
-that has it). `common/scanlight.c` does what the web app does, from Ansel, and
+the RGB trichrome merge turns into one raw ([`trichrome.md`](trichrome.md)). `common/scanlight.c` does what the web app does, from Ansel, and
 its page in the Light module (`libs/studio_light_scanlight.c`) puts it in Studio Capture's right
 panel.
 
@@ -164,6 +163,8 @@ the session's settings, the right one what is used while shooting.
 - **A light lost during a sequence is an alert** (rule 8): "Capture interrupted", with the item
   `<sequence> on <port>: n of m shots taken`. The sequencer counts its pulses in
   `dt_scanlight_state_t.sequence_shots`. Lost while idle, the module's status says it.
+- **The colours of a frame are merged once imported**, when the Camera module fires the camera:
+  [Merging a frame once it is imported](studio-capture.md#merging-a-frame-once-it-is-imported).
 - **Its sliders are given no module** (`DT_GUI_MODULE(NULL)`, as in the other utility modules).
   Given the utility module, bauhaus takes them for a processing module's controls. It printed
   `has an IOP module but doesn't use default callback` on every change (142 lines in one test
