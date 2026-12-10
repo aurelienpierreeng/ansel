@@ -62,7 +62,9 @@ it has is the place a flash goes:
   page a kind. It knows nothing of any hardware.
 - a kind is a `dt_lib_light_device_t` (`libs/studio_light_device.h`): its name, its label, and
   what the module calls on its page: build, view entered, release, clean up, and get and set a
-  preset. The scanlight's is `dt_lib_light_scanlight`, in `libs/studio_light_scanlight.c`.
+  preset. The scanlight's is `dt_lib_light_scanlight`, in `libs/studio_light_scanlight.c`; its
+  normalization, a job of its own without GTK, is `libs/scanlight_normalize.c`, built into the same
+  module.
 - only the page chosen holds its hardware: choosing another kind calls `release()` on the one left,
   which disconnects as its own button would. The scanlight's page, still searching the ports then,
   is not waited for: the poll that picks up the search's result closes the light it found.

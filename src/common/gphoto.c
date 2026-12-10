@@ -23,6 +23,7 @@
 #include "common/camera_trigger.h"
 #include "common/capture_frame.h"
 #include "common/logging.h"
+#include "common/utility.h"
 #include "system/macros.h"
 #include "system/mem_alloc.h"
 
@@ -56,6 +57,9 @@
 // How long a shutter speed set for a light's normalization is waited for: queued, set, then read back
 // at the next quiet moment of the camera.
 #define SHUTTER_SET_TIMEOUT_US (5 * G_USEC_PER_SEC)
+// How far apart two speeds may be and still be taken as one, as a natural log of their ratio: half
+// of a third of a stop, the step of most cameras (1.26 times).
+#define SIXTH_OF_A_STOP (log(1.26) / 2.)
 
 // The names drivers give each setting, the first found is used: ptp2 calls the aperture "f-number"
 // on Nikon and Sony, "aperture" on Canon.
@@ -255,7 +259,7 @@ char *dt_gphoto_shutter_label(const char *value)
   {
     const double nominal = _nominal_speeds[k];
     const gboolean rounds_to_it = fabs(1. / nominal - seconds) <= 0.00005 + 1e-9;
-    const gboolean near = fabs(log(nominal / inverse)) < log(1.26) / 2.;
+    const gboolean near = fabs(log(nominal / inverse)) < SIXTH_OF_A_STOP;
     if((rounds_to_it || near) && (best == 0. || fabs(log(nominal / inverse)) < fabs(log(best / inverse))))
       best = nominal;
   }
@@ -264,35 +268,13 @@ char *dt_gphoto_shutter_label(const char *value)
   return fmod(rounded, 1.) == 0. ? g_strdup_printf(_("1/%.0f s"), rounded) : g_strdup_printf(_("1/%.1f s"), rounded);
 }
 
-char *dt_gphoto_destination_path(const char *folder, const char *name)
-{
-  char *base = g_path_get_basename(name);
-  char *path = g_build_filename(folder, base, NULL);
-  if(g_file_test(path, G_FILE_TEST_EXISTS))
-  {
-    const char *dot = strrchr(base, '.');
-    char *stem = dot ? g_strndup(base, dot - base) : g_strdup(base);
-    const char *ext = dot ? dot : "";
-    for(int k = 1; g_file_test(path, G_FILE_TEST_EXISTS); k++)
-    {
-      dt_free(path);
-      char *numbered = g_strdup_printf("%s_%d%s", stem, k, ext);
-      path = g_build_filename(folder, numbered, NULL);
-      dt_free(numbered);
-    }
-    dt_free(stem);
-  }
-  dt_free(base);
-  return path;
-}
-
 /** Copy a file of the camera into the destination folder. It is read whole into memory, a raw file
  * at most, then written under a temporary name that no import takes for an image, and renamed:
  * the import never sees half a file. */
 static void _download(dt_gphoto_t *cam, const char *camera_folder, const char *name)
 {
   g_mutex_lock(&cam->lock);
-  const gboolean redirected = cam->redirect != NULL;
+  const gboolean redirected = !IS_NULL_PTR(cam->redirect);
   char *folder = g_strdup(redirected ? cam->redirect : cam->destination);
   const gboolean delete_after = cam->delete_after;
   g_mutex_unlock(&cam->lock);
@@ -321,7 +303,8 @@ static void _download(dt_gphoto_t *cam, const char *camera_folder, const char *n
     return;
   }
 
-  char *path = dt_gphoto_destination_path(folder, name);
+  // Never over a file already there: a new card restarts the camera's numbering, so its names come back.
+  char *path = dt_util_unused_path(folder, name);
   GError *error = NULL;
   // g_file_set_contents() writes `path.XXXXXX` then renames it over `path`: atomic, and the
   // temporary extension is no image's.
@@ -399,6 +382,18 @@ static gboolean _read_entry(dt_gphoto_t *cam, const char *name, const gboolean t
   return ok;
 }
 
+/** Set the configuration entry @p name to @p value: a string, or an int for a toggle.
+ * @return libgphoto2's result. */
+static int _write_entry(dt_gphoto_t *cam, const char *name, const void *value)
+{
+  CameraWidget *widget = NULL;
+  int result = gp_camera_get_single_config(cam->camera, name, &widget, cam->context);
+  if(result >= GP_OK) result = gp_widget_set_value(widget, value);
+  if(result >= GP_OK) result = gp_camera_set_single_config(cam->camera, name, widget, cam->context);
+  if(widget) gp_widget_free(widget);
+  return result;
+}
+
 /** The share of the frame's width a zoom @p value shows: Nikon's names the width shown in the
  * sensor's pixels, and the focus point's coordinates span the sensor. 0 when not known. */
 static double _zoom_width(const char *value, const int sensor_width)
@@ -427,7 +422,7 @@ char *dt_gphoto_zoom_next(const char *const *choices, const char *value, const i
   }
   int current = -1;
   for(int k = 0; k < n && known; k++)
-    if(!strcmp(choices[k], value)) current = k;
+    if(!g_strcmp0(choices[k], value)) current = k;
   int next = -1;
   if(known && current >= 0)
     for(int k = 0; k < n; k++)
@@ -481,7 +476,7 @@ static void _find_focus_point(dt_gphoto_t *cam)
   dt_print(DT_DEBUG_CONTROL, "[gphoto] focus point: %s %dx%d\n", cam->focus_entry ? cam->focus_entry : "none",
            cam->focus_width, cam->focus_height);
   g_mutex_lock(&cam->lock);
-  cam->state.can_focus_point = cam->focus_entry != NULL;
+  cam->state.can_focus_point = !IS_NULL_PTR(cam->focus_entry);
   g_mutex_unlock(&cam->lock);
 }
 
@@ -492,11 +487,7 @@ static void _set_focus_point(dt_gphoto_t *cam, const double x, const double y)
   const int py = (int)lround(CLAMP(y, 0., 1.) * (cam->focus_height - 1));
   char text[32];
   g_snprintf(text, sizeof(text), "%d%c%d", px, cam->focus_separator, py);
-  CameraWidget *widget = NULL;
-  int result = gp_camera_get_single_config(cam->camera, cam->focus_entry, &widget, cam->context);
-  if(result >= GP_OK) result = gp_widget_set_value(widget, text);
-  if(result >= GP_OK) result = gp_camera_set_single_config(cam->camera, cam->focus_entry, widget, cam->context);
-  if(widget) gp_widget_free(widget);
+  const int result = _write_entry(cam, cam->focus_entry, text);
   dt_print(DT_DEBUG_CONTROL, "[gphoto] focus point %s = %s: %s\n", cam->focus_entry, text,
            result >= GP_OK ? "done" : gp_result_as_string(result));
   if(result < GP_OK) return;
@@ -560,13 +551,9 @@ static void _set_setting(dt_gphoto_t *cam, const dt_gphoto_setting_t setting, co
   g_mutex_unlock(&cam->lock);
   if(IS_NULL_PTR(name)) return;
 
-  CameraWidget *widget = NULL;
-  int result = gp_camera_get_single_config(cam->camera, name, &widget, cam->context);
-  if(result >= GP_OK) result = gp_widget_set_value(widget, value);
-  if(result >= GP_OK) result = gp_camera_set_single_config(cam->camera, name, widget, cam->context);
+  const int result = _write_entry(cam, name, value);
   if(result < GP_OK)
     dt_print(DT_DEBUG_CONTROL, "[gphoto] %s = %s refused: %s\n", name, value, gp_result_as_string(result));
-  if(widget) gp_widget_free(widget);
   dt_free(name);
   // What the camera kept, refused or not.
   cam->settings_dirty = TRUE;
@@ -687,15 +674,8 @@ static void _liveview_off(dt_gphoto_t *cam)
 {
   if(!cam->liveview_on) return;
   cam->liveview_on = FALSE;
-  CameraWidget *widget = NULL;
-  int result = gp_camera_get_single_config(cam->camera, "viewfinder", &widget, cam->context);
-  if(result >= GP_OK)
-  {
-    const int off = 0;
-    result = gp_widget_set_value(widget, &off);
-    if(result >= GP_OK) result = gp_camera_set_single_config(cam->camera, "viewfinder", widget, cam->context);
-  }
-  if(widget) gp_widget_free(widget);
+  const int off = 0;
+  const int result = _write_entry(cam, "viewfinder", &off);
   dt_print(DT_DEBUG_CONTROL, "[gphoto] live view off: %s\n", result >= GP_OK ? "done" : gp_result_as_string(result));
 
   g_mutex_lock(&cam->lock);
@@ -876,7 +856,7 @@ static char *_shutter_choice(const dt_gphoto_t *cam, const double seconds)
 {
   const _setting_t *s = &cam->settings[DT_GPHOTO_SHUTTER];
   const char *best = NULL;
-  double best_distance = log(1.26) / 2.;
+  double best_distance = SIXTH_OF_A_STOP;
   for(int k = 0; s->choices && s->choices[k]; k++)
   {
     const double choice = _shutter_seconds(s->choices[k]);
@@ -1074,7 +1054,7 @@ gboolean dt_gphoto_get_setting(dt_gphoto_t *camera, const dt_gphoto_setting_t se
 {
   g_mutex_lock(&camera->lock);
   const _setting_t *s = &camera->settings[setting];
-  const gboolean present = s->name != NULL;
+  const gboolean present = !IS_NULL_PTR(s->name);
   if(value) *value = g_strdup(s->value);
   if(choices) *choices = g_strdupv(s->choices);
   if(readonly) *readonly = s->readonly;

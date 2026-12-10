@@ -19,6 +19,7 @@
 #include "common/capture_frame.h"
 #include "common/image_extensions.h"
 #include "common/logging.h"
+#include "system/mem_alloc.h"
 
 #include <string.h>
 
@@ -46,7 +47,7 @@ static void _frame_free(_frame_t *frame)
 {
   g_ptr_array_free(frame->paths, TRUE);
   g_array_free(frame->imgids, TRUE);
-  g_free(frame);
+  dt_free(frame);
 }
 
 static void _drop(_frame_t *frame, const char *why)
@@ -144,7 +145,7 @@ static _frame_t *_find(const char *path, guint *index)
     _frame_t *frame = (_frame_t *)l->data;
     for(guint k = 0; k < frame->paths->len; k++)
     {
-      if(strcmp(g_ptr_array_index(frame->paths, k), path)) continue;
+      if(g_strcmp0(g_ptr_array_index(frame->paths, k), path)) continue;
       *index = k;
       return frame;
     }
@@ -166,7 +167,7 @@ void dt_capture_frame_imported(const char *source, const int32_t imgid)
     _complete(frame);
   }
   g_mutex_unlock(&_lock);
-  g_free(path);
+  dt_free(path);
 }
 
 // clang-format off

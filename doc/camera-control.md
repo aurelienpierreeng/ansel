@@ -61,8 +61,8 @@ returns the file's path, and the file is downloaded from there.
 - It is written with `g_file_set_contents()`. That writes `name.XXXXXX` and renames it: the survey
   takes only supported image extensions, so it never picks up the temporary file.
 - The name is the camera's. When that name is taken, it becomes `stem_1.ext`, `stem_2.ext`… A new
-  card restarts the camera's numbering. `dt_gphoto_destination_path()` decides the name, and it is
-  the part `test_gphoto` covers.
+  card restarts the camera's numbering. `dt_util_unused_path()` (`common/utility.c`) decides the name,
+  as it does for the raw a light's frame is merged into; `test_util_unused_path` covers it.
 
 **Deleting from the camera.** Off by default (`studio_capture/camera/delete`), so the card keeps a
 copy. libgphoto2's tether example deletes every file after downloading it. Whether a camera set to

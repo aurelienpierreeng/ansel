@@ -296,21 +296,6 @@ static double _get_combobox_popup_height(struct dt_bauhaus_widget_t *w)
 }
 
 /**
- * @brief Get the height a combobox popup may take: the work area of the monitor the widget is on,
- * the panels and docks of the desktop left out. 0 when it cannot be known.
- */
-static double _get_combobox_popup_max_height(struct dt_bauhaus_widget_t *w)
-{
-  GdkWindow *window = gtk_widget_get_window(GTK_WIDGET(w));
-  if(IS_NULL_PTR(window)) return 0.;
-  GdkMonitor *monitor = gdk_display_get_monitor_at_window(gdk_window_get_display(window), window);
-  if(IS_NULL_PTR(monitor)) return 0.;
-  GdkRectangle workarea;
-  gdk_monitor_get_workarea(monitor, &workarea);
-  return workarea.height;
-}
-
-/**
  * @brief Get the top of entry @p index in the combobox popup's list, the row of the keys typed
  * included, before any scrolling.
  */
@@ -324,14 +309,6 @@ static double _get_combobox_entry_top(struct dt_bauhaus_widget_t *w, const int i
 }
 
 /**
- * @brief Get the height of the arrow shown at the top or the bottom of a combobox popup that scrolls.
- */
-static double _get_combobox_popup_arrow_height(struct dt_bauhaus_widget_t *w)
-{
-  return _bh_get_row_height(w);
-}
-
-/**
  * @brief Which arrow of a scrolling combobox popup is at height @p y of the popup: -1 the top one,
  * shown while entries are above, +1 the bottom one, shown while entries are below, 0 none.
  */
@@ -339,7 +316,8 @@ static int _combobox_popup_arrow_at(struct dt_bauhaus_widget_t *w, const double 
 {
   const dt_bauhaus_t *bh = w->bauhaus;
   if(bh->popup_view_height <= 0.f) return 0;
-  const double arrow = _get_combobox_popup_arrow_height(w);
+  // An arrow is a row high.
+  const double arrow = _bh_get_row_height(w);
   const double range = _get_combobox_popup_height(w) - bh->popup_view_height;
   if(bh->popup_scroll > 0.f && y < arrow) return -1;
   if(bh->popup_scroll < range && y >= bh->popup_view_height - arrow) return +1;
@@ -361,7 +339,7 @@ static void _combobox_popup_show_entry(struct dt_bauhaus_widget_t *w, const int 
   dt_bauhaus_t *bh = w->bauhaus;
   if(bh->popup_view_height <= 0.f || index < 0 || index >= w->data.combobox.entries->len) return;
   // Clear of the arrows, which cover the first and the last row in view.
-  const double arrow = _get_combobox_popup_arrow_height(w);
+  const double arrow = _bh_get_row_height(w);
   const double top = _get_combobox_entry_top(w, index);
   const double bottom = top + _bh_get_combobox_entry_height(w, g_ptr_array_index(w->data.combobox.entries, index));
   if(top < bh->popup_scroll + arrow)
@@ -2906,7 +2884,7 @@ static gboolean dt_bauhaus_popup_draw(GtkWidget *widget, cairo_t *crf, gpointer 
       cairo_translate(cr, 0., w->bauhaus->popup_scroll);
       if(w->bauhaus->popup_view_height > 0.f)
       {
-        const double arrow_height = _get_combobox_popup_arrow_height(w);
+        const double arrow_height = _bh_get_row_height(w);
         const double half = 0.25 * arrow_height;
         const int arrows[2] = { -1, +1 };
         for(int k = 0; k < 2; k++)
@@ -3266,8 +3244,14 @@ void dt_bauhaus_show_popup(GtkWidget *widget)
     case DT_BAUHAUS_COMBOBOX:
     {
       height = roundf(_get_combobox_popup_height(w));
-      // Taller than the screen, the list is cut to it and scrolled, the current entry in the middle.
-      const double max_height = floor(_get_combobox_popup_max_height(w));
+      // Taller than the work area of the widget's monitor, the desktop's panels and docks left out, the
+      // list is cut to it and scrolled, the current entry in the middle.
+      GdkWindow *window = gtk_widget_get_window(GTK_WIDGET(w));
+      GdkMonitor *monitor
+          = window ? gdk_display_get_monitor_at_window(gdk_window_get_display(window), window) : NULL;
+      GdkRectangle workarea = { 0 };
+      if(monitor) gdk_monitor_get_workarea(monitor, &workarea);
+      const double max_height = workarea.height;
       w->bauhaus->popup_view_height = 0.f;
       w->bauhaus->popup_scroll = 0.f;
       if(max_height > 0. && height > max_height)

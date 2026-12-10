@@ -35,7 +35,7 @@ add_library(ioporder MODULE "ioporder.c")
 add_library(textnotes MODULE "textnotes.c")
 add_library(studio_style MODULE "studio_style.c")
 add_library(studio_import MODULE "studio_import.c")
-add_library(studio_light MODULE "studio_light.c" "studio_light_scanlight.c")
+add_library(studio_light MODULE "studio_light.c" "studio_light_scanlight.c" "scanlight_normalize.c")
 
 # tools
 add_library(filter MODULE "tools/filter.c")

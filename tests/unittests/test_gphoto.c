@@ -16,18 +16,16 @@
     along with Ansel.  If not, see <http://www.gnu.org/licenses/>.
 */
 
-/** Where common/gphoto.c writes a file of the camera: never over a file already there; and how it
- * shows a shutter speed. The rest of that file needs a camera.
+/** How common/gphoto.c shows a shutter speed and steps its zoom. The rest of that file needs a camera;
+ * where it writes the camera's files is test_util_unused_path.c's.
  *
- * Checked against the defect: returning `folder/name` without looking fails
- * _a_taken_name_gets_the_next_free_number(); showing 1/N of the rounded seconds, without going back
- * to the nominal speed, fails _rounded_seconds_go_back_to_the_nominal_speed() (1/10000 s for 0,0001s).
+ * Checked against the defect: showing 1/N of the rounded seconds, without going back to the nominal
+ * speed, fails _rounded_seconds_go_back_to_the_nominal_speed() (1/10000 s for 0,0001s).
  */
 
 #include "common/gphoto.h"
 
 #include <glib.h>
-#include <glib/gstdio.h>
 #include <stddef.h>
 // cmocka.h declares `extern jmp_buf global_expect_assert_env' at file scope without including
 // <setjmp.h> itself. Same suppression as test_pipe_cache_policy.c, and for the same reason.
@@ -37,73 +35,6 @@
 #ifdef _WIN32
 #include "win/main_wrapper.h"
 #endif
-
-static int _setup(void **state)
-{
-  *state = g_dir_make_tmp("ansel-gphoto-XXXXXX", NULL);
-  return *state ? 0 : -1;
-}
-
-static int _teardown(void **state)
-{
-  char *folder = (char *)*state;
-  GDir *dir = g_dir_open(folder, 0, NULL);
-  const char *entry = NULL;
-  while(dir && (entry = g_dir_read_name(dir)))
-  {
-    char *path = g_build_filename(folder, entry, NULL);
-    g_remove(path);
-    g_free(path);
-  }
-  if(dir) g_dir_close(dir);
-  g_rmdir(folder);
-  g_free(folder);
-  return 0;
-}
-
-static void _touch(const char *folder, const char *name)
-{
-  char *path = g_build_filename(folder, name, NULL);
-  assert_true(g_file_set_contents(path, "x", 1, NULL));
-  g_free(path);
-}
-
-static void _assert_destination(const char *folder, const char *camera_name, const char *expected)
-{
-  char *path = dt_gphoto_destination_path(folder, camera_name);
-  char *want = g_build_filename(folder, expected, NULL);
-  assert_string_equal(path, want);
-  g_free(want);
-  g_free(path);
-}
-
-static void _a_free_name_is_kept(void **state)
-{
-  _assert_destination((const char *)*state, "DSC_0001.NEF", "DSC_0001.NEF");
-}
-
-static void _a_taken_name_gets_the_next_free_number(void **state)
-{
-  const char *folder = (const char *)*state;
-  _touch(folder, "DSC_0001.NEF");
-  _assert_destination(folder, "DSC_0001.NEF", "DSC_0001_1.NEF");
-  _touch(folder, "DSC_0001_1.NEF");
-  _assert_destination(folder, "DSC_0001.NEF", "DSC_0001_2.NEF");
-  // The JPEG of the same shot is another file.
-  _assert_destination(folder, "DSC_0001.JPG", "DSC_0001.JPG");
-}
-
-static void _a_name_without_extension_is_numbered_at_its_end(void **state)
-{
-  const char *folder = (const char *)*state;
-  _touch(folder, "capture");
-  _assert_destination(folder, "capture", "capture_1");
-}
-
-static void _only_the_base_name_of_the_camera_s_path_is_used(void **state)
-{
-  _assert_destination((const char *)*state, "/store_00010001/DCIM/100NZ6__/DSC_0002.NEF", "DSC_0002.NEF");
-}
 
 static void _assert_shutter(const char *value, const char *expected)
 {
@@ -183,13 +114,9 @@ static void _zoom_steps_need_choices_they_can_order(void **state)
   _assert_zoom(NULL, "0", 1, NULL);
 }
 
-int main(void)
+int main(int argc, char *argv[])
 {
   const struct CMUnitTest tests[] = {
-    cmocka_unit_test_setup_teardown(_a_free_name_is_kept, _setup, _teardown),
-    cmocka_unit_test_setup_teardown(_a_taken_name_gets_the_next_free_number, _setup, _teardown),
-    cmocka_unit_test_setup_teardown(_a_name_without_extension_is_numbered_at_its_end, _setup, _teardown),
-    cmocka_unit_test_setup_teardown(_only_the_base_name_of_the_camera_s_path_is_used, _setup, _teardown),
     cmocka_unit_test(_a_speed_below_a_second_is_a_fraction),
     cmocka_unit_test(_a_speed_from_a_second_is_in_seconds),
     cmocka_unit_test(_rounded_seconds_go_back_to_the_nominal_speed),

@@ -150,12 +150,6 @@ char *dt_gphoto_zoom_next(const char *const *choices, const char *value, const i
  * @return newly allocated "file: reason", or NULL when there is none; free with g_free(). */
 char *dt_gphoto_pop_failure(dt_gphoto_t *camera, dt_gphoto_failure_t *kind);
 
-/** @brief The path to write the camera's file @p name to in @p folder without replacing anything:
- * `folder/name` when free, else `folder/stem_1.ext`, `_2`... A new card restarts the camera's
- * numbering, so its names come back. Only the base name of @p name is used.
- * @return newly allocated; free with g_free(). */
-char *dt_gphoto_destination_path(const char *folder, const char *name);
-
 /** @brief How a shutter speed the driver names @p value is shown: `1/250 s` below a second, `1.3 s`
  * from one, in the locale's decimals. Drivers name it as a fraction (`1/250`, `10/25`, `13/10`) or in
  * seconds (`0.0040s`, `2"`), the latter rounded to 4 decimals: below a second, it is put back on the

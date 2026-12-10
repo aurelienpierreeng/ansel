@@ -216,7 +216,7 @@ view, the shutter speed settable (manual exposure), and raw files.
 - **What to set next is `dt_light_balance_next()`** (`common/light_balance.c`, pure arithmetic), from
   the round just shot and the one before it. It takes the signal as proportional to the exposure time
   (a raw) and to the level plus an offset of each LED:
-  - the offset is the module's prior (`BALANCE_OFFSETS`, 20, 52 and 17 levels for red, green and blue)
+  - the offset is the module's prior (`NORMALIZE_OFFSETS`, 20, 52 and 17 levels for red, green and blue)
     until two rounds tell it: for an LED whose level changed by a tenth or more between them, with a
     signal of 0.05 or more in both. Closer levels gave offsets of 13 and 74 for red; signals under
     0.02 gave 96 for green;
@@ -240,7 +240,7 @@ view, the shutter speed settable (manual exposure), and raw files.
   that matters little, red being the weakest LED there, at full power. Replayed with the rules above,
   the first two rounds of two normalizations set levels that the lines through their measured third
   rounds put within 1 % of each other, at 0.67 and 0.76 of white. A start seven stops dark (1/320 s)
-  took nine shots with four stops a round; it now goes to the speed in one. Run on the light
+  reaches the speed in one round, where four stops a round took nine shots. Run on the light
   with them: from 1/640 s with the three at 255, two rounds, six shots, to 255, 175, 98 at 0.4 s.
   A normalization shot 70 s later measured red 0.804, green 0.839 and blue 0.852 there, up to 6 %
   apart, where its second round had red and green within 0.1 % of each other at 255 and 175: the
@@ -253,9 +253,10 @@ view, the shutter speed settable (manual exposure), and raw files.
 - **The shutter speed is set through `dt_camera_trigger_set_shutter_speed()`**, which waits until the
   camera reads back the choice. A failure or a cancel sets back the speed the normalization found; the
   levels are put in the sliders only once it ends well, and the light is left off.
-- **It runs on a thread of its own**, which owns the light's sequences while it runs: the page's poll
-  shows its round and shot, and picks up its end (an atomic flag, then `g_thread_join()`), as it does
-  the connection. **Cancel** stops it before its next shot. Disconnecting, or the page going, stops it
+- **It runs on a thread of its own**, in `libs/scanlight_normalize.c`, which has no GTK and owns the
+  light's sequences while it runs: the page starts it, and its poll shows its round and shot and picks
+  up its end (an atomic flag, then `g_thread_join()`), as it does the connection. It decodes raws,
+  which is `imageio/`'s, a layer above `common/`: so it sits with the page, in the Light module. **Cancel** stops it before its next shot. Disconnecting, or the page going, stops it
   and waits for the shot in progress and its measure.
 
 ## Tests

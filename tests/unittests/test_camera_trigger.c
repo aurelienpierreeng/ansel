@@ -74,7 +74,7 @@ static void _what_the_camera_cannot_do_is_refused(void **state)
   double x = 0., y = 0., current = 0.;
   double *speeds = NULL;
   int count = 0;
-  assert_false(dt_camera_trigger_redirect("/tmp"));
+  assert_false(dt_camera_trigger_redirect("shots"));
   assert_false(dt_camera_trigger_focus_point(&x, &y));
   assert_false(dt_camera_trigger_shutter_speeds(&speeds, &count, &current));
   assert_false(dt_camera_trigger_set_shutter_speed(0.01));
@@ -118,7 +118,7 @@ static void _a_withdrawn_camera_is_not_fired(void **state)
   assert_int_equal(camera.fired, 0);
 }
 
-int main(void)
+int main(int argc, char *argv[])
 {
   const struct CMUnitTest tests[] = {
     cmocka_unit_test_teardown(_nothing_is_fired_without_an_offer, _teardown),

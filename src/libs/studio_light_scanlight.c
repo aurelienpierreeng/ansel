@@ -17,50 +17,41 @@
     the light's own web app does: connect, light the LEDs by hand, keep the light's default and trim,
     and take the shots of a frame, one per colour, firing the camera through the light's jack. With the
     Camera module, it also normalizes red, green and blue, or the white light, on a spot of the frame.
-    The light itself is common/scanlight.c; this page only shows it, and studio_light.c holds the page.
+    The light itself is common/scanlight.c and the normalization libs/scanlight_normalize.c; this page
+    only shows them, and studio_light.c holds the page.
 
     Nothing here waits on the light from the GUI thread. Opening a port waits up to 1.5 s for an
     answer, so connecting runs on a thread of its own, as the normalization does; a 200 ms timer then
     picks up their results and progress and, while connected, the light's state. Nothing is ever queued
-    for the GUI thread to run later, so
-    nothing can outlive the page. doc/scanlight.md has the light and the protocol. */
+    for the GUI thread to run later, so nothing can outlive the page. doc/scanlight.md has the light and
+    the protocol. */
 
 #include "common/scanlight.h"
 #include "common/camera_trigger.h"
 #include "common/capture_frame.h"
 #include "common/conf.h"
-#include "common/image_extensions.h"
 #include "common/light_balance.h"
-#include "common/logging.h"
+#include "common/utility.h"
 #include "control/jobs/control_jobs.h"
 #include "control/user_message.h"
 #include "gui/alert.h"
-#include "imageio/imageio_trichrome.h"
+#include "libs/scanlight_normalize.h"
 #include "libs/studio_light_device.h"
 #include "system/macros.h"
 #include "system/mem_alloc.h"
 #include "widgets/bauhaus.h"
 #include "widgets/collapsible_section.h"
+#include "widgets/label.h"
 #include "widgets/notebook.h"
 #include "widgets/widget_settings.h"
 
 #include <glib/gi18n.h>
-#include <glib/gstdio.h>
 #include <math.h>
 #include <string.h>
 
 #define LIGHT_POLL_MS 200
 // Above this the web app warns of the heat (config.js), a little under the firmware's cutoff.
 #define LIGHT_HOT_MDEGC 77000
-// The normalization: the spot it measures, ten pixels of two photosites a side, and how many rounds of
-// three shots it takes at most to settle.
-#define BALANCE_SPOT 20
-#define BALANCE_ROUNDS 5
-// The offset of red, green and blue, in levels, until a normalization's own rounds tell it: measured on
-// a big scanlight (doc/scanlight.md).
-static const double BALANCE_OFFSETS[3] = { 20., 52., 17. };
-// How often its thread looks whether its shot is over.
-#define BALANCE_WAIT_MS 50
 
 // What the web app's buttons light, in the order of a colour packet: R, G, B, W, IR.
 typedef enum dt_lib_scanlight_mask_t
@@ -99,30 +90,6 @@ static const dt_lib_scanlight_sequence_t _sequences[] = {
   { N_("W, IR"), { LIGHT_WHITE, LIGHT_IR }, 2, LIGHT_WHITE, TRUE, 0 },
 };
 #define LIGHT_SEQUENCES ((int)G_N_ELEMENTS(_sequences))
-
-/** One normalization. The thread reads the first block, set before it starts; it writes the progress
- * under the lock, and the outcome before it sets done. */
-typedef struct dt_lib_scanlight_balance_t
-{
-  dt_scanlight_t *light;
-  gboolean white;            // the white LEDs alone, one shot a round, instead of red, green and blue
-  dt_light_balance_t start;  // the sliders' levels, white's three times; its speed is read from the camera
-  int pre_ms;
-  int post_ms;
-
-  GThread *thread;
-  gint cancel;
-  gint done;
-  GMutex lock;
-  int round;                 // 1 to BALANCE_ROUNDS
-  int colour;                // the channel of the shot being taken
-
-  dt_light_balance_outcome_t outcome;
-  dt_light_balance_t result; // what is set on the camera, and to set in the sliders
-  double expected;           // when too dark: the signal reached, as a fraction of the target
-  const char *error;         // translated: why it stopped, the levels then left as they were
-  char *item;                // what it stopped on, or NULL
-} dt_lib_scanlight_balance_t;
 
 static const char *const _level_keys[4] = { "studio_capture/light/scanlight/red", "studio_capture/light/scanlight/green",
                                             "studio_capture/light/scanlight/blue", "studio_capture/light/scanlight/white" };
@@ -186,7 +153,7 @@ typedef struct dt_lib_scanlight_t
   dt_scanlight_error_t error;
   gboolean dropped;             // another kind of light was chosen while searching: close what is found
   gboolean frame_open;          // the running sequence's shots are followed to be merged
-  dt_lib_scanlight_balance_t *balance;  // the normalization running, or NULL
+  dt_scanlight_normalize_t *normalization;  // the normalization running, or NULL
 } dt_lib_scanlight_t;
 
 /**
@@ -301,7 +268,7 @@ static void _levels_of(dt_lib_scanlight_t *d, const dt_lib_scanlight_mask_t mask
  * which the next poll handles. */
 static void _send_levels(dt_lib_scanlight_t *d)
 {
-  if(IS_NULL_PTR(d->light) || d->running >= 0 || d->balance) return;
+  if(IS_NULL_PTR(d->light) || d->running >= 0 || d->normalization) return;
   uint8_t levels[DT_SCANLIGHT_CHANNELS];
   _levels_of(d, d->mask, levels);
   dt_scanlight_set_color(d->light, levels, FALSE);
@@ -314,14 +281,17 @@ static void _reset_state(dt_lib_scanlight_t *d)
                                      .vbus_mv = G_MININT32, .led_temp_mdegc = G_MININT32 };
 }
 
-static void _balance_stop(dt_lib_scanlight_t *d);
-static void _balance_ended(dt_lib_scanlight_t *d);
-
 static void _disconnect(dt_lib_scanlight_t *d)
 {
   if(IS_NULL_PTR(d->light)) return;
-  // The normalization's thread uses the light: it stops first, and its outcome is dropped.
-  _balance_stop(d);
+  // The normalization's thread uses the light: it stops first, after the shot it takes and its measure,
+  // and its outcome is dropped.
+  if(d->normalization)
+  {
+    dt_scanlight_normalize_cancel(d->normalization);
+    dt_scanlight_normalize_finish(d->normalization, NULL);
+    d->normalization = NULL;
+  }
   // Waits for a running sequence to stop, which sends its end levels, and for the reader thread:
   // a tenth of a second, or until the shot the camera is taking over USB is in.
   dt_scanlight_close(d->light);
@@ -333,17 +303,14 @@ static void _disconnect(dt_lib_scanlight_t *d)
   _reset_state(d);
 }
 
-/** The camera did not give a sequence one of its shots: the Camera module says why, this says
- * which shots are missing. */
-static void _interrupted(dt_lib_scanlight_t *d)
+/** The running sequence stopped short, for the reason @p message gives: this says which shots are
+ * missing. */
+static void _interrupted(const dt_lib_scanlight_t *d, const char *message)
 {
   const dt_lib_scanlight_sequence_t *s = &_sequences[d->running];
   gchar *item = g_strdup_printf(_("%s on %s: %d of %d shots taken"), _(s->label), d->path,
                                 d->state.sequence_shots, s->n_steps);
-  dt_control_alert(_("Capture interrupted"),
-                   _("The camera did not take or deliver a picture during a capture sequence: the shots after it "
-                     "were not taken."),
-                   item);
+  dt_control_alert(_("Capture interrupted"), message, item);
   dt_free(item);
 }
 
@@ -352,16 +319,8 @@ static void _interrupted(dt_lib_scanlight_t *d)
 static void _lost(dt_lib_scanlight_t *d)
 {
   if(d->running >= 0)
-  {
-    const dt_lib_scanlight_sequence_t *s = &_sequences[d->running];
-    gchar *item = g_strdup_printf(_("%s on %s: %d of %d shots taken"), _(s->label), d->path,
-                                  d->state.sequence_shots, s->n_steps);
-    dt_control_alert(_("Capture interrupted"),
-                     _("The scanning light stopped answering during a capture sequence: the shots after it "
-                       "were not taken."),
-                     item);
-    dt_free(item);
-  }
+    _interrupted(d, _("The scanning light stopped answering during a capture sequence: the shots after it "
+                      "were not taken."));
   _set_problem(d, g_strdup_printf(_("The light on %s stopped answering: it was unplugged, or its port was closed."),
                                   d->path));
   _disconnect(d);
@@ -371,7 +330,7 @@ static void _update_sensitivity(dt_lib_scanlight_t *d)
 {
   const gboolean connected = !IS_NULL_PTR(d->light);
   const gboolean powered = dt_scanlight_supply(&d->state) != DT_SCANLIGHT_SUPPLY_NONE;
-  const gboolean idle = d->running < 0 && !d->balance;
+  const gboolean idle = d->running < 0 && !d->normalization;
   // As the web app: nothing is offered while the light has no power, the shutter included.
   gtk_widget_set_sensitive(d->controls, connected && powered);
   for(int k = 0; k < LIGHT_MASKS; k++) gtk_widget_set_sensitive(d->mask_button[k], idle);
@@ -474,17 +433,17 @@ static void _update_labels(dt_lib_scanlight_t *d)
     gtk_label_set_text(GTK_LABEL(d->progress), text);
     dt_free(text);
   }
-  else if(d->balance)
+  else if(d->normalization)
   {
     const char *const colours[4] = { _("red"), _("green"), _("blue"), _("white") };
-    g_mutex_lock(&d->balance->lock);
-    gchar *text = g_strdup_printf(_("Normalizing: round %d, %s shot"), d->balance->round,
-                                  colours[CLAMP(d->balance->colour, 0, 3)]);
-    g_mutex_unlock(&d->balance->lock);
+    int round = 1;
+    int channel = 0;
+    dt_scanlight_normalize_progress(d->normalization, &round, &channel);
+    gchar *text = g_strdup_printf(_("Normalizing: round %d, %s shot"), round, colours[CLAMP(channel, 0, 3)]);
     gtk_label_set_text(GTK_LABEL(d->progress), text);
     dt_free(text);
   }
-  gtk_widget_set_visible(d->progress, d->running >= 0 || d->balance);
+  gtk_widget_set_visible(d->progress, d->running >= 0 || d->normalization);
 
   const gboolean usb = dt_camera_trigger_available();
   gtk_widget_set_visible(d->fired_by, usb);
@@ -534,6 +493,45 @@ static void _adopt_connection(dt_lib_scanlight_t *d)
   d->found_path = NULL;
 }
 
+/** The normalization is over: what it set goes into the sliders, and what went wrong into an alert. */
+static void _normalization_ended(dt_lib_scanlight_t *d)
+{
+  dt_scanlight_normalize_result_t r;
+  dt_scanlight_normalize_finish(d->normalization, &r);
+  d->normalization = NULL;
+
+  if(r.error)
+    dt_control_alert(_("Normalization failed"), r.error, r.item);
+  else if(!r.cancelled)
+  {
+    // The light was left off by the last shot: the sliders' callbacks store the levels and light nothing.
+    d->mask = LIGHT_OFF;
+    if(r.white)
+      dt_bauhaus_slider_set(d->level[DT_SCANLIGHT_WHITE], _ev_of_level(r.settings.levels[0]));
+    else
+      for(int c = 0; c < 3; c++) dt_bauhaus_slider_set(d->level[c], _ev_of_level(r.settings.levels[c]));
+    gchar *speed = dt_util_format_exposure(r.settings.seconds);
+    if(r.outcome == DT_LIGHT_BALANCE_DONE)
+      dt_control_log(r.white ? _("White normalized, at %s") : _("Red, green and blue normalized, at %s"), speed);
+    else if(r.outcome == DT_LIGHT_BALANCE_TOO_DARK)
+    {
+      gchar *item = g_strdup_printf(_("%.1f EV under the target, at %s"), log2(fmax(r.expected, 1e-6)), speed);
+      dt_control_alert(_("Normalization incomplete"),
+                       _("Even with the LEDs at full power and the camera's longest shutter speed, the spot stays "
+                         "darker than aimed at: those are set."),
+                       item);
+      dt_free(item);
+    }
+    else
+      dt_control_alert(_("Normalization incomplete"),
+                       _("The normalization did not settle within the rounds allowed: the last levels and "
+                         "shutter speed tried are set."),
+                       speed);
+    dt_free(speed);
+  }
+  dt_free(r.item);
+}
+
 static gboolean _poll(gpointer user_data)
 {
   dt_lib_scanlight_t *d = (dt_lib_scanlight_t *)user_data;
@@ -547,7 +545,10 @@ static gboolean _poll(gpointer user_data)
       _lost(d);
     else if(d->running >= 0 && !d->state.sequence_running)
     {
-      if(d->state.sequence_failed) _interrupted(d);
+      // The Camera module says why the camera did not shoot.
+      if(d->state.sequence_failed)
+        _interrupted(d, _("The camera did not take or deliver a picture during a capture sequence: the shots "
+                          "after it were not taken."));
       // Short of shots, cancelled or failed, the frame is dropped: its shots stay as they are.
       if(d->frame_open) dt_capture_frame_end(d->state.sequence_shots);
       d->frame_open = FALSE;
@@ -557,7 +558,7 @@ static gboolean _poll(gpointer user_data)
     }
     else if(d->state.has_trim && !d->trim_shown)
       _show_trim(d);
-    if(d->balance && g_atomic_int_get(&d->balance->done)) _balance_ended(d);
+    if(d->normalization && dt_scanlight_normalize_done(d->normalization)) _normalization_ended(d);
   }
 
   _update_labels(d);
@@ -613,7 +614,7 @@ static void _save_default_answered(dt_gui_alert_t *alert, void *data)
 {
   dt_lib_scanlight_t *d = (dt_lib_scanlight_t *)data;
   dt_gui_alert_destroy(alert);
-  if(IS_NULL_PTR(d->light) || d->running >= 0 || d->balance) return;
+  if(IS_NULL_PTR(d->light) || d->running >= 0 || d->normalization) return;
 
   // The firmware lights what it stores: the web app's "Set as default" does the same.
   uint8_t levels[DT_SCANLIGHT_CHANNELS];
@@ -660,12 +661,6 @@ static void _check_toggled(GtkToggleButton *button, const char *key)
   dt_conf_set_bool(key, gtk_toggle_button_get_active(button));
 }
 
-static void _merge_toggled(GtkToggleButton *button, dt_lib_scanlight_t *d)
-{
-  dt_conf_set_bool("studio_capture/light/scanlight/merge", gtk_toggle_button_get_active(button));
-  _update_labels(d);
-}
-
 /** What a frame whose shots are all in becomes: one raw, in the folder the survey watches, next to the
  * camera's file of its first shot and named after it, so that the survey imports it with the session's
  * styles and Studio Capture shows it. Called on the import's thread: it reads the configuration and
@@ -677,16 +672,9 @@ static void _merge_frame(GList *imgs, const char *first_source)
   char *dot = strrchr(stem, '.');
   if(dot) *dot = '\0';
   gchar *name = g_strdup_printf("%s-rgb.dng", stem);
-  gchar *path = g_build_filename(folder, name, NULL);
   // A frame shot again under the same name, the camera's counter having gone round, does not
   // replace the raw of the first.
-  for(int k = 1; g_file_test(path, G_FILE_TEST_EXISTS); k++)
-  {
-    dt_free(name);
-    dt_free(path);
-    name = g_strdup_printf("%s-rgb_%d.dng", stem, k);
-    path = g_build_filename(folder, name, NULL);
-  }
+  gchar *path = dt_util_unused_path(folder, name);
   const dt_control_merge_sources_t sources = dt_conf_get_bool("studio_capture/light/scanlight/merge_remove")
                                                  ? DT_MERGE_SOURCES_REMOVE
                                                  : DT_MERGE_SOURCES_KEEP;
@@ -747,282 +735,14 @@ static void _sequence_clicked(GtkButton *button, dt_lib_scanlight_t *d)
   _update_sensitivity(d);
 }
 
-/** The one raw in @p folder, which holds only the shot just taken: newly allocated, or NULL. A raw +
- * JPEG camera writes its JPEG there too. */
-static char *_balance_raw(const char *folder)
-{
-  GDir *dir = g_dir_open(folder, 0, NULL);
-  if(IS_NULL_PTR(dir)) return NULL;
-  char *raw = NULL;
-  const char *name;
-  while(!raw && (name = g_dir_read_name(dir)))
-  {
-    const char *dot = strrchr(name, '.');
-    if(dot && dt_image_ext_is_raw(dot + 1)) raw = g_build_filename(folder, name, NULL);
-  }
-  g_dir_close(dir);
-  return raw;
-}
-
-/** Empty @p folder, which holds only the camera's files: no subfolder. */
-static void _balance_empty(const char *folder)
-{
-  GDir *dir = g_dir_open(folder, 0, NULL);
-  if(IS_NULL_PTR(dir)) return;
-  const char *name;
-  while((name = g_dir_read_name(dir)))
-  {
-    gchar *path = g_build_filename(folder, name, NULL);
-    g_unlink(path);
-    dt_free(path);
-  }
-  g_dir_close(dir);
-}
-
-/** Light @p colour alone at @p level, fire the camera, and wait for the shot to be over.
- * @return NULL, or why not, translated. */
-static const char *_balance_shoot(dt_lib_scanlight_balance_t *b, const int colour, const uint8_t level)
-{
-  uint8_t step[1][DT_SCANLIGHT_CHANNELS] = { { 0 } };
-  step[0][colour] = level;
-  const dt_scanlight_sequence_t sequence = {
-    .steps = (const uint8_t(*)[DT_SCANLIGHT_CHANNELS])step,
-    .n_steps = 1,
-    .pre_ms = b->pre_ms,
-    .pulse_ms = 100,  // the jack's, unused: the camera is fired over USB
-    .post_ms = b->post_ms,
-    .fire = dt_camera_trigger_fire,
-  };
-  if(dt_scanlight_run_sequence(b->light, &sequence) != DT_SCANLIGHT_OK)
-    return _("The light did not take the shot's levels.");
-
-  dt_scanlight_state_t state;
-  gboolean cancelled = FALSE;
-  for(dt_scanlight_get_state(b->light, &state); state.sequence_running && !state.lost;
-      dt_scanlight_get_state(b->light, &state))
-  {
-    if(!cancelled && g_atomic_int_get(&b->cancel))
-    {
-      dt_scanlight_cancel_sequence(b->light);
-      cancelled = TRUE;
-    }
-    g_usleep(BALANCE_WAIT_MS * 1000);
-  }
-  if(state.lost) return _("The scanning light stopped answering.");
-  // The Camera module says why the camera did not shoot.
-  if(state.sequence_shots < 1) return cancelled ? NULL : _("The camera did not take or deliver a picture.");
-  return NULL;
-}
-
-/** Shoot @p channel alone at @p level and measure the shot on the spot: the mean of each sensor colour
- * and whether it reached white, and which colour stands out, or -1. @return NULL, or why not,
- * translated; NULL as well when cancelled, which the caller checks. */
-static const char *_balance_measure(dt_lib_scanlight_balance_t *b, const char *folder, const double x,
-                                    const double y, const int channel, const uint8_t level, double mean[3],
-                                    gboolean clipped[3], int *stands_out)
-{
-  static const char *const names[4] = { "red", "green", "blue", "white" };
-  g_mutex_lock(&b->lock);
-  b->colour = channel;
-  g_mutex_unlock(&b->lock);
-
-  const char *error = _balance_shoot(b, channel, level);
-  if(error || g_atomic_int_get(&b->cancel)) return error;
-  char *raw = _balance_raw(folder);
-  if(IS_NULL_PTR(raw)) return _("The camera did not write a raw file: set it to shoot raw.");
-
-  error = dt_imageio_trichrome_measure_spot(raw, x, y, BALANCE_SPOT, mean, clipped, stands_out);
-  dt_print(DT_DEBUG_CONTROL, "[scanlight] normalization %s at level %d, %s: %.4f %.4f %.4f%s\n", names[channel],
-           level, raw, mean[0], mean[1], mean[2], (clipped[0] || clipped[1] || clipped[2]) ? ", at white" : "");
-  dt_free(raw);
-  _balance_empty(folder);
-  return error;
-}
-
-/** One round at @p shot's levels: red, green and blue in turn, each measured in its own colour, or the
- * white light once, measured in the sensor's brightest colour and given as all three, which the
- * arithmetic then keeps at one level. @return as _balance_measure(). */
-static const char *_balance_round(dt_lib_scanlight_balance_t *b, const char *folder, const double x,
-                                  const double y, const dt_light_balance_t *shot, double signal[3],
-                                  gboolean clipped[3])
-{
-  double mean[3] = { 0. };
-  gboolean white[3] = { FALSE };
-  int stands_out = -1;
-
-  if(b->white)
-  {
-    const char *error = _balance_measure(b, folder, x, y, DT_SCANLIGHT_WHITE, shot->levels[0], mean, white,
-                                         &stands_out);
-    if(error || g_atomic_int_get(&b->cancel)) return error;
-    for(int c = 0; c < 3; c++)
-    {
-      signal[c] = MAX(mean[0], MAX(mean[1], mean[2]));
-      clipped[c] = white[0] || white[1] || white[2];
-    }
-    return NULL;
-  }
-
-  for(int c = 0; c < 3; c++)
-  {
-    const char *error = _balance_measure(b, folder, x, y, c, shot->levels[c], mean, white, &stands_out);
-    if(error || g_atomic_int_get(&b->cancel)) return error;
-    // Too dark, no colour stands out, and the next round lights it more; another than the LED's would
-    // be a light other than the scanlight's on the spot.
-    if(stands_out >= 0 && stands_out != c)
-      return _("On the measured spot, the shot under one LED is brightest in another colour: is the spot lit by "
-               "the scanning light alone?");
-    signal[c] = mean[c];
-    clipped[c] = white[c];
-  }
-  return NULL;
-}
-
-static const char *_balance_run(dt_lib_scanlight_balance_t *b, const char *folder, const double x, const double y,
-                                const double *speeds, const int count)
-{
-  dt_light_balance_t shot = b->start;
-  dt_light_balance_round_t now = { 0 }, before = { 0 };
-  b->outcome = DT_LIGHT_BALANCE_AGAIN;
-  for(int round = 1; round <= BALANCE_ROUNDS && b->outcome == DT_LIGHT_BALANCE_AGAIN; round++)
-  {
-    g_mutex_lock(&b->lock);
-    b->round = round;
-    g_mutex_unlock(&b->lock);
-
-    before = now;
-    now.shot = shot;
-    const char *error = _balance_round(b, folder, x, y, &shot, now.signal, now.clipped);
-    if(error || g_atomic_int_get(&b->cancel)) return error;
-
-    dt_light_balance_t next;
-    b->outcome = dt_light_balance_next(&now, round > 1 ? &before : NULL, b->white ? NULL : BALANCE_OFFSETS, speeds,
-                                       count, &next, &b->expected);
-    dt_print(DT_DEBUG_CONTROL, "[scanlight] normalization round %d at %g s: outcome %d, next %d %d %d at %g s\n",
-             round, shot.seconds, b->outcome, next.levels[0], next.levels[1], next.levels[2], next.seconds);
-    if(b->outcome == DT_LIGHT_BALANCE_TOO_BRIGHT)
-      return _("The spot is white even at the shortest shutter speed and the lowest levels: close the lens's "
-               "aperture, or lower the ISO.");
-    if(next.seconds != shot.seconds && !dt_camera_trigger_set_shutter_speed(next.seconds))
-      return _("The camera did not take the shutter speed it was given.");
-    shot = next;
-  }
-  b->result = shot;
-  return NULL;
-}
-
-/** The normalization's thread: the camera's files go to a folder of its own while it shoots, and the
- * shutter speed is set back as it was when it fails or is cancelled. */
-static gpointer _balancer(gpointer user_data)
-{
-  dt_lib_scanlight_balance_t *b = (dt_lib_scanlight_balance_t *)user_data;
-  double x = 0.5, y = 0.5;
-  double *speeds = NULL;
-  int count = 0;
-  GError *error = NULL;
-  char *folder = NULL;
-
-  if(!dt_camera_trigger_focus_point(&x, &y))
-    b->error = _("No spot to measure: click it in the Camera module's live view first, to set the camera's focus "
-                 "point there.");
-  else if(!dt_camera_trigger_shutter_speeds(&speeds, &count, &b->start.seconds))
-    b->error = _("The camera's shutter speed cannot be set from Ansel: set the camera to manual exposure.");
-  else if(IS_NULL_PTR(folder = g_dir_make_tmp("ansel-normalize-XXXXXX", &error)))
-  {
-    b->error = _("No temporary folder could be made for the shots.");
-    b->item = g_strdup(error->message);
-    g_clear_error(&error);
-  }
-  else
-  {
-    dt_camera_trigger_redirect(folder);
-    b->error = _balance_run(b, folder, x, y, speeds, count);
-    dt_camera_trigger_redirect(NULL);
-    if(b->error || g_atomic_int_get(&b->cancel)) dt_camera_trigger_set_shutter_speed(b->start.seconds);
-    _balance_empty(folder);
-    g_rmdir(folder);
-  }
-  dt_free(folder);
-  dt_free(speeds);
-  g_atomic_int_set(&b->done, TRUE);
-  return NULL;
-}
-
-static void _balance_free(dt_lib_scanlight_balance_t *b)
-{
-  g_thread_join(b->thread);
-  g_mutex_clear(&b->lock);
-  dt_free(b->item);
-  dt_free(b);
-}
-
-/** Stop the normalization, and drop what it found. Waits for the shot it takes, and its measure. */
-static void _balance_stop(dt_lib_scanlight_t *d)
-{
-  if(IS_NULL_PTR(d->balance)) return;
-  g_atomic_int_set(&d->balance->cancel, TRUE);
-  dt_scanlight_cancel_sequence(d->balance->light);
-  _balance_free(d->balance);
-  d->balance = NULL;
-}
-
-static char *_seconds_text(const double seconds)
-{
-  return seconds < 1. ? g_strdup_printf(_("1/%.0f s"), 1. / seconds) : g_strdup_printf(_("%.1f s"), seconds);
-}
-
-/** The normalization's thread is done: what it set goes into the sliders, and what went wrong into an alert. */
-static void _balance_ended(dt_lib_scanlight_t *d)
-{
-  dt_lib_scanlight_balance_t *b = d->balance;
-  d->balance = NULL;
-  const gboolean cancelled = g_atomic_int_get(&b->cancel);
-
-  if(b->error)
-    dt_control_alert(_("Normalization failed"), b->error, b->item);
-  else if(!cancelled)
-  {
-    // The light was left off by the last shot: the sliders' callbacks store the levels and light nothing.
-    d->mask = LIGHT_OFF;
-    if(b->white)
-      dt_bauhaus_slider_set(d->level[DT_SCANLIGHT_WHITE], _ev_of_level(b->result.levels[0]));
-    else
-      for(int c = 0; c < 3; c++) dt_bauhaus_slider_set(d->level[c], _ev_of_level(b->result.levels[c]));
-    char *speed = _seconds_text(b->result.seconds);
-    if(b->outcome == DT_LIGHT_BALANCE_DONE)
-      dt_control_log(b->white ? _("White normalized, at %s") : _("Red, green and blue normalized, at %s"), speed);
-    else if(b->outcome == DT_LIGHT_BALANCE_TOO_DARK)
-    {
-      gchar *item = g_strdup_printf(_("%.1f EV under the target, at %s"), log2(fmax(b->expected, 1e-6)), speed);
-      dt_control_alert(_("Normalization incomplete"),
-                       _("Even with the LEDs at full power and the camera's longest shutter speed, the spot stays "
-                         "darker than aimed at: those are set."),
-                       item);
-      dt_free(item);
-    }
-    else
-      dt_control_alert(_("Normalization incomplete"),
-                       _("The normalization did not settle within the rounds allowed: the last levels and "
-                         "shutter speed tried are set."),
-                       speed);
-    dt_free(speed);
-  }
-  _balance_free(b);
-}
-
 static void _normalize_clicked(GtkButton *button, dt_lib_scanlight_t *d)
 {
-  if(IS_NULL_PTR(d->light) || d->running >= 0 || d->balance || !dt_camera_trigger_available()) return;
-  dt_lib_scanlight_balance_t *b = g_malloc0(sizeof(dt_lib_scanlight_balance_t));
-  b->light = d->light;
-  b->white = GTK_WIDGET(button) == d->normalize_white;
-  for(int c = 0; c < 3; c++) b->start.levels[c] = _level(d, b->white ? DT_SCANLIGHT_WHITE : c);
-  b->pre_ms = _ms(d->pre_delay);
-  b->post_ms = _ms(d->post_delay);
-  b->round = 1;
-  g_mutex_init(&b->lock);
-  d->balance = b;
-  b->thread = g_thread_new("scanlight normalize", _balancer, b);
+  if(IS_NULL_PTR(d->light) || d->running >= 0 || d->normalization || !dt_camera_trigger_available()) return;
+  const gboolean white = GTK_WIDGET(button) == d->normalize_white;
+  uint8_t levels[3];
+  for(int c = 0; c < 3; c++) levels[c] = _level(d, white ? DT_SCANLIGHT_WHITE : c);
+  d->normalization
+      = dt_scanlight_normalize_start(d->light, white, levels, _ms(d->pre_delay), _ms(d->post_delay));
   _update_labels(d);
   _update_sensitivity(d);
 }
@@ -1034,8 +754,8 @@ static void _test_shutter_clicked(__attribute__((unused)) GtkButton *button, dt_
 
 static void _cancel_clicked(__attribute__((unused)) GtkButton *button, dt_lib_scanlight_t *d)
 {
-  // The normalization's thread stops its shot, sets the shutter speed back, and the poll picks it up.
-  if(d->balance) g_atomic_int_set(&d->balance->cancel, TRUE);
+  // The normalization stops its shot, sets the shutter speed back, and the poll picks it up.
+  if(d->normalization) dt_scanlight_normalize_cancel(d->normalization);
   if(d->light) dt_scanlight_cancel_sequence(d->light);
 }
 
@@ -1065,12 +785,33 @@ static GtkWidget *_row(void)
   return row;
 }
 
-static GtkWidget *_wrapping_label(void)
+/** A slider of seconds in @p box, kept in @p key. */
+static GtkWidget *_timing(GtkWidget *box, const char *label, const float min, const float max, const float step,
+                          const char *tooltip, const char *key)
 {
-  GtkWidget *label = gtk_label_new("");
-  gtk_widget_set_halign(label, GTK_ALIGN_START);
-  gtk_label_set_xalign(GTK_LABEL(label), 0.f);
-  gtk_label_set_line_wrap(GTK_LABEL(label), TRUE);
+  GtkWidget *slider = _slider(label, min, max, step, dt_conf_get_float(key), 2);
+  dt_bauhaus_slider_set_format(slider, _(" s"));
+  gtk_widget_set_tooltip_text(slider, tooltip);
+  g_signal_connect(G_OBJECT(slider), "value-changed", G_CALLBACK(_timing_changed), (gpointer)key);
+  gtk_box_pack_start(GTK_BOX(box), slider, FALSE, FALSE, 0);
+  return slider;
+}
+
+/** A check box in @p box, kept in @p key. */
+static GtkWidget *_check(GtkWidget *box, const char *label, const char *tooltip, const char *key)
+{
+  GtkWidget *check = gtk_check_button_new_with_label(label);
+  gtk_widget_set_tooltip_text(check, tooltip);
+  gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(check), dt_conf_get_bool(key));
+  g_signal_connect(G_OBJECT(check), "toggled", G_CALLBACK(_check_toggled), (gpointer)key);
+  gtk_box_pack_start(GTK_BOX(box), check, FALSE, FALSE, 0);
+  return check;
+}
+
+/** A label shown only while it has something to say. */
+static GtkWidget *_message_label(void)
+{
+  GtkWidget *label = dt_ui_wrapping_label_new(NULL);
   gtk_widget_set_no_show_all(label, TRUE);
   return label;
 }
@@ -1084,10 +825,7 @@ static void *_gui_init(GtkWidget *page)
 
   /* The connection: what the light is, its supply, and the button. */
   GtkWidget *connection = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, DT_GUI_BOX_SPACING);
-  d->status = gtk_label_new(_("Not connected"));
-  gtk_widget_set_halign(d->status, GTK_ALIGN_START);
-  gtk_label_set_xalign(GTK_LABEL(d->status), 0.f);
-  gtk_label_set_line_wrap(GTK_LABEL(d->status), TRUE);
+  d->status = dt_ui_wrapping_label_new(_("Not connected"));
   gtk_box_pack_start(GTK_BOX(connection), d->status, TRUE, TRUE, 0);
   d->connect = gtk_toggle_button_new_with_label(_("Connect"));
   gtk_widget_set_valign(d->connect, GTK_ALIGN_START);
@@ -1097,9 +835,9 @@ static void *_gui_init(GtkWidget *page)
   gtk_box_pack_end(GTK_BOX(connection), d->connect, FALSE, FALSE, 0);
   gtk_box_pack_start(GTK_BOX(page), connection, FALSE, FALSE, 0);
 
-  d->telemetry = _wrapping_label();
+  d->telemetry = _message_label();
   gtk_box_pack_start(GTK_BOX(page), d->telemetry, FALSE, FALSE, 0);
-  d->warning = _wrapping_label();
+  d->warning = _message_label();
   gtk_box_pack_start(GTK_BOX(page), d->warning, FALSE, FALSE, 0);
 
   d->controls = gtk_box_new(GTK_ORIENTATION_VERTICAL, DT_GUI_BOX_SPACING);
@@ -1201,67 +939,39 @@ static void *_gui_init(GtkWidget *page)
   gtk_box_reorder_child(GTK_BOX(control), d->trim_section.expander, -1);
 
   /* The capture: the shutter's timing, then the sequences. */
-  d->fired_by = _wrapping_label();
+  d->fired_by = _message_label();
   gtk_label_set_text(GTK_LABEL(d->fired_by), _("The Camera module fires the camera over USB, and each colour "
                                                "waits for its picture."));
   gtk_box_pack_start(GTK_BOX(d->capture), d->fired_by, FALSE, FALSE, 0);
 
-  d->pre_delay = _slider(_("Before the shot"), 0.01f, 1.f, 0.01f,
-                         dt_conf_get_float("studio_capture/light/scanlight/pre_delay"), 2);
-  dt_bauhaus_slider_set_format(d->pre_delay, _(" s"));
-  gtk_widget_set_tooltip_text(d->pre_delay, _("From lighting a colour to firing the camera, for the LEDs to settle"));
-  g_signal_connect(G_OBJECT(d->pre_delay), "value-changed", G_CALLBACK(_timing_changed),
-                   (gpointer) "studio_capture/light/scanlight/pre_delay");
-  gtk_box_pack_start(GTK_BOX(d->capture), d->pre_delay, FALSE, FALSE, 0);
+  d->pre_delay = _timing(d->capture, _("Before the shot"), 0.01f, 1.f, 0.01f,
+                         _("From lighting a colour to firing the camera, for the LEDs to settle"),
+                         "studio_capture/light/scanlight/pre_delay");
+  d->pulse = _timing(d->capture, _("Shutter pulse"), 0.01f, 0.5f, 0.01f, _("How long the shutter release is held"),
+                     "studio_capture/light/scanlight/pulse");
+  d->post_delay = _timing(d->capture, _("After the shot"), 0.1f, 12.75f, 0.05f,
+                          _("From the end of the pulse to the next colour, for the camera to take the picture and "
+                            "save it"),
+                          "studio_capture/light/scanlight/post_delay");
 
-  d->pulse = _slider(_("Shutter pulse"), 0.01f, 0.5f, 0.01f, dt_conf_get_float("studio_capture/light/scanlight/pulse"), 2);
-  dt_bauhaus_slider_set_format(d->pulse, _(" s"));
-  gtk_widget_set_tooltip_text(d->pulse, _("How long the shutter release is held"));
-  g_signal_connect(G_OBJECT(d->pulse), "value-changed", G_CALLBACK(_timing_changed),
-                   (gpointer) "studio_capture/light/scanlight/pulse");
-  gtk_box_pack_start(GTK_BOX(d->capture), d->pulse, FALSE, FALSE, 0);
-
-  d->post_delay = _slider(_("After the shot"), 0.1f, 12.75f, 0.05f,
-                          dt_conf_get_float("studio_capture/light/scanlight/post_delay"), 2);
-  dt_bauhaus_slider_set_format(d->post_delay, _(" s"));
-  gtk_widget_set_tooltip_text(d->post_delay, _("From the end of the pulse to the next colour, for the camera to "
-                                               "take the picture and save it"));
-  g_signal_connect(G_OBJECT(d->post_delay), "value-changed", G_CALLBACK(_timing_changed),
-                   (gpointer) "studio_capture/light/scanlight/post_delay");
-  gtk_box_pack_start(GTK_BOX(d->capture), d->post_delay, FALSE, FALSE, 0);
-
-  d->keep_on = gtk_check_button_new_with_label(_("Keep the light on"));
-  gtk_widget_set_tooltip_text(d->keep_on, _("Light RGB, or white after W, IR, once a sequence ends, instead of "
-                                            "switching the LEDs off"));
-  gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(d->keep_on), dt_conf_get_bool("studio_capture/light/scanlight/keep_on"));
-  g_signal_connect(G_OBJECT(d->keep_on), "toggled", G_CALLBACK(_check_toggled),
-                   (gpointer) "studio_capture/light/scanlight/keep_on");
-  gtk_box_pack_start(GTK_BOX(d->capture), d->keep_on, FALSE, FALSE, 0);
-
-  d->focus = gtk_check_button_new_with_label(_("Send the focus signal"));
-  gtk_widget_set_tooltip_text(d->focus, _("Hold the shutter release half-pressed while the LEDs are on. Some cameras, "
-                                          "Nikon above all, need it to fire; a few others focus with it, even in "
-                                          "manual focus."));
-  gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(d->focus), dt_conf_get_bool("studio_capture/light/scanlight/focus"));
-  g_signal_connect(G_OBJECT(d->focus), "toggled", G_CALLBACK(_check_toggled), (gpointer) "studio_capture/light/scanlight/focus");
-  gtk_box_pack_start(GTK_BOX(d->capture), d->focus, FALSE, FALSE, 0);
-
-  d->merge = gtk_check_button_new_with_label(_("Merge the colours into one raw"));
-  gtk_widget_set_tooltip_text(d->merge, _("Once the red, green and blue shots of a frame are imported, merge them into "
-                                          "one raw, which is imported in turn with the session's styles. Needs the "
-                                          "Camera module, which says which files each shot made."));
-  gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(d->merge), dt_conf_get_bool("studio_capture/light/scanlight/merge"));
-  g_signal_connect(G_OBJECT(d->merge), "toggled", G_CALLBACK(_merge_toggled), d);
-  gtk_box_pack_start(GTK_BOX(d->capture), d->merge, FALSE, FALSE, 0);
-
-  d->merge_remove = gtk_check_button_new_with_label(_("Remove the shots once merged"));
-  gtk_widget_set_tooltip_text(d->merge_remove, _("Remove the red, green and blue shots of a merged frame from the "
-                                                 "library. Their files stay on disk."));
-  gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(d->merge_remove),
-                               dt_conf_get_bool("studio_capture/light/scanlight/merge_remove"));
-  g_signal_connect(G_OBJECT(d->merge_remove), "toggled", G_CALLBACK(_check_toggled),
-                   (gpointer) "studio_capture/light/scanlight/merge_remove");
-  gtk_box_pack_start(GTK_BOX(d->capture), d->merge_remove, FALSE, FALSE, 0);
+  d->keep_on = _check(d->capture, _("Keep the light on"),
+                      _("Light RGB, or white after W, IR, once a sequence ends, instead of switching the LEDs off"),
+                      "studio_capture/light/scanlight/keep_on");
+  d->focus = _check(d->capture, _("Send the focus signal"),
+                    _("Hold the shutter release half-pressed while the LEDs are on. Some cameras, Nikon above all, "
+                      "need it to fire; a few others focus with it, even in manual focus."),
+                    "studio_capture/light/scanlight/focus");
+  d->merge = _check(d->capture, _("Merge the colours into one raw"),
+                    _("Once the red, green and blue shots of a frame are imported, merge them into one raw, which is "
+                      "imported in turn with the session's styles. Needs the Camera module, which says which files "
+                      "each shot made."),
+                    "studio_capture/light/scanlight/merge");
+  // Connected after _check()'s handler, which stores the setting this reads.
+  g_signal_connect_swapped(G_OBJECT(d->merge), "toggled", G_CALLBACK(_update_labels), d);
+  d->merge_remove = _check(d->capture, _("Remove the shots once merged"),
+                           _("Remove the red, green and blue shots of a merged frame from the library. Their files "
+                             "stay on disk."),
+                           "studio_capture/light/scanlight/merge_remove");
 
   GtkWidget *sequence_rows[2] = { _row(), _row() };
   for(int k = 0; k < LIGHT_SEQUENCES; k++)
@@ -1284,7 +994,7 @@ static void *_gui_init(GtkWidget *page)
   gtk_box_pack_start(GTK_BOX(d->capture), shutter_row, FALSE, FALSE, 0);
 
   // Under the tabs: the progress of a sequence or of a normalization, whichever tab is up.
-  d->progress = _wrapping_label();
+  d->progress = _message_label();
   gtk_box_pack_start(GTK_BOX(d->controls), d->progress, FALSE, FALSE, 0);
 
   _feature_widget(d->level[DT_SCANLIGHT_WHITE]);
@@ -1336,7 +1046,7 @@ static void _gui_cleanup(void *data)
   dt_free(d->path);
   dt_free(d->problem);
   dt_free(d->hint);
-  g_free(d);
+  dt_free(d);
 }
 
 static void *_get_params(__attribute__((unused)) void *data, int *size)
