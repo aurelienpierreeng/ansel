@@ -1,14 +1,13 @@
 # Trichrome scans: the shots of a red, a green and a blue light
 
 *The merge was established on top of `07d60d0a53`, the LED correction on top of `afb170971c`, both
-2026-12-01.*
+2026-12-01; the window of the merges on top of `650f38e244`, 2026-12-10.*
 
 A film scanned under a light made of three narrow LEDs (red, green, blue) can be shot once with the
-three lit together, or three times with one lit at a time. **File > Merge trichrome shots** turns
+three lit together, or three times with one lit at a time. **File > Blend or merge images...** turns
 the second kind into raws: each frame's three shots become one DNG, `<first shot>-rgb.dng`, whose
-every photosite comes from the shot of its own colour. The work is the job
-`dt_control_merge_rgb()` (`control/jobs/control_jobs.c`); the window is
-`dt_gui_trichrome_merge_dialog()` (`gui/trichrome.c`).
+every photosite comes from the shot of its own colour. It is the **RGB trichrome** choice of that
+window; the work is the job `dt_control_merge_rgb()` (`control/jobs/control_jobs.c`).
 
 ## What makes it work
 
@@ -47,13 +46,13 @@ every photosite comes from the shot of its own colour. The work is the job
 
 ## Frames, order and the selection
 
-The job takes the selection as it is when **Launch** is clicked, in groups of three. A selection is
+The job takes the images selected when **Run** is clicked, in groups of three. A selection is
 kept in the order of its image ids, which is the order of import, so the job sorts the shots by
 capture time, then file name (which a camera counts up), then image id, before grouping: the
 three shots of a frame must be consecutive in that order, in any colour order. A frame that fails
 is skipped; the others are still written.
 
-With **Remove source files from collection**, the shots of each frame written leave the library
+With **Remove originals from the library**, the shots of each frame written leave the library
 (not the disk) at the end of the job, as one undo step (`_remove_images_from_library()`, shared
 with **Remove from library**). The shots of a frame that failed stay.
 
@@ -65,23 +64,35 @@ to `libansel.so` that imports three synthetic 16-bit Bayer DNGs and calls
 `dt_control_merge_rgb()` with the removal on: a folder without write permission and a second
 shot deleted after its import each raised their alert, and the shots stayed in the library.
 
-## The window
+Run on Xephyr, 2026-12-01, with six Nikon Z6 NEFs (two frames of three shots) on a fresh library:
+the job wrote both DNGs and the six shots left the collection. With `--disable-opencl` the second
+frame took 27 s against 2.6 s for the first: its exports waited for the first DNG's thumbnail,
+whose highlight reconstruction ran 23.4 s on the CPU (`-d perf`), since one pipe runs at a time.
 
-`DT_GUI_ALERT_TOOL` (`gui/alert.h`): a notice-like window, not modal and kept above the main window,
-so the selection can change while it is up; it differs from a NOTICE by its information icon only.
-It says how many images are selected and how many raws the merge would write, and **Launch** stays
-insensitive unless the selection is a non-empty multiple of three. It follows
-`DT_SIGNAL_SELECTION_CHANGED`, and closes on `DT_SIGNAL_VIEWMANAGER_VIEW_CHANGED`, since the merge
-acts on the lighttable's selection; the menu entry is sensitive in the lighttable only. The check
-box is kept in `ui_last/trichrome_merge_remove_sources`.
+## The window of the merges
 
-Exercised on Xephyr, 2026-12-01, with six Nikon Z6 NEFs (two frames of three shots) on a fresh
-library, the window driven by an `LD_PRELOAD` shim through the menu entry, `dt_selection_*()`, the
-check box and `gtk_button_clicked()` on **Launch**: **Launch** was insensitive with 0 and 4 images
-selected and sensitive with 6; the window closed on the click, the job wrote both DNGs, and the six
-shots left the collection. With `--disable-opencl` the second frame took 27 s against 2.6 s for
-the first: its exports waited for the first DNG's thumbnail, whose highlight reconstruction ran
-23.4 s on the CPU (`-d perf`), since one pipe runs at a time.
+**File > Blend or merge images...** (`dt_gui_merge_dialog()`, `gui/merge.c`) opens a window with
+two choices: **HDR**, the exposures of one scene into `<first image>-hdr.dng`
+(`dt_control_merge_hdr()`), and **RGB trichrome**. It is not modal: the selection can be changed
+while it is up, a label under the choices follows it and says what the chosen merge does and how
+many raws it would write, and the images merged are those selected when **Run** is clicked.
+**Run** is insensitive with no image selected, and for RGB trichrome unless they are a multiple of
+three. Leaving the lighttable closes the window. The choice and the **Remove originals from the
+library** box are kept in `ui_last/merge_trichrome` and `ui_last/merge_remove_sources`. The menu
+entry is sensitive in the lighttable only, as **Remove from library** is, since the merge can remove
+images.
+
+The removal holds for HDR as for RGB trichrome: only once the raw is written. An exposure that
+cannot be loaded stops the HDR merge with an alert, as does a raw that cannot be written, and a
+merge cancelled before its last exposure is read writes and removes nothing.
+
+Checked on top of `650f38e244`, 2026-12-10, on synthetic DNGs, by programs linked to
+`libansel.so`. The jobs without a GUI: an HDR merge with the removal on wrote its DNG and removed
+the three exposures; with it off they stayed; with an exposure deleted after its import, or a
+folder without write permission, an alert was raised and the three stayed. The window on a
+broadway display, driven from a timeout: the label and **Run** follow a selection changed while it
+is up, a second call opens no second window, **Cancel** changes neither the library nor the
+settings, and **Run** merges the images selected at that moment with the box as set.
 
 ## Correcting the mix of the three LEDs in one shot
 
