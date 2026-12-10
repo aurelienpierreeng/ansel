@@ -159,6 +159,7 @@ What it shows:
 - **Delete from the camera once copied**.
 - **Take a picture**. It is greyed out from the click until the camera answers, or for 60 s, so a
   second click cannot queue a second shot.
+- **Live view**, in a window of its own ([Live view](#live-view)).
 - The number of shots copied, and the name the last one was given.
 
 A line says when there is no folder to copy into. Another says when the import is stopped: shots are
@@ -166,6 +167,45 @@ copied anyway, and the survey offers to import them when it starts.
 
 The model opened is stored (`studio_capture/camera/model`). With several cameras on USB, that model is
 opened first.
+
+## Live view
+
+*Added on top of `63e1b0e036`, 2026-12-10. Used on the Nikon Z6 the same day. Its frame rate was not
+measured.*
+
+**The device layer.** `dt_gphoto_set_liveview()` only says whether frames are wanted. The thread that
+owns the camera does the rest:
+- It asks for a frame (`gp_camera_capture_preview()`) at most every 1/25 s, when the driver can
+  preview (`GP_OPERATION_CAPTURE_PREVIEW`) and no shot is being taken.
+- Between frames, it waits for events, as long as remains until the next frame is due. So a shot
+  fired from the camera or the light is still copied while live view runs.
+- The last frame is kept, as the JPEG the camera sent, with a serial. `dt_gphoto_get_preview()`
+  returns it, referenced, only when the serial moved.
+
+Five failed frames in a row stop live view, and `state.liveview_error` gives the reason. That is how
+a camera in a mode that forbids live view answers, every time.
+
+**Turning it off.** On the Z6, the camera's screen and sensor stay in live view after the last frame,
+until the `viewfinder` setting is cleared. So the thread clears it when frames are no longer wanted,
+and before it closes the camera. A driver without that setting stops by itself, and the failure is
+only logged (`[gphoto] live view off: …` under `-d control`). On the Z6, `PTP Property d1a2 changed,
+"Live View Status"` goes to `0` within a second of each `live view off: done`.
+
+**The module.** **Live view**, under **Take a picture**, opens a window kept above Ansel's, not modal,
+so shots can still be taken. Closing the window turns live view off. The button is hidden when the
+camera opened cannot preview. The module polls for a new frame every 20 ms.
+
+**Colour.** A live view JPEG carries no profile. Each frame is taken as sRGB and converted to the
+display profile with `dt_colorprofiles_rgba8_to_display_bgra8()`, as thumbnails are. The frame is the
+camera's own rendering, with its picture style and white balance: it does not show what the raw will
+give in Ansel.
+
+**Guides.** The window's guides button draws the guides with `dt_guides_draw_lines()`, over the frame
+only. Its popover is a second `dt_guides_popover()`, over the same settings as the guides button of
+the view it is in, Studio Capture: guide type and flip are stored per view
+(`guides/studio_capture/global/guide`), while colour and contrast (`darkroom/ui/overlay_*`) are
+shared by every view. Only the on/off state is the window's own
+(`studio_capture/camera/liveview_guides`).
 
 ## Measured on a Nikon Z6
 

@@ -22,24 +22,37 @@
     things and reads, every 200 ms, what it last stored; nothing is queued for the GUI thread to run
     later, so nothing can outlive the module. doc/camera-control.md has the design. */
 
+#include "colorprofiles/colorspaces.h"
 #include "common/gphoto.h"
 #include "common/conf.h"
 #include "common/folder_survey.h"
 #include "common/module_versioning.h"
 #include "control/user_message.h"
+#include "gui/application.h"
+#include "gui/guides.h"
 #include "gui/window_manager.h"
 #include "libs/lib.h"
 #include "libs/lib_api.h"
 #include "system/macros.h"
 #include "system/mem_alloc.h"
+#include "views/dev_toolbox.h"
 #include "widgets/bauhaus.h"
+#include "widgets/paint.h"
+#include "widgets/togglebutton.h"
 #include "widgets/widget_settings.h"
+#ifdef GDK_WINDOWING_QUARTZ
+#include "osx/osx.h"  // conditional-ok: dt_osx_disallow_fullscreen(), called only under the same test
+#endif
 
+#include <math.h>
 #include <string.h>
 
 DT_MODULE(1)
 
 #define CAMERA_POLL_MS 200
+// How often the live view window looks for a new frame: above the 25 a second the camera's thread
+// asks for, so none waits long.
+#define LIVEVIEW_POLL_MS 20
 
 typedef struct dt_lib_studio_camera_t
 {
@@ -50,7 +63,17 @@ typedef struct dt_lib_studio_camera_t
   GtkWidget *setting[DT_GPHOTO_SETTINGS];
   GtkWidget *delete_after;
   GtkWidget *capture;
+  GtkWidget *liveview;  // the toggle: its state is the window's, shown or hidden
   GtkWidget *progress;
+
+  // The live view window, made the first time it is asked for and hidden, not destroyed, when
+  // closed: it opens again where the user left it.
+  GtkWidget *liveview_window;
+  GtkWidget *liveview_area;
+  GtkWidget *grid;          // in the window's toolbar: guide lines over the frame, options on right click
+  cairo_surface_t *frame;   // the last frame decoded, in the display's profile
+  guint frame_serial;       // its preview_serial
+  guint liveview_poll;
 
   dt_gphoto_t *camera;
   dt_gphoto_state_t state;  // as last polled
@@ -106,6 +129,8 @@ static char *_describe_failure(const dt_gphoto_state_t *state)
 static void _disconnect(dt_lib_studio_camera_t *d)
 {
   if(IS_NULL_PTR(d->camera)) return;
+  // Its handler hides the window; the camera's thread turns the camera's live view off as it closes.
+  gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(d->liveview), FALSE);
   dt_gphoto_close(d->camera);
   d->camera = NULL;
   d->settings_shown = 0;
@@ -231,6 +256,8 @@ static void _update_sensitivity(dt_lib_studio_camera_t *d)
   gtk_widget_set_sensitive(d->controls, ready);
   gtk_widget_set_sensitive(d->capture, ready && d->state.can_capture && !d->state.capturing && folder && folder[0]);
   gtk_widget_set_visible(d->capture, !ready || d->state.can_capture);
+  gtk_widget_set_sensitive(d->liveview, ready && d->state.can_preview);
+  gtk_widget_set_visible(d->liveview, !ready || d->state.can_preview);
 }
 
 /** The camera could not be opened, or stopped answering: say why, and let the button go back. */
@@ -311,6 +338,225 @@ static void _capture_clicked(__attribute__((unused)) GtkButton *button, dt_lib_s
   _update_sensitivity(d);
 }
 
+/** Draw the last frame, as large as the window allows without cropping, or say why there is none. */
+static gboolean _liveview_draw(GtkWidget *widget, cairo_t *cr, dt_lib_studio_camera_t *d)
+{
+  const int width = gtk_widget_get_allocated_width(widget);
+  const int height = gtk_widget_get_allocated_height(widget);
+  cairo_set_source_rgb(cr, 0., 0., 0.);
+  cairo_paint(cr);
+
+  if(d->frame && d->state.liveview)
+  {
+    const int frame_width = cairo_image_surface_get_width(d->frame);
+    const int frame_height = cairo_image_surface_get_height(d->frame);
+    const double scale = fmin((double)width / frame_width, (double)height / frame_height);
+    const double left = 0.5 * (width - scale * frame_width);
+    const double top = 0.5 * (height - scale * frame_height);
+    cairo_save(cr);
+    cairo_translate(cr, left, top);
+    cairo_scale(cr, scale, scale);
+    cairo_set_source_surface(cr, d->frame, 0., 0.);
+    cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_GOOD);
+    cairo_paint(cr);
+    cairo_restore(cr);
+
+    // The guides the toolbar button's options choose, over the frame only.
+    if(dt_conf_get_bool("studio_capture/camera/liveview_guides"))
+      dt_guides_draw_lines(cr, left, top, scale * frame_width, scale * frame_height, 1.f);
+    return TRUE;
+  }
+
+  gchar *text = d->state.liveview_error[0]
+                    ? g_strdup_printf(_("No live view: %s"), d->state.liveview_error)
+                    : g_strdup(d->state.capturing ? _("Taking the picture…") : _("Waiting for the camera…"));
+  PangoLayout *layout = gtk_widget_create_pango_layout(widget, text);
+  pango_layout_set_width(layout, MAX(width - 40, 1) * PANGO_SCALE);
+  pango_layout_set_wrap(layout, PANGO_WRAP_WORD);
+  pango_layout_set_alignment(layout, PANGO_ALIGN_CENTER);
+  int text_width = 0, text_height = 0;
+  pango_layout_get_pixel_size(layout, &text_width, &text_height);
+  cairo_set_source_rgb(cr, 0.8, 0.8, 0.8);
+  cairo_move_to(cr, 20., 0.5 * (height - text_height));
+  pango_cairo_show_layout(cr, layout);
+  g_object_unref(layout);
+  dt_free(text);
+  return TRUE;
+}
+
+/** @return @p pixbuf, taken as sRGB, converted to the display's profile as an image surface, or NULL. */
+static cairo_surface_t *_frame_for_display(GdkPixbuf *pixbuf)
+{
+  const int width = gdk_pixbuf_get_width(pixbuf);
+  const int height = gdk_pixbuf_get_height(pixbuf);
+  const int channels = gdk_pixbuf_get_n_channels(pixbuf);
+  const int rowstride = gdk_pixbuf_get_rowstride(pixbuf);
+  if(gdk_pixbuf_get_bits_per_sample(pixbuf) != 8 || channels < 3) return NULL;
+
+  cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_RGB24, width, height);
+  if(cairo_surface_status(surface) != CAIRO_STATUS_SUCCESS || cairo_image_surface_get_stride(surface) != 4 * width)
+  {
+    cairo_surface_destroy(surface);
+    return NULL;
+  }
+  // Packed RGBA, as the conversion takes it.
+  uint8_t *rgba = g_malloc((size_t)width * height * 4);
+  const guchar *pixels = gdk_pixbuf_read_pixels(pixbuf);
+  for(int y = 0; y < height; y++)
+    for(int x = 0; x < width; x++)
+    {
+      const guchar *in = pixels + (size_t)y * rowstride + (size_t)x * channels;
+      uint8_t *out = rgba + ((size_t)y * width + x) * 4;
+      out[0] = in[0];
+      out[1] = in[1];
+      out[2] = in[2];
+      out[3] = 255;
+    }
+  cairo_surface_flush(surface);
+  // A live view frame carries no profile: the cameras measured send sRGB JPEGs.
+  dt_colorprofiles_rgba8_to_display_bgra8(rgba, cairo_image_surface_get_data(surface), width, height,
+                                          DT_COLORSPACE_SRGB);
+  cairo_surface_mark_dirty(surface);
+  dt_free(rgba);
+  return surface;
+}
+
+/** Decode the camera's newest frame, if there is one the window has not shown. */
+static gboolean _liveview_poll(gpointer user_data)
+{
+  dt_lib_studio_camera_t *d = (dt_lib_studio_camera_t *)user_data;
+  if(IS_NULL_PTR(d->camera))
+  {
+    d->liveview_poll = 0;
+    return G_SOURCE_REMOVE;
+  }
+  dt_gphoto_get_state(d->camera, &d->state);
+  if(d->state.preview_serial != d->frame_serial)
+  {
+    guint serial = 0;
+    GBytes *bytes = dt_gphoto_get_preview(d->camera, &serial);
+    if(bytes)
+    {
+      GdkPixbufLoader *loader = gdk_pixbuf_loader_new();
+      gsize size = 0;
+      const guchar *data = g_bytes_get_data(bytes, &size);
+      GError *error = NULL;
+      if(gdk_pixbuf_loader_write(loader, data, size, &error) && gdk_pixbuf_loader_close(loader, &error))
+      {
+        GdkPixbuf *pixbuf = gdk_pixbuf_loader_get_pixbuf(loader);
+        cairo_surface_t *frame = pixbuf ? _frame_for_display(pixbuf) : NULL;
+        if(frame)
+        {
+          if(d->frame) cairo_surface_destroy(d->frame);
+          d->frame = frame;
+        }
+        d->frame_serial = serial;
+      }
+      else
+      {
+        // A frame cut short, or in a format the loaders do not know: the next one may do.
+        dt_print(DT_DEBUG_CONTROL, "[studio camera] live view frame %u not decoded: %s\n", serial,
+                 error ? error->message : "no image");
+        gdk_pixbuf_loader_close(loader, NULL);
+        d->frame_serial = serial;
+      }
+      if(error) g_error_free(error);
+      g_object_unref(loader);
+      g_bytes_unref(bytes);
+    }
+  }
+  gtk_widget_queue_draw(d->liveview_area);
+  return G_SOURCE_CONTINUE;
+}
+
+/** Closing the window un-presses the button, whose handler hides it (doc/gtk-patterns.md, "A window a
+ * toggle button opens"). */
+static gboolean _liveview_delete(__attribute__((unused)) GtkWidget *window,
+                                 __attribute__((unused)) GdkEvent *event, dt_lib_studio_camera_t *d)
+{
+  gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(d->liveview), FALSE);
+  return TRUE;
+}
+
+static void _grid_toggled(GtkToggleButton *button, dt_lib_studio_camera_t *d)
+{
+  dt_conf_set_bool("studio_capture/camera/liveview_guides", gtk_toggle_button_get_active(button));
+  gtk_widget_queue_draw(d->liveview_area);
+}
+
+static void _guides_preshow(gpointer popover)
+{
+  dt_guides_update_popover_values(GTK_WIDGET(popover));
+}
+
+static void _liveview_window_new(dt_lib_studio_camera_t *d)
+{
+  GtkWidget *window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+  gtk_window_set_title(GTK_WINDOW(window), _("Live view"));
+  gtk_window_set_type_hint(GTK_WINDOW(window), GDK_WINDOW_TYPE_HINT_UTILITY);
+  gtk_window_set_modal(GTK_WINDOW(window), FALSE);
+  gtk_window_set_keep_above(GTK_WINDOW(window), TRUE);
+  gtk_window_set_transient_for(GTK_WINDOW(window), GTK_WINDOW(dt_gui_main_window()));
+  // A UTILITY window lands at the root origin unless it asks (doc/gtk-patterns.md).
+  gtk_window_set_position(GTK_WINDOW(window), GTK_WIN_POS_CENTER_ON_PARENT);
+  // The Z6's frames are 3:2.
+  gtk_window_set_default_size(GTK_WINDOW(window), DT_PIXEL_APPLY_DPI(640), DT_PIXEL_APPLY_DPI(427));
+#ifdef GDK_WINDOWING_QUARTZ
+  dt_osx_disallow_fullscreen(window);
+#endif
+
+  d->liveview_area = gtk_drawing_area_new();
+  gtk_widget_set_size_request(d->liveview_area, DT_PIXEL_APPLY_DPI(160), DT_PIXEL_APPLY_DPI(107));
+  g_signal_connect(G_OBJECT(d->liveview_area), "draw", G_CALLBACK(_liveview_draw), d);
+
+  // The toolbar, under the frame.
+  GtkWidget *toolbar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, DT_GUI_BOX_SPACING);
+  d->grid = dtgtk_togglebutton_new(dtgtk_cairo_paint_grid, 0, NULL);
+  gtk_widget_set_tooltip_text(d->grid, _("Toggle guide lines\nright click for guides options"));
+  gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(d->grid), dt_conf_get_bool("studio_capture/camera/liveview_guides"));
+  g_signal_connect(G_OBJECT(d->grid), "toggled", G_CALLBACK(_grid_toggled), d);
+  // The same options as the toolbox's guides button, and the same settings: only the toggle is
+  // this window's own. The popover goes with the button.
+  GtkWidget *guides = dt_guides_popover(d->grid);
+  dt_dev_toolbox_connect_popover(d->grid, guides);
+  dt_dev_toolbox_popover_set_preshow(guides, _guides_preshow, guides);
+  g_signal_connect_swapped(G_OBJECT(guides), "closed", G_CALLBACK(gtk_widget_queue_draw), d->liveview_area);
+  gtk_box_pack_end(GTK_BOX(toolbar), d->grid, FALSE, FALSE, 0);
+
+  GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+  gtk_box_pack_start(GTK_BOX(box), d->liveview_area, TRUE, TRUE, 0);
+  gtk_box_pack_start(GTK_BOX(box), toolbar, FALSE, FALSE, 0);
+  gtk_container_add(GTK_CONTAINER(window), box);
+  g_signal_connect(G_OBJECT(window), "delete-event", G_CALLBACK(_liveview_delete), d);
+  d->liveview_window = window;
+}
+
+static void _liveview_toggled(GtkToggleButton *button, dt_lib_studio_camera_t *d)
+{
+  const gboolean on = gtk_toggle_button_get_active(button) && d->camera;
+  if(on == (d->liveview_window && gtk_widget_get_visible(d->liveview_window))) return;
+  if(d->camera) dt_gphoto_set_liveview(d->camera, on);
+
+  if(on)
+  {
+    if(IS_NULL_PTR(d->liveview_window)) _liveview_window_new(d);
+    g_clear_pointer(&d->frame, cairo_surface_destroy);
+    d->frame_serial = d->state.preview_serial;
+    gchar *title = g_strdup_printf(_("Live view: %s"), d->state.model);
+    gtk_window_set_title(GTK_WINDOW(d->liveview_window), title);
+    dt_free(title);
+    gtk_widget_show_all(d->liveview_window);
+    if(!d->liveview_poll) d->liveview_poll = g_timeout_add(LIVEVIEW_POLL_MS, _liveview_poll, d);
+  }
+  else
+  {
+    if(d->liveview_poll) g_source_remove(d->liveview_poll);
+    d->liveview_poll = 0;
+    if(d->liveview_window) gtk_widget_hide(d->liveview_window);
+    g_clear_pointer(&d->frame, cairo_surface_destroy);
+  }
+}
+
 static GtkWidget *_wrapping_label(void)
 {
   GtkWidget *label = gtk_label_new("");
@@ -381,6 +627,12 @@ void gui_init(dt_lib_module_t *self)
   g_signal_connect(G_OBJECT(d->capture), "clicked", G_CALLBACK(_capture_clicked), d);
   gtk_box_pack_start(GTK_BOX(d->controls), d->capture, FALSE, FALSE, 0);
 
+  d->liveview = gtk_toggle_button_new_with_label(_("Live view"));
+  gtk_widget_set_tooltip_text(d->liveview, _("Show what the camera sees in a window kept above Ansel's. "
+                                             "Shots can be taken while it is open."));
+  g_signal_connect(G_OBJECT(d->liveview), "toggled", G_CALLBACK(_liveview_toggled), d);
+  gtk_box_pack_start(GTK_BOX(d->controls), d->liveview, FALSE, FALSE, 0);
+
   d->progress = _wrapping_label();
   gtk_box_pack_start(GTK_BOX(d->controls), d->progress, FALSE, FALSE, 0);
 
@@ -403,6 +655,9 @@ void gui_cleanup(dt_lib_module_t *self)
   dt_lib_studio_camera_t *d = (dt_lib_studio_camera_t *)self->data;
   if(d->poll) g_source_remove(d->poll);
   _disconnect(d);
+  if(d->liveview_poll) g_source_remove(d->liveview_poll);
+  if(d->liveview_window) gtk_widget_destroy(d->liveview_window);
+  g_clear_pointer(&d->frame, cairo_surface_destroy);
   dt_free(d->problem);
   g_free(self->data);
   self->data = NULL;

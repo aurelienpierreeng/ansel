@@ -1437,7 +1437,7 @@ static void _view_darkroom_filmstrip_activate_callback(gpointer instance, int32_
 
 static void _guides_popover_preshow(gpointer user_data)
 {
-  dt_guides_update_popover_values();
+  dt_guides_update_popover_values(GTK_WIDGET(user_data));
 }
 
 static void _autoset_popover_preshow(gpointer user_data)
@@ -2026,12 +2026,12 @@ void gui_init(dt_view_t *self)
     vm->guides_toggle = dtgtk_togglebutton_new(dtgtk_cairo_paint_grid, 0, NULL);
     gtk_widget_set_tooltip_text(vm->guides_toggle,
                                 _("toggle guide lines\nright click for guides options"));
-    vm->guides_popover = dt_guides_popover(self, vm->guides_toggle);
+    vm->guides_popover = dt_guides_popover(vm->guides_toggle);
     g_object_ref(vm->guides_popover);
     g_signal_connect(G_OBJECT(vm->guides_toggle), "clicked",
                      G_CALLBACK(_guides_quickbutton_clicked), dev);
     dt_dev_toolbox_connect_popover(vm->guides_toggle, vm->guides_popover);
-    dt_dev_toolbox_popover_set_preshow(vm->guides_popover, _guides_popover_preshow, NULL);
+    dt_dev_toolbox_popover_set_preshow(vm->guides_popover, _guides_popover_preshow, vm->guides_popover);
     g_object_set_data(G_OBJECT(vm->guides_toggle), DT_DEV_TOOLBOX_POPOVER_KEY,
                       vm->guides_popover);
     dt_view_manager_module_toolbox_add(vm, vm->guides_toggle,
