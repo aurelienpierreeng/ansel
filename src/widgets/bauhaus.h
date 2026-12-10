@@ -269,6 +269,15 @@ struct dt_bauhaus_t
   // flag set on button press indicating that popup should be hidden in button release handler
   gboolean hiding;
 
+  // A combobox list taller than the screen is shown in a popup the height of the screen's work area,
+  // scrolled by popup_scroll pixels; both 0 when the whole list fits.
+  float popup_view_height;
+  float popup_scroll;
+  // Such a list has an arrow at the top while there are entries above, one at the bottom while
+  // there are entries below: -1 or +1 while the pointer is on one, which scrolls the list.
+  int popup_arrow;
+  guint popup_arrow_timer;
+
   // appearance relevant stuff:
   // sizes and fonts:
   float line_height;                     // height of a line of text
