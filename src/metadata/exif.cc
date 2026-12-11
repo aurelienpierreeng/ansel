@@ -2014,7 +2014,8 @@ int dt_exif_read(dt_image_t *img, const char *path)
   }
 }
 
-int dt_exif_write_blob(uint8_t *blob, uint32_t size, const char *path, const int compressed)
+int dt_exif_write_blob(uint8_t *blob, uint32_t size, const char *path, const int compressed,
+                       const uint8_t *thumbnail, const size_t thumbnail_len)
 {
   try
   {
@@ -2023,7 +2024,7 @@ int dt_exif_write_blob(uint8_t *blob, uint32_t size, const char *path, const int
     image->readMetadata();
     Exiv2::ExifData &imgExifData = image->exifData();
     Exiv2::ExifData blobExifData;
-    Exiv2::ExifParser::decode(blobExifData, blob, size);
+    if(!IS_NULL_PTR(blob)) Exiv2::ExifParser::decode(blobExifData, blob, size);
     Exiv2::ExifData::const_iterator end = blobExifData.end();
     Exiv2::ExifData::iterator it;
     for(Exiv2::ExifData::const_iterator i = blobExifData.begin(); i != end; ++i)
@@ -2058,6 +2059,14 @@ int dt_exif_write_blob(uint8_t *blob, uint32_t size, const char *path, const int
       };
       static const guint n_keys = G_N_ELEMENTS(keys);
       dt_remove_exif_keys(imgExifData, keys, n_keys);
+    }
+
+    // The source's thumbnail, removed above, shows the source; a new one shows the file written.
+    if(!IS_NULL_PTR(thumbnail))
+    {
+      // IFD1, marked as a reduced image so that no raw decoder takes it for the raw data
+      Exiv2::ExifThumb(imgExifData).setJpegThumbnail(thumbnail, thumbnail_len);
+      imgExifData["Exif.Thumbnail.NewSubfileType"] = uint32_t(1);
     }
 
     imgExifData.sortByTag();

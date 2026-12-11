@@ -65,3 +65,17 @@ with the rest of the source's raw encoding: a DNG source's WhiteLevel of 65535 o
 samples renders black. A NEF holds its black level in its maker note, which readers of the merged
 DNG ignore. Measured on top of `8e55ca75b2`, 2026-12-10, on 16-bit DNG sources: both merges wrote
 WhiteLevel 65535 and `ansel-cli` rendered them black; without those tags they write 1.
+
+**It carries a preview of its own.** The source's Exif blob brings no usable one:
+`dt_exif_write_blob()` removes `Exif.Thumbnail`, and a makernote's preview points into the source
+file (Exiv2 lists no preview in a merged DNG written without one). `dt_imageio_write_dng()` embeds
+a JPEG of at most 1024 px on its long edge as IFD1, `NewSubfileType` 1, through
+`dt_exif_write_blob()`. Each of its pixels averages each colour over whole periods
+of the pattern, then goes through the white balance and the colour matrix the DNG declares, to
+sRGB: it shows what a reader of the file sees, a negative for a negative. rawspeed drops that IFD
+(JPEG compression, reduced image) and reads IFD0. The import window decodes a file without a
+preview only if the decoder gives RGBA floats (`dt_import_get_thumbnail()`): a raw DNG gives one
+float a photosite. Measured on top of `fa05130dcf`, 2026-12-11, rewriting the 6064×4040 mosaic of a
+merged DNG through `dt_imageio_write_dng()`: a 1010×673 JPEG of 117,022 bytes, returned by
+`dt_exif_get_thumbnail()`, and `ansel-rs-identify` reads the same float sum (10,495,337.398170)
+from the new file as from the old.

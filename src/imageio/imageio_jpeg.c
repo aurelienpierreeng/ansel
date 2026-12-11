@@ -16,6 +16,7 @@
     Copyright (C) 2021 Miloš Komarčević.
     Copyright (C) 2022 Martin Bařinka.
     Copyright (C) 2023-2024 Alynx Zhou.
+    Copyright (C) 2026 Guillaume Stutin.
     
     darktable is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -43,6 +44,7 @@
 #include "develop/imageop.h"         // for IOP_CS_RGB
 #include <glib/gstdio.h>
 #include <setjmp.h>
+#include <jerror.h>
 #include "imageio/imageio_profile.h"
 
 // error functions
@@ -60,19 +62,6 @@ static void dt_imageio_jpeg_error_exit(j_common_ptr cinfo)
   dt_imageio_jpeg_error_ptr myerr = (dt_imageio_jpeg_error_ptr)cinfo->err;
   (*cinfo->err->output_message)(cinfo);
   longjmp(myerr->setjmp_buffer, 1);
-}
-
-// destination functions
-static void dt_imageio_jpeg_init_destination(j_compress_ptr cinfo)
-{
-}
-static boolean dt_imageio_jpeg_empty_output_buffer(j_compress_ptr cinfo)
-{
-  fprintf(stderr, "[imageio_jpeg] output buffer full!\n");
-  return FALSE;
-}
-static void dt_imageio_jpeg_term_destination(j_compress_ptr cinfo)
-{
 }
 
 // source functions
@@ -281,50 +270,87 @@ int dt_imageio_jpeg_decompress(dt_imageio_jpeg_t *jpg, uint8_t *out)
   return 0;
 }
 
-// TODO: find out why this function is not used anymore. Where do we compress ???
-int dt_imageio_jpeg_compress(const uint8_t *in, uint8_t *out, const int width, const int height,
-                             const int quality)
+/* A destination that grows as the JPEG is written: its size is not known before. */
+typedef struct dt_imageio_jpeg_growing_dest_t
+{
+  struct jpeg_destination_mgr pub;
+  JOCTET *buffer;
+  size_t size;
+} dt_imageio_jpeg_growing_dest_t;
+
+static void _growing_dest_init(j_compress_ptr cinfo)
+{
+}
+
+// libjpeg calls it once the whole buffer is full, whatever free_in_buffer says
+static boolean _growing_dest_empty(j_compress_ptr cinfo)
+{
+  dt_imageio_jpeg_growing_dest_t *dest = (dt_imageio_jpeg_growing_dest_t *)cinfo->dest;
+  const size_t used = dest->size;
+  JOCTET *grown = g_try_realloc(dest->buffer, 2 * dest->size);
+  if(IS_NULL_PTR(grown))
+  {
+    cinfo->err->msg_code = JERR_OUT_OF_MEMORY;
+    (*cinfo->err->error_exit)((j_common_ptr)cinfo);
+  }
+  dest->buffer = grown;
+  dest->size = 2 * dest->size;
+  dest->pub.next_output_byte = grown + used;
+  dest->pub.free_in_buffer = dest->size - used;
+  return TRUE;
+}
+
+static void _growing_dest_term(j_compress_ptr cinfo)
+{
+}
+
+uint8_t *dt_imageio_jpeg_compress(const uint8_t *in, const int width, const int height, const int quality,
+                                  size_t *length)
 {
   struct dt_imageio_jpeg_error_mgr jerr;
-  dt_imageio_jpeg_t jpg;
-  jpg.dest.init_destination = dt_imageio_jpeg_init_destination;
-  jpg.dest.empty_output_buffer = dt_imageio_jpeg_empty_output_buffer;
-  jpg.dest.term_destination = dt_imageio_jpeg_term_destination;
-  jpg.dest.next_output_byte = (JOCTET *)out;
-  jpg.dest.free_in_buffer = sizeof(uint8_t) * 4 * width * height;
+  struct jpeg_compress_struct cinfo;
+  dt_imageio_jpeg_growing_dest_t dest = { 0 };
+  dest.size = MAX((size_t)4096, (size_t)width * height);
+  dest.buffer = g_try_malloc(dest.size);
+  if(IS_NULL_PTR(dest.buffer)) return NULL;
+  dest.pub.init_destination = _growing_dest_init;
+  dest.pub.empty_output_buffer = _growing_dest_empty;
+  dest.pub.term_destination = _growing_dest_term;
+  dest.pub.next_output_byte = dest.buffer;
+  dest.pub.free_in_buffer = dest.size;
 
-  jpg.cinfo.err = jpeg_std_error(&jerr.pub);
+  cinfo.err = jpeg_std_error(&jerr.pub);
   jerr.pub.error_exit = dt_imageio_jpeg_error_exit;
   if(setjmp(jerr.setjmp_buffer))
   {
-    jpeg_destroy_compress(&(jpg.cinfo));
-    return 1;
+    jpeg_destroy_compress(&cinfo);
+    dt_free(dest.buffer);
+    return NULL;
   }
-  jpeg_create_compress(&(jpg.cinfo));
-  jpg.cinfo.dest = &(jpg.dest);
+  jpeg_create_compress(&cinfo);
+  cinfo.dest = &dest.pub;
 
-  jpg.cinfo.image_width = width;
-  jpg.cinfo.image_height = height;
-  jpg.cinfo.input_components = 3;
-  jpg.cinfo.in_color_space = JCS_RGB;
-  jpeg_set_defaults(&(jpg.cinfo));
-  jpeg_set_quality(&(jpg.cinfo), quality, TRUE);
-  if(quality > 90) jpg.cinfo.comp_info[0].v_samp_factor = 1;
-  if(quality > 92) jpg.cinfo.comp_info[0].h_samp_factor = 1;
-  jpeg_start_compress(&(jpg.cinfo), TRUE);
-  JSAMPARRAY row = (*jpg.cinfo.mem->alloc_sarray)((j_common_ptr)&jpg.cinfo, JPOOL_IMAGE,
-                                                  (JDIMENSION)(3 * width), 1);
-  const uint8_t *buf;
-  while(jpg.cinfo.next_scanline < jpg.cinfo.image_height)
+  cinfo.image_width = width;
+  cinfo.image_height = height;
+  cinfo.input_components = 3;
+  cinfo.in_color_space = JCS_RGB;
+  jpeg_set_defaults(&cinfo);
+  jpeg_set_quality(&cinfo, quality, TRUE);
+  if(quality > 90) cinfo.comp_info[0].v_samp_factor = 1;
+  if(quality > 92) cinfo.comp_info[0].h_samp_factor = 1;
+  jpeg_start_compress(&cinfo, TRUE);
+  JSAMPARRAY row = (*cinfo.mem->alloc_sarray)((j_common_ptr)&cinfo, JPOOL_IMAGE, (JDIMENSION)(3 * width), 1);
+  while(cinfo.next_scanline < cinfo.image_height)
   {
-    buf = in + jpg.cinfo.next_scanline * jpg.cinfo.image_width * 4;
+    const uint8_t *buf = in + (size_t)cinfo.next_scanline * cinfo.image_width * 4;
     for(int i = 0; i < width; i++)
       for(int k = 0; k < 3; k++) row[0][3 * i + k] = buf[4 * i + k];
-    jpeg_write_scanlines(&(jpg.cinfo), row, 1);
+    jpeg_write_scanlines(&cinfo, row, 1);
   }
-  jpeg_finish_compress(&(jpg.cinfo));
-  jpeg_destroy_compress(&(jpg.cinfo));
-  return sizeof(uint8_t) * 4 * width * height - jpg.dest.free_in_buffer;
+  jpeg_finish_compress(&cinfo);
+  jpeg_destroy_compress(&cinfo);
+  *length = dest.size - dest.pub.free_in_buffer;
+  return dest.buffer;
 }
 
 

@@ -15,6 +15,7 @@
     Copyright (C) 2020-2021 Hubert Kowalski.
     Copyright (C) 2020, 2022 Miloš Komarčević.
     Copyright (C) 2022 Martin Bařinka.
+    Copyright (C) 2026 Guillaume Stutin.
     
     darktable is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -517,7 +518,7 @@ int write_image(dt_imageio_module_data_t *j2k_tmp, const char *filename, const v
   opj_destroy_codec(ccodec);
 
   /* add exif data blob. seems to not work for j2k files :( */
-  if(exif && j2k->format == JP2_CFMT) rc = dt_exif_write_blob(exif, exif_len, filename, 1);
+  if(exif && j2k->format == JP2_CFMT) rc = dt_exif_write_blob(exif, exif_len, filename, 1, NULL, 0);
 
   /* free image data */
   opj_image_destroy(image);
