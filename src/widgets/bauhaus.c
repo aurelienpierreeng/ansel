@@ -336,7 +336,7 @@ static void _combobox_popup_scroll_to(struct dt_bauhaus_widget_t *w, const doubl
 /** @brief Scroll the popup's list so that entry @p index is in view, if it is not. */
 static void _combobox_popup_show_entry(struct dt_bauhaus_widget_t *w, const int index)
 {
-  dt_bauhaus_t *bh = w->bauhaus;
+  const dt_bauhaus_t *bh = w->bauhaus;
   if(bh->popup_view_height <= 0.f || index < 0 || index >= w->data.combobox.entries->len) return;
   // Clear of the arrows, which cover the first and the last row in view.
   const double arrow = _bh_get_row_height(w);
@@ -1008,7 +1008,8 @@ static gboolean dt_bauhaus_popup_scroll(GtkWidget *widget, GdkEventScroll *event
   // value changes only on a click, so reaching an entry out of view does not set every one on the way.
   if(w->type == DT_BAUHAUS_COMBOBOX && bh->popup_view_height > 0.f)
   {
-    int delta_x = 0, delta_y = 0;
+    int delta_x = 0;
+    int delta_y = 0;
     if(dt_gui_get_scroll_unit_deltas(event, &delta_x, &delta_y) && delta_y != 0)
     {
       _combobox_popup_scroll_to(w, bh->popup_scroll + 3. * delta_y * _bh_get_row_height(w));

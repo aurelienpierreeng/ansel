@@ -83,18 +83,22 @@ static dt_light_balance_outcome_t _balance_offset(const double gain[3], const do
                                                   int *rounds)
 {
   dt_light_balance_t shot = *start;
-  dt_light_balance_round_t now = { 0 }, before = { 0 };
+  dt_light_balance_round_t now = { 0 };
+  dt_light_balance_round_t before = { 0 };
   dt_light_balance_outcome_t outcome = DT_LIGHT_BALANCE_AGAIN;
-  for(*rounds = 0; *rounds < 16 && outcome == DT_LIGHT_BALANCE_AGAIN; (*rounds)++)
+  int n = 0;
+  while(n < 16 && outcome == DT_LIGHT_BALANCE_AGAIN)
   {
     before = now;
     now.shot = shot;
     _shoot_offset(gain, offset, &shot, now.signal, now.clipped);
     double expected = 0.;
     dt_light_balance_t next;
-    outcome = dt_light_balance_next(&now, *rounds ? &before : NULL, NULL, _speeds, SPEEDS, &next, &expected);
+    outcome = dt_light_balance_next(&now, n ? &before : NULL, NULL, _speeds, SPEEDS, &next, &expected);
     if(outcome != DT_LIGHT_BALANCE_TOO_BRIGHT) shot = next;
+    n++;
   }
+  *rounds = n;
   *end = shot;
   return outcome;
 }

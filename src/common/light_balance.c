@@ -90,11 +90,13 @@ static double _offset(const dt_light_balance_round_t *now, const dt_light_balanc
 {
   *known = FALSE;
   if(!before || now->clipped[c] || before->clipped[c]) return prior;
-  const double ln = now->shot.levels[c], lb = before->shot.levels[c];
+  const double ln = now->shot.levels[c];
+  const double lb = before->shot.levels[c];
   if(now->signal[c] < BALANCE_OFFSET_SIGNAL || before->signal[c] < BALANCE_OFFSET_SIGNAL
      || fabs(ln - lb) < BALANCE_OFFSET_SPAN * fmax(ln, lb))
     return prior;
-  const double sn = now->signal[c] / now->shot.seconds, sb = before->signal[c] / before->shot.seconds;
+  const double sn = now->signal[c] / now->shot.seconds;
+  const double sb = before->signal[c] / before->shot.seconds;
   // sn = a (ln + k) and sb = a (lb + k)
   const double k = (sb * ln - sn * lb) / (sn - sb);
   if(!isfinite(k) || (sn - sb) * (ln - lb) <= 0.) return prior;
@@ -139,7 +141,8 @@ dt_light_balance_outcome_t dt_light_balance_next(const dt_light_balance_round_t 
 
   // The signal per second each colour gives per level plus its offset, and at full power; the weakest
   // stays at full power and sets the exposure, and the others are lowered to give what it gives.
-  double offset[3], gain[3];
+  double offset[3];
+  double gain[3];
   gboolean known[3];
   double full = INFINITY;
   for(int c = 0; c < 3; c++)

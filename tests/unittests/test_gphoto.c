@@ -45,6 +45,7 @@ static void _assert_shutter(const char *value, const char *expected)
 
 static void _a_speed_below_a_second_is_a_fraction(void **state)
 {
+  (void)state;
   _assert_shutter("1/8000", "1/8000 s");
   _assert_shutter("1/250", "1/250 s");
   // Nikon's shutterspeed2 names 1/2.5 s, 1/1.6 s and 1/1.3 s by their tenths.
@@ -55,6 +56,7 @@ static void _a_speed_below_a_second_is_a_fraction(void **state)
 
 static void _a_speed_from_a_second_is_in_seconds(void **state)
 {
+  (void)state;
   _assert_shutter("1", "1 s");
   _assert_shutter("13/10", "1.3 s");
   _assert_shutter("25/10", "2.5 s");
@@ -65,6 +67,7 @@ static void _a_speed_from_a_second_is_in_seconds(void **state)
 
 static void _rounded_seconds_go_back_to_the_nominal_speed(void **state)
 {
+  (void)state;
   // Nikon's shutterspeed, in the locale's decimals: 1/8000 is 0,0001s, 1/30 is 0,0333s.
   _assert_shutter("0,0001s", "1/8000 s");
   _assert_shutter("0,0003s", "1/3200 s");
@@ -75,6 +78,7 @@ static void _rounded_seconds_go_back_to_the_nominal_speed(void **state)
 
 static void _a_name_that_is_no_duration_is_kept(void **state)
 {
+  (void)state;
   _assert_shutter("Bulb", "Bulb");
   _assert_shutter("Time", "Time");
   _assert_shutter("x 200", "x 200");
@@ -93,6 +97,7 @@ static void _assert_zoom(const char *const *choices, const char *value, const in
 
 static void _zoom_steps_go_from_the_whole_frame_to_the_narrowest_area(void **state)
 {
+  (void)state;
   // The Z6's liveviewzoomarea, as gphoto2 --get-config listed it on 2026-12-10.
   const char *const z6[] = { "0", "512", "1024", "2048", NULL };
   _assert_zoom(z6, "0", 1, "2048");
@@ -106,6 +111,7 @@ static void _zoom_steps_go_from_the_whole_frame_to_the_narrowest_area(void **sta
 
 static void _zoom_steps_need_choices_they_can_order(void **state)
 {
+  (void)state;
   const char *const words[] = { "3x", "5x", "7x", NULL };
   _assert_zoom(words, "3x", 1, NULL);
   const char *const z6[] = { "0", "512", "1024", "2048", NULL };

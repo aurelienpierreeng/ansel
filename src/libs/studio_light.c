@@ -125,7 +125,7 @@ void gui_init(dt_lib_module_t *self)
 void view_enter(struct dt_lib_module_t *self, __attribute__((unused)) struct dt_view_t *old_view,
                 __attribute__((unused)) struct dt_view_t *new_view)
 {
-  dt_lib_studio_light_t *d = (dt_lib_studio_light_t *)self->data;
+  const dt_lib_studio_light_t *d = (const dt_lib_studio_light_t *)self->data;
   _devices[d->current]->view_enter(d->data[d->current]);
 }
 
@@ -133,7 +133,7 @@ void gui_cleanup(dt_lib_module_t *self)
 {
   // Leaving the view at quit cleans up first, then dt_lib_cleanup() calls again.
   if(IS_NULL_PTR(self->data)) return;
-  dt_lib_studio_light_t *d = (dt_lib_studio_light_t *)self->data;
+  const dt_lib_studio_light_t *d = (const dt_lib_studio_light_t *)self->data;
   for(int k = 0; k < LIGHT_DEVICES; k++) _devices[k]->gui_cleanup(d->data[k]);
   dt_free(self->data);
 }
@@ -142,7 +142,7 @@ void gui_cleanup(dt_lib_module_t *self)
  * chooses that kind. */
 void *get_params(dt_lib_module_t *self, int *size)
 {
-  dt_lib_studio_light_t *d = (dt_lib_studio_light_t *)self->data;
+  const dt_lib_studio_light_t *d = (const dt_lib_studio_light_t *)self->data;
   const dt_lib_light_device_t *device = _devices[d->current];
   int device_size = 0;
   void *device_params = device->get_params(d->data[d->current], &device_size);

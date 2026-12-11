@@ -252,7 +252,7 @@ static uint8_t _level_of_ev(const float ev)
 }
 
 /** The level of a channel as the sliders set it: infrared has none, the web app sends it full. */
-static uint8_t _level(dt_lib_scanlight_t *d, const int channel)
+static uint8_t _level(const dt_lib_scanlight_t *d, const int channel)
 {
   if(channel == DT_SCANLIGHT_IR) return 255;
   return _level_of_ev(dt_bauhaus_slider_get(d->level[channel]));
@@ -1060,7 +1060,7 @@ static void *_get_params(__attribute__((unused)) void *data, int *size)
 static int _set_params(void *data, const void *params, int size)
 {
   if(size != (int)sizeof(dt_lib_scanlight_params_t)) return 1;
-  dt_lib_scanlight_t *d = (dt_lib_scanlight_t *)data;
+  const dt_lib_scanlight_t *d = (const dt_lib_scanlight_t *)data;
   dt_lib_scanlight_params_t p;
   memcpy(&p, params, sizeof(p));
   // The sliders' own callbacks store the levels and relight what is lit.
