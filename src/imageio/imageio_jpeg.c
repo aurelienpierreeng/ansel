@@ -276,10 +276,14 @@ typedef struct dt_imageio_jpeg_growing_dest_t
   struct jpeg_destination_mgr pub;
   JOCTET *buffer;
   size_t size;
+  size_t length; // of the JPEG, once written
 } dt_imageio_jpeg_growing_dest_t;
 
 static void _growing_dest_init(j_compress_ptr cinfo)
 {
+  dt_imageio_jpeg_growing_dest_t *dest = (dt_imageio_jpeg_growing_dest_t *)cinfo->dest;
+  dest->pub.next_output_byte = dest->buffer;
+  dest->pub.free_in_buffer = dest->size;
 }
 
 // libjpeg calls it once the whole buffer is full, whatever free_in_buffer says
@@ -302,6 +306,8 @@ static boolean _growing_dest_empty(j_compress_ptr cinfo)
 
 static void _growing_dest_term(j_compress_ptr cinfo)
 {
+  dt_imageio_jpeg_growing_dest_t *dest = (dt_imageio_jpeg_growing_dest_t *)cinfo->dest;
+  dest->length = dest->size - dest->pub.free_in_buffer;
 }
 
 uint8_t *dt_imageio_jpeg_compress(const uint8_t *in, const int width, const int height, const int quality,
@@ -316,8 +322,6 @@ uint8_t *dt_imageio_jpeg_compress(const uint8_t *in, const int width, const int 
   dest.pub.init_destination = _growing_dest_init;
   dest.pub.empty_output_buffer = _growing_dest_empty;
   dest.pub.term_destination = _growing_dest_term;
-  dest.pub.next_output_byte = dest.buffer;
-  dest.pub.free_in_buffer = dest.size;
 
   cinfo.err = jpeg_std_error(&jerr.pub);
   jerr.pub.error_exit = dt_imageio_jpeg_error_exit;
@@ -349,7 +353,7 @@ uint8_t *dt_imageio_jpeg_compress(const uint8_t *in, const int width, const int 
   }
   jpeg_finish_compress(&cinfo);
   jpeg_destroy_compress(&cinfo);
-  *length = dest.size - dest.pub.free_in_buffer;
+  *length = dest.length;
   return dest.buffer;
 }
 

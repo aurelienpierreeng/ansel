@@ -76,6 +76,6 @@ sRGB: it shows what a reader of the file sees, a negative for a negative. rawspe
 (JPEG compression, reduced image) and reads IFD0. The import window decodes a file without a
 preview only if the decoder gives RGBA floats (`dt_import_get_thumbnail()`): a raw DNG gives one
 float a photosite. Measured on top of `fa05130dcf`, 2026-12-11, rewriting the 6064×4040 mosaic of a
-merged DNG through `dt_imageio_write_dng()`: a 1010×673 JPEG of 117,022 bytes, returned by
+merged DNG through `dt_imageio_write_dng()`: a 1010×673 JPEG of 117,051 bytes, returned by
 `dt_exif_get_thumbnail()`, and `ansel-rs-identify` reads the same float sum (10,495,337.398170)
 from the new file as from the old.
