@@ -1,6 +1,7 @@
 /*
     This file is part of the Ansel project.
     Copyright (C) 2025 Aurélien PIERRE.
+    Copyright (C) 2026 Roland Sahli.
     
     Ansel is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -19,6 +20,12 @@
 #ifndef DT_GUI_DTGTK_PREVIEW_WINDOW_H
 #define DT_GUI_DTGTK_PREVIEW_WINDOW_H
 
+#include <stdint.h>
+
+/**
+ * @brief Open a preview window for an image.
+ * @param imgid Database ID of the image to preview.
+ */
 void dt_preview_window_spawn(const int32_t imgid);
 
 #endif // DT_GUI_DTGTK_PREVIEW_WINDOW_H

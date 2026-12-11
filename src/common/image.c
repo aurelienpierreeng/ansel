@@ -56,6 +56,7 @@
   Copyright (C) 2022 Victor Forsiuk.
   Copyright (C) 2023 Ricky Moon.
   Copyright (C) 2024-2026 Guillaume Stutin.
+  Copyright (C) 2026 Roland Sahli.
   
   darktable is free software: you can redistribute it and/or modify
   it under the terms of the GNU General Public License as published by
@@ -123,6 +124,7 @@
 #endif
 #include <glib/gstdio.h>
 #include "common/utility.h"
+#include "control/signal.h"
 
 typedef struct dt_undo_monochrome_t
 {
@@ -1549,6 +1551,8 @@ static void _image_remove(const int32_t imgid, const gboolean undo)
    * pipeline slices through basebuffer when the image comes back on Ctrl+Z, and a stale entry
    * there renders as a husk that no later pass replaces. */
   dt_mipmap_cache_remove_all_sizes(imgid, TRUE);
+
+  DT_DEBUG_CONTROL_SIGNAL_RAISE(dt_control_signal_get_global(), DT_SIGNAL_IMAGE_REMOVED, imgid);
 }
 
 void dt_image_remove(const int32_t imgid)
