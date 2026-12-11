@@ -1437,7 +1437,7 @@ static void _view_darkroom_filmstrip_activate_callback(gpointer instance, int32_
 
 static void _guides_popover_preshow(gpointer user_data)
 {
-  dt_guides_update_popover_values();
+  dt_guides_update_popover_values(GTK_WIDGET(user_data));
 }
 
 static void _autoset_popover_preshow(gpointer user_data)
@@ -2026,12 +2026,12 @@ void gui_init(dt_view_t *self)
     vm->guides_toggle = dtgtk_togglebutton_new(dtgtk_cairo_paint_grid, 0, NULL);
     gtk_widget_set_tooltip_text(vm->guides_toggle,
                                 _("toggle guide lines\nright click for guides options"));
-    vm->guides_popover = dt_guides_popover(self, vm->guides_toggle);
+    vm->guides_popover = dt_guides_popover(vm->guides_toggle);
     g_object_ref(vm->guides_popover);
     g_signal_connect(G_OBJECT(vm->guides_toggle), "clicked",
                      G_CALLBACK(_guides_quickbutton_clicked), dev);
     dt_dev_toolbox_connect_popover(vm->guides_toggle, vm->guides_popover);
-    dt_dev_toolbox_popover_set_preshow(vm->guides_popover, _guides_popover_preshow, NULL);
+    dt_dev_toolbox_popover_set_preshow(vm->guides_popover, _guides_popover_preshow, vm->guides_popover);
     g_object_set_data(G_OBJECT(vm->guides_toggle), DT_DEV_TOOLBOX_POPOVER_KEY,
                       vm->guides_popover);
     dt_view_manager_module_toolbox_add(vm, vm->guides_toggle,
@@ -2226,25 +2226,8 @@ void leave(dt_view_t *self)
   if(dev->image_surface) cairo_surface_destroy(dev->image_surface);
   dev->image_surface = NULL;
 
-  // Send all pipeline shutdown signals first
-  dev->exit = 1;
-  dt_atomic_set_int(&dev->pipe->shutdown, TRUE);
-  dt_atomic_set_int(&dev->preview_pipe->shutdown, TRUE);
-  dev->pipelines_started = FALSE;
-
-  /* dev->exit / the shutdown atomics above are only checked by the darkroom worker thread
-   * (dt_dev_darkroom_pipeline(), running in the DT_CTL_WORKER_DARKROOM job) between loop
-   * iterations and between servicing each pipe -- they do not preempt it mid-flight. Below,
-   * this function tears down dev->pipe/preview_pipe nodes, dev->iop and dev->history straight
-   * from the GUI thread. Proceeding before that worker thread has actually returned races it:
-   * dt_dev_pixelpipe_set_input() and the history-hash resync in _resync_pipe_with_history() touch
-   * pipe->nodes and pipe->dev->iop without holding busy_mutex, so the worker can still be
-   * mid-access on structures we are about to free, corrupting unrelated heap state (observed as
-   * a crash inside an IOP module's cleanup_pipe() far away from the actual race). Block here
-   * until the worker has fully exited both pipes' service loop. */
-  while((dt_atomic_get_int(&dev->pipe->running) || dt_atomic_get_int(&dev->preview_pipe->running))
-        && dt_control_running())
-    dt_iop_nap(10000); // 10 ms
+  // Everything below tears down what the pipeline thread reads: it must have returned first.
+  dt_dev_stop_all_pipelines(dev);
 
   dt_dev_pixelpipe_cache_wait_dump_pending("darkroom-leave-before-cleanup");
 

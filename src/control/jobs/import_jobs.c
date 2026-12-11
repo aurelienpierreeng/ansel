@@ -576,7 +576,7 @@ complete_image:
     dt_free(destination)
     dt_free_align(expansion_image);
     if(!IS_NULL_PTR(data->file_imported))
-      data->file_imported((const char *)img->data, imgid > UNKNOWN_IMAGE, data->callback_data);
+      data->file_imported((const char *)img->data, imgid, data->callback_data);
 
     if(imgid <= UNKNOWN_IMAGE) continue;
     last_imgid = imgid;
@@ -737,7 +737,7 @@ int dt_control_import(dt_control_import_t data)
     // Report every source as failed so asynchronous clients can release their queued state.
     for(GList *img = g_list_first(data.imgs); img; img = g_list_next(img))
       if(!IS_NULL_PTR(data.file_imported))
-        data.file_imported((const char *)img->data, FALSE, data.callback_data);
+        data.file_imported((const char *)img->data, UNKNOWN_IMAGE, data.callback_data);
 
     dt_control_import_data_free(&data);
     return 1;

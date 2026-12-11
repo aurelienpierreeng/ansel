@@ -295,6 +295,59 @@ static double _get_combobox_popup_height(struct dt_bauhaus_widget_t *w)
   return height;
 }
 
+/**
+ * @brief Get the top of entry @p index in the combobox popup's list, the row of the keys typed
+ * included, before any scrolling.
+ */
+static double _get_combobox_entry_top(struct dt_bauhaus_widget_t *w, const int index)
+{
+  const dt_bauhaus_combobox_data_t *d = &w->data.combobox;
+  double top = (w->bauhaus->keys_cnt > 0) ? _bh_get_row_height(w) : 0.;
+  for(int i = 0; i < index && i < d->entries->len; i++)
+    top += _bh_get_combobox_entry_height(w, g_ptr_array_index(d->entries, i));
+  return top;
+}
+
+/**
+ * @brief Which arrow of a scrolling combobox popup is at height @p y of the popup: -1 the top one,
+ * shown while entries are above, +1 the bottom one, shown while entries are below, 0 none.
+ */
+static int _combobox_popup_arrow_at(struct dt_bauhaus_widget_t *w, const double y)
+{
+  const dt_bauhaus_t *bh = w->bauhaus;
+  if(bh->popup_view_height <= 0.f) return 0;
+  // An arrow is a row high.
+  const double arrow = _bh_get_row_height(w);
+  const double range = _get_combobox_popup_height(w) - bh->popup_view_height;
+  if(bh->popup_scroll > 0.f && y < arrow) return -1;
+  if(bh->popup_scroll < range && y >= bh->popup_view_height - arrow) return +1;
+  return 0;
+}
+
+/** @brief Scroll the popup's list by @p offset pixels, kept within the list. */
+static void _combobox_popup_scroll_to(struct dt_bauhaus_widget_t *w, const double offset)
+{
+  dt_bauhaus_t *bh = w->bauhaus;
+  if(bh->popup_view_height <= 0.f) return;
+  const double range = MAX(_get_combobox_popup_height(w) - bh->popup_view_height, 0.);
+  bh->popup_scroll = CLAMP(offset, 0., range);
+}
+
+/** @brief Scroll the popup's list so that entry @p index is in view, if it is not. */
+static void _combobox_popup_show_entry(struct dt_bauhaus_widget_t *w, const int index)
+{
+  const dt_bauhaus_t *bh = w->bauhaus;
+  if(bh->popup_view_height <= 0.f || index < 0 || index >= w->data.combobox.entries->len) return;
+  // Clear of the arrows, which cover the first and the last row in view.
+  const double arrow = _bh_get_row_height(w);
+  const double top = _get_combobox_entry_top(w, index);
+  const double bottom = top + _bh_get_combobox_entry_height(w, g_ptr_array_index(w->data.combobox.entries, index));
+  if(top < bh->popup_scroll + arrow)
+    _combobox_popup_scroll_to(w, top - arrow);
+  else if(bottom > bh->popup_scroll + bh->popup_view_height - arrow)
+    _combobox_popup_scroll_to(w, bottom - bh->popup_view_height + arrow);
+}
+
 
 /**
  * @brief Translate in-place the cursor coordinates within the widget or popup according to padding and margin, so
@@ -424,14 +477,25 @@ static double _bh_slider_get_scale(struct dt_bauhaus_widget_t *w)
   return 10.0 / (_bh_slider_get_min_step(w) * (d->max - d->min));
 }
 
+static gboolean _combobox_popup_arrow_tick(gpointer user_data);
+
 static void _bh_combobox_get_hovered_entry(struct dt_bauhaus_widget_t *w)
 {
   if(w->bauhaus->current->type == DT_BAUHAUS_COMBOBOX)
   {
     dt_bauhaus_combobox_data_t *d = &w->bauhaus->current->data.combobox;
-    double y = w->bauhaus->mouse_y;
+    double y = w->bauhaus->mouse_y + w->bauhaus->popup_scroll;
     d->hovered = -1;
     gtk_widget_set_tooltip_text(w->bauhaus->popup_area, NULL);
+
+    // On an arrow, no entry is hovered: the list scrolls while the pointer stays there.
+    w->bauhaus->popup_arrow = _combobox_popup_arrow_at(w, w->bauhaus->mouse_y);
+    if(w->bauhaus->popup_arrow)
+    {
+      if(!w->bauhaus->popup_arrow_timer)
+        w->bauhaus->popup_arrow_timer = g_timeout_add(20, _combobox_popup_arrow_tick, w->bauhaus);
+      return;
+    }
 
     // If the combobox has a user input row, it is always the first one and has the regular row height.
     if(w->bauhaus->keys_cnt > 0)
@@ -455,6 +519,23 @@ static void _bh_combobox_get_hovered_entry(struct dt_bauhaus_widget_t *w)
       y -= entry_height;
     }
   }
+}
+
+/** Scroll a combobox popup a step towards the arrow under the pointer, 50 times a second. */
+static gboolean _combobox_popup_arrow_tick(gpointer user_data)
+{
+  dt_bauhaus_t *bh = (dt_bauhaus_t *)user_data;
+  struct dt_bauhaus_widget_t *w = bh->current;
+  if(w && w->type == DT_BAUHAUS_COMBOBOX && bh->popup_arrow)
+  {
+    _combobox_popup_scroll_to(w, bh->popup_scroll + bh->popup_arrow * 0.25 * _bh_get_row_height(w));
+    // At the end of the list, its arrow goes, and the entry now under the pointer is hovered.
+    _bh_combobox_get_hovered_entry(w);
+    gtk_widget_queue_draw(bh->popup_area);
+    if(bh->popup_arrow) return G_SOURCE_CONTINUE;
+  }
+  bh->popup_arrow_timer = 0;
+  return G_SOURCE_REMOVE;
 }
 
 static _bh_active_region_t _popup_coordinates(dt_bauhaus_t *bh, const double x_root, const double y_root, double *event_x, double *event_y)
@@ -619,6 +700,7 @@ static void _combobox_next_sensitive(struct dt_bauhaus_widget_t *w, int delta)
     cur += inc;
   }
   d->hovered = new_pos;
+  if(w->bauhaus->current == w) _combobox_popup_show_entry(w, new_pos);
   _combobox_set(GTK_WIDGET(w), new_pos);
 }
 
@@ -921,6 +1003,21 @@ static gboolean dt_bauhaus_popup_scroll(GtkWidget *widget, GdkEventScroll *event
   dt_bauhaus_t *bh = g_object_get_data(G_OBJECT(widget), "bauhaus");
   dt_bauhaus_widget_t *w = bh->current;
   dt_widget_set_scroll_focus(GTK_WIDGET(w));
+
+  // A list taller than the screen scrolls under the pointer, three rows a notch, as lists do: the
+  // value changes only on a click, so reaching an entry out of view does not set every one on the way.
+  if(w->type == DT_BAUHAUS_COMBOBOX && bh->popup_view_height > 0.f)
+  {
+    int delta_x = 0;
+    int delta_y = 0;
+    if(dt_gui_get_scroll_unit_deltas(event, &delta_x, &delta_y) && delta_y != 0)
+    {
+      _combobox_popup_scroll_to(w, bh->popup_scroll + 3. * delta_y * _bh_get_row_height(w));
+      _bh_combobox_get_hovered_entry(w);
+      gtk_widget_queue_draw(bh->popup_area);
+    }
+    return TRUE;
+  }
   return _widget_scroll(GTK_WIDGET(w), event);
 }
 
@@ -976,6 +1073,9 @@ static gboolean dt_bauhaus_popup_motion_notify(GtkWidget *widget, GdkEventMotion
 static gboolean dt_bauhaus_popup_leave_notify(GtkWidget *widget, GdkEventCrossing *event, gpointer user_data)
 {
   gtk_widget_set_state_flags(widget, GTK_STATE_FLAG_NORMAL, TRUE);
+  // The arrow's timer stops by itself.
+  dt_bauhaus_t *bh = g_object_get_data(G_OBJECT(widget), "bauhaus");
+  if(bh) bh->popup_arrow = 0;
   return TRUE;
 }
 
@@ -985,6 +1085,9 @@ static gboolean dt_bauhaus_popup_button_release(GtkWidget *widget, GdkEventButto
   g_object_get(gtk_settings_get_default(), "gtk-double-click-time", &delay, NULL);
   dt_bauhaus_t *bh = g_object_get_data(G_OBJECT(widget), "bauhaus");
   dt_bauhaus_widget_t *w = bh->current;
+
+  // A click on an arrow of a scrolling list neither chooses nor closes.
+  if(w && w->type == DT_BAUHAUS_COMBOBOX && bh->popup_arrow && !bh->hiding) return TRUE;
 
   if(w && (w->type == DT_BAUHAUS_COMBOBOX) && (event->button == 1)
      && (event->time >= bh->opentime + delay) && !bh->hiding)
@@ -1047,6 +1150,7 @@ static gboolean dt_bauhaus_popup_button_press(GtkWidget *widget, GdkEventButton 
       else
       {
         _bh_combobox_get_hovered_entry(w);
+        if(bh->popup_arrow) return TRUE;
         dt_bauhaus_widget_accept(w);
       }
     }
@@ -2690,6 +2794,9 @@ static gboolean dt_bauhaus_popup_draw(GtkWidget *widget, cairo_t *crf, gpointer 
     {
       const dt_bauhaus_combobox_data_t *d = &w->data.combobox;
 
+      // A list taller than the screen is drawn scrolled.
+      cairo_translate(cr, 0., -w->bauhaus->popup_scroll);
+
       // User keyboard input goes first
       double popup_y = 0.;
       if(w->bauhaus->keys_cnt > 0)
@@ -2773,6 +2880,33 @@ static gboolean dt_bauhaus_popup_draw(GtkWidget *widget, cairo_t *crf, gpointer 
       }
       cairo_restore(cr);
       dt_free(keys);
+
+      // The arrows of a list that scrolls, over the entries they cover, where the list stands still.
+      cairo_translate(cr, 0., w->bauhaus->popup_scroll);
+      if(w->bauhaus->popup_view_height > 0.f)
+      {
+        const double arrow_height = _bh_get_row_height(w);
+        const double half = 0.25 * arrow_height;
+        const int arrows[2] = { -1, +1 };
+        for(int k = 0; k < 2; k++)
+        {
+          const double top = arrows[k] < 0 ? 0. : w->bauhaus->popup_view_height - arrow_height;
+          if(_combobox_popup_arrow_at(w, top + 0.5 * arrow_height) != arrows[k]) continue;
+          cairo_save(cr);
+          gdk_cairo_set_source_rgba(cr, bg_color);
+          cairo_rectangle(cr, 0., top, main_width, arrow_height);
+          cairo_fill(cr);
+          set_color(cr, w->bauhaus->popup_arrow == arrows[k] ? text_color_hover : text_color);
+          const double cx = 0.5 * main_width;
+          const double cy = top + 0.5 * arrow_height;
+          cairo_move_to(cr, cx - half, cy - arrows[k] * 0.5 * half);
+          cairo_line_to(cr, cx + half, cy - arrows[k] * 0.5 * half);
+          cairo_line_to(cr, cx, cy + arrows[k] * 0.5 * half);
+          cairo_close_path(cr);
+          cairo_fill(cr);
+          cairo_restore(cr);
+        }
+      }
     }
     break;
     default:
@@ -3051,6 +3185,9 @@ static void _get_preferred_height(GtkWidget *widget, gint *minimum_size, gint *n
 
 void dt_bauhaus_hide_popup(dt_bauhaus_t *bh)
 {
+  if(bh->popup_arrow_timer) g_source_remove(bh->popup_arrow_timer);
+  bh->popup_arrow_timer = 0;
+  bh->popup_arrow = 0;
   if(bh->current)
   {
     gtk_grab_remove(bh->popup_area);
@@ -3108,6 +3245,25 @@ void dt_bauhaus_show_popup(GtkWidget *widget)
     case DT_BAUHAUS_COMBOBOX:
     {
       height = roundf(_get_combobox_popup_height(w));
+      // Taller than the work area of the widget's monitor, the desktop's panels and docks left out, the
+      // list is cut to it and scrolled, the current entry in the middle.
+      GdkWindow *window = gtk_widget_get_window(GTK_WIDGET(w));
+      GdkMonitor *monitor
+          = window ? gdk_display_get_monitor_at_window(gdk_window_get_display(window), window) : NULL;
+      GdkRectangle workarea = { 0 };
+      if(monitor) gdk_monitor_get_workarea(monitor, &workarea);
+      const double max_height = workarea.height;
+      w->bauhaus->popup_view_height = 0.f;
+      w->bauhaus->popup_scroll = 0.f;
+      if(max_height > 0. && height > max_height)
+      {
+        height = (int)max_height;
+        w->bauhaus->popup_view_height = height;
+        const int active = w->data.combobox.active;
+        if(active >= 0)
+          _combobox_popup_scroll_to(w, _get_combobox_entry_top(w, active) + 0.5 * _bh_get_row_height(w)
+                                         - 0.5 * height);
+      }
       break;
     }
     default:

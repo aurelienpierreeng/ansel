@@ -118,6 +118,12 @@ void dt_control_merge_hdr(GList *imgs, const dt_control_merge_sources_t sources)
  * @param imgs the shots, three per frame; the job takes the list
  * @param sources what becomes of the shots of each frame written */
 void dt_control_merge_rgb(GList *imgs, const dt_control_merge_sources_t sources);
+/** Merge the three shots of one frame of a capture, as dt_control_merge_rgb() does, into a raw written at
+ * @p destination and not imported: the folder survey watching it imports it, with the session's styles.
+ * @param imgs the three shots; the job takes the list
+ * @param sources what becomes of them once the raw is written
+ * @param destination the path of the raw, copied */
+void dt_control_merge_rgb_capture(GList *imgs, const dt_control_merge_sources_t sources, const char *destination);
 
 /** Correct the crosstalk between the LEDs of a red, green and blue film scanning light, on images
  * already in the library: each image gets a channel mixer instance named "LED" right after its

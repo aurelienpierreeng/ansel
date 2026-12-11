@@ -15,7 +15,9 @@
 
 #include "system/mem_alloc.h"
 #include "common/paths.h"   // DT_PATH_MAX
+#include "common/capture_frame.h"
 #include "common/folder_survey.h"
+#include "common/image.h"
 #include "control/settings.h"
 #include <glib/gstdio.h>
 #include "common/image_extensions.h"
@@ -303,9 +305,12 @@ static GList *_folder_survey_styles_for_import()
 /**
  * @brief Update one persisted entry when its asynchronous import completes.
  */
-static void _folder_survey_imported(const char *source, const gboolean success, gpointer user_data)
+static void _folder_survey_imported(const char *source, const int32_t imgid, gpointer user_data)
 {
   const guint generation = GPOINTER_TO_UINT(user_data);
+  const gboolean success = imgid > UNKNOWN_IMAGE;
+  // A shot of a light's sequence: its frame is merged once all its shots are in.
+  dt_capture_frame_imported(source, imgid);
   char *path = g_canonicalize_filename(source, NULL);
 
   dt_pthread_mutex_lock(&_folder_survey.lock);
