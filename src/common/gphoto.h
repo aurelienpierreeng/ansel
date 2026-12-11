@@ -91,7 +91,8 @@ typedef struct dt_gphoto_state_t
   char liveview_error[256]; // why live view stopped by itself; empty while it runs or was not asked
   gboolean can_focus_point; // dt_gphoto_set_focus_point() knows how to tell this camera
   gboolean focus_known;     // focus_x, focus_y were set from here: the camera's own is not known
-  double focus_x, focus_y;  // the focus point last set, in fractions of the whole frame
+  double focus_x;  // the focus point last set, in fractions of the whole frame
+  double focus_y;
   double zoom_width;        // the share of the frame's width a zoomed frame shows: 1 when it is whole,
                             // 0 when not known
   guint settings_serial;    // changes with any setting's value or choices: read them again

@@ -96,7 +96,9 @@ static void dt_guides_q_rect(dt_QRect_t *R1, float left, float top, float width,
 typedef struct _guides_settings_t
 {
   GtkWidget *g_flip, *g_widgets;
-  GtkWidget *g_guides, *g_colors, *g_contrast;
+  GtkWidget *g_guides;
+  GtkWidget *g_colors;
+  GtkWidget *g_contrast;
 } _guides_settings_t;
 
 
@@ -629,7 +631,7 @@ static void _settings_flip_update(_guides_settings_t *gw)
 static void _settings_guides_changed(GtkWidget *w, _guides_settings_t *gw)
 {
   // we save the new setting
-  dt_guides_t *guide = (dt_guides_t *)g_list_nth_data(dt_guides_get_list(), dt_bauhaus_combobox_get(gw->g_guides));
+  const dt_guides_t *guide = (const dt_guides_t *)g_list_nth_data(dt_guides_get_list(), dt_bauhaus_combobox_get(gw->g_guides));
   gchar *key = _conf_get_path("global", "guide", NULL);
   dt_conf_set_string(key, guide ? guide->name : "rule of thirds");
   dt_free(key);
@@ -747,7 +749,8 @@ GtkWidget *dt_guides_popover(GtkWidget *button)
   // in src/views/darkroom.c
   gtk_box_pack_start(GTK_BOX(vbox), gw->g_colors, TRUE, TRUE, 0);
 
-  GtkWidget *contrast = gw->g_contrast = dt_bauhaus_slider_new_with_range(dt_bauhaus_get_global(), DT_GUI_MODULE(NULL), 0, 1, 0.005, 0.5, 3);
+  GtkWidget *contrast = dt_bauhaus_slider_new_with_range(dt_bauhaus_get_global(), DT_GUI_MODULE(NULL), 0, 1, 0.005, 0.5, 3);
+  gw->g_contrast = contrast;
   dt_bauhaus_widget_set_label(contrast, N_("contrast"));
   gtk_widget_set_tooltip_text(contrast, N_("set the contrast between the lightest and darkest part of the guide overlays"));
   dt_bauhaus_slider_set(contrast, dt_conf_get_float("darkroom/ui/overlay_contrast"));

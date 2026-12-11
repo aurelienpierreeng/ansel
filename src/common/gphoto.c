@@ -90,7 +90,8 @@ typedef struct _command_t
   _command_type_t type;
   dt_gphoto_setting_t setting;
   char *value;
-  double x, y;  // COMMAND_FOCUS_POINT's
+  double x;  // COMMAND_FOCUS_POINT's
+  double y;
 } _command_t;
 
 typedef struct _setting_t
@@ -126,7 +127,8 @@ struct dt_gphoto_t
   // How the focus point is told, found once the camera is open: the entry, the size of the area its
   // coordinates span, and what separates them. NULL entry when the camera has none known.
   const char *focus_entry;
-  int focus_width, focus_height;
+  int focus_width;
+  int focus_height;
   char focus_separator;
 
   // Shared, under lock.
@@ -224,7 +226,7 @@ static double _shutter_seconds(const char *value)
   double seconds = g_ascii_strtod(text, &end);
   if(end != text && *end == '/')
   {
-    char *start = end + 1;
+    const char *start = end + 1;
     const double denominator = g_ascii_strtod(start, &end);
     seconds = end != start && denominator > 0. ? seconds / denominator : 0.;
   }
@@ -410,14 +412,16 @@ char *dt_gphoto_zoom_next(const char *const *choices, const char *value, const i
   if(IS_NULL_PTR(choices) || IS_NULL_PTR(value)) return NULL;
   // Each choice's place from the whole frame in: 0 first, then the widest area to the narrowest. A
   // choice that is no number leaves the order unknown.
-  const int n = g_strv_length((gchar **)choices);
+  int n = 0;
+  while(choices[n]) n++;
   double *area = g_new(double, n);
   gboolean known = TRUE;
-  for(int k = 0; k < n && known; k++)
+  for(int k = 0; k < n; k++)
   {
     char *end = NULL;
     area[k] = g_ascii_strtod(choices[k], &end);
     known = end != choices[k] && *end == '\0' && area[k] >= 0.;
+    if(!known) break;
     if(area[k] == 0.) area[k] = G_MAXDOUBLE;
   }
   int current = -1;
@@ -450,7 +454,8 @@ static void _find_focus_point(dt_gphoto_t *cam)
   {
     for(int k = 0; sizes && sizes[k]; k++)
     {
-      int w = 0, h = 0;
+      int w = 0;
+      int h = 0;
       if(sscanf(sizes[k], "%dx%d", &w, &h) == 2 && (gint64)w * h > (gint64)cam->focus_width * cam->focus_height)
       {
         cam->focus_width = w;
@@ -819,7 +824,8 @@ static gboolean _focus_point(void *owner, double *x, double *y)
 
 static int _compare_doubles(gconstpointer a, gconstpointer b)
 {
-  const double x = *(const double *)a, y = *(const double *)b;
+  const double x = *(const double *)a;
+  const double y = *(const double *)b;
   return (x > y) - (x < y);
 }
 

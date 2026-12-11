@@ -71,7 +71,9 @@ static void _what_the_camera_cannot_do_is_refused(void **state)
   static _camera_t camera = { 0, TRUE };
   *state = &camera;
   dt_camera_trigger_offer(&_ops, &camera);
-  double x = 0., y = 0., current = 0.;
+  double x = 0.;
+  double y = 0.;
+  double current = 0.;
   double *speeds = NULL;
   int count = 0;
   assert_false(dt_camera_trigger_redirect("shots"));

@@ -46,7 +46,8 @@ struct dt_scanlight_normalize_t
   int post_ms;
 
   char *folder;              // where the camera's files go while it shoots
-  double x, y;               // the focus point, in fractions of the frame
+  double x;                  // the focus point, in fractions of the frame
+  double y;
 
   GThread *thread;
   gint cancel;
@@ -69,10 +70,12 @@ static char *_raw(const char *folder)
   GDir *dir = g_dir_open(folder, 0, NULL);
   if(IS_NULL_PTR(dir)) return NULL;
   char *raw = NULL;
-  for(const char *name = g_dir_read_name(dir); name && !raw; name = g_dir_read_name(dir))
+  for(const char *name = g_dir_read_name(dir); name; name = g_dir_read_name(dir))
   {
     const char *dot = strrchr(name, '.');
-    if(dot && dt_image_ext_is_raw(dot + 1)) raw = g_build_filename(folder, name, NULL);
+    if(!dot || !dt_image_ext_is_raw(dot + 1)) continue;
+    raw = g_build_filename(folder, name, NULL);
+    break;
   }
   g_dir_close(dir);
   return raw;
@@ -265,7 +268,8 @@ dt_scanlight_normalize_t *dt_scanlight_normalize_start(dt_scanlight_t *light, co
   memcpy(n->start.levels, levels, sizeof(n->start.levels));
   n->pre_ms = pre_ms;
   n->post_ms = post_ms;
-  n->x = n->y = 0.5;
+  n->x = 0.5;
+  n->y = 0.5;
   n->round = 1;
   g_mutex_init(&n->lock);
   n->thread = g_thread_new("scanlight normalize", _thread, n);

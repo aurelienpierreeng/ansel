@@ -176,7 +176,9 @@ static void _open_reads_the_versions_and_the_settings(void **state __attribute__
   dt_scanlight_t *light = NULL;
   assert_int_equal(dt_scanlight_open(_fake.path, &light), DT_SCANLIGHT_OK);
 
-  packet_t *version = _next(500), *rgb = _next(500), *trim = _next(500);
+  packet_t *version = _next(500);
+  packet_t *rgb = _next(500);
+  packet_t *trim = _next(500);
   _expect(version, 2, 0);
   _expect(rgb, 1, 0);
   _expect(trim, 6, 0);  // asked because hardware 0 is a big scanlight
@@ -238,7 +240,9 @@ static void _sequence_takes_one_shot_per_step_in_order(void **state __attribute_
   gint64 previous_pulse = 0;
   for(int step = 0; step < 3; step++)
   {
-    packet_t *color = _next(1000), *focus = _next(1000), *pulse = _next(1000);
+    packet_t *color = _next(1000);
+    packet_t *focus = _next(1000);
+    packet_t *pulse = _next(1000);
     _expect(color, 0, 6);
     assert_memory_equal(color->data, _rgb_steps[step], DT_SCANLIGHT_CHANNELS);
     assert_int_equal(color->data[5], 0);  // never written to the flash
@@ -254,7 +258,8 @@ static void _sequence_takes_one_shot_per_step_in_order(void **state __attribute_
     g_free(focus);
     g_free(pulse);
   }
-  packet_t *end = _next(1000), *release = _next(1000);
+  packet_t *end = _next(1000);
+  packet_t *release = _next(1000);
   _expect(end, 0, 6);
   assert_memory_equal(end->data, sequence.end, DT_SCANLIGHT_CHANNELS);
   _expect(release, 7, 1);

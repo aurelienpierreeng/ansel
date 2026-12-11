@@ -74,8 +74,12 @@ typedef struct dt_lib_studio_camera_t
   GtkWidget *liveview_window;
   GtkWidget *liveview_area;
   GtkWidget *grid;          // in the window's toolbar: guide lines over the frame, options on right click
-  GtkWidget *zoom_out, *zoom_in;
-  double frame_left, frame_top, frame_width, frame_height;  // where the last frame was drawn, 0 wide if none
+  GtkWidget *zoom_out;
+  GtkWidget *zoom_in;
+  double frame_left;  // where the last frame was drawn, 0 wide if none
+  double frame_top;
+  double frame_width;
+  double frame_height;
   cairo_surface_t *frame;   // the last frame decoded, in the display's profile
   guint frame_serial;       // its preview_serial
   guint liveview_poll;
@@ -413,16 +417,20 @@ static gboolean _liveview_draw(GtkWidget *widget, cairo_t *cr, dt_lib_studio_cam
     }
     return TRUE;
   }
-  d->frame_width = d->frame_height = 0.;
+  d->frame_width = 0.;
+  d->frame_height = 0.;
 
-  gchar *text = d->state.liveview_error[0]
-                    ? g_strdup_printf(_("No live view: %s"), d->state.liveview_error)
-                    : g_strdup(d->state.capturing ? _("Taking the picture…") : _("Waiting for the camera…"));
+  gchar *text = NULL;
+  if(d->state.liveview_error[0])
+    text = g_strdup_printf(_("No live view: %s"), d->state.liveview_error);
+  else
+    text = g_strdup(d->state.capturing ? _("Taking the picture…") : _("Waiting for the camera…"));
   PangoLayout *layout = gtk_widget_create_pango_layout(widget, text);
   pango_layout_set_width(layout, MAX(width - 40, 1) * PANGO_SCALE);
   pango_layout_set_wrap(layout, PANGO_WRAP_WORD);
   pango_layout_set_alignment(layout, PANGO_ALIGN_CENTER);
-  int text_width = 0, text_height = 0;
+  int text_width = 0;
+  int text_height = 0;
   pango_layout_get_pixel_size(layout, &text_width, &text_height);
   cairo_set_source_rgb(cr, 0.8, 0.8, 0.8);
   cairo_move_to(cr, 20., 0.5 * (height - text_height));
@@ -433,7 +441,7 @@ static gboolean _liveview_draw(GtkWidget *widget, cairo_t *cr, dt_lib_studio_cam
 }
 
 /** @return @p pixbuf, taken as sRGB, converted to the display's profile as an image surface, or NULL. */
-static cairo_surface_t *_frame_for_display(GdkPixbuf *pixbuf)
+static cairo_surface_t *_frame_for_display(const GdkPixbuf *pixbuf)
 {
   const int width = gdk_pixbuf_get_width(pixbuf);
   const int height = gdk_pixbuf_get_height(pixbuf);
@@ -551,7 +559,8 @@ static gboolean _liveview_pressed(__attribute__((unused)) GtkWidget *widget, Gdk
   const double fy = (event->y - d->frame_top) / d->frame_height;
   const double share = d->state.zoom_width;
   if(fx < 0. || fx > 1. || fy < 0. || fy > 1. || share <= 0.) return FALSE;
-  double x = fx, y = fy;
+  double x = fx;
+  double y = fy;
   if(share < 1.)
   {
     // Before any point is set here, the zoom was asked on the centre (_zoom_clicked).
@@ -625,7 +634,8 @@ static void _liveview_window_new(dt_lib_studio_camera_t *d)
   // The toolbar, under the frame.
   GtkWidget *toolbar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, DT_GUI_BOX_SPACING);
   // The camera's own choices of size, filled at the next poll like the module's settings.
-  GtkWidget *size = d->setting[DT_GPHOTO_LIVEVIEW_SIZE] = dt_bauhaus_combobox_new(dt_bauhaus_get_global(), DT_GUI_MODULE(NULL));
+  GtkWidget *size = dt_bauhaus_combobox_new(dt_bauhaus_get_global(), DT_GUI_MODULE(NULL));
+  d->setting[DT_GPHOTO_LIVEVIEW_SIZE] = size;
   dt_bauhaus_widget_set_label(size, _("Size"));
   gtk_widget_set_tooltip_text(size, _("The size of the frames the camera sends"));
   g_object_set_data(G_OBJECT(size), "camera-setting", GINT_TO_POINTER(DT_GPHOTO_LIVEVIEW_SIZE));
