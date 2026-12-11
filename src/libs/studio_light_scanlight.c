@@ -258,7 +258,7 @@ static uint8_t _level(const dt_lib_scanlight_t *d, const int channel)
   return _level_of_ev(dt_bauhaus_slider_get(d->level[channel]));
 }
 
-static void _levels_of(dt_lib_scanlight_t *d, const dt_lib_scanlight_mask_t mask,
+static void _levels_of(const dt_lib_scanlight_t *d, const dt_lib_scanlight_mask_t mask,
                        uint8_t levels[DT_SCANLIGHT_CHANNELS])
 {
   for(int c = 0; c < DT_SCANLIGHT_CHANNELS; c++) levels[c] = _masks[mask][c] ? _level(d, c) : 0;
