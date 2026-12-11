@@ -203,7 +203,7 @@ static void _preview_window_prepare_close(GtkWidget *dialog, dt_preview_window_t
   }
 
   /* Mark as closing before widget destruction so teardown events are ignored. */
-    preview->close_prepared = TRUE;
+  preview->close_prepared = TRUE;
 
   if(_preview_count == 1)
   {
@@ -212,6 +212,22 @@ static void _preview_window_prepare_close(GtkWidget *dialog, dt_preview_window_t
       gtk_window_present_with_time(GTK_WINDOW(main_window), gtk_get_current_event_time());
   }
 }
+
+static void _close_preview_popup(GtkWidget *dialog, gpointer data);
+
+/* Destroy the preview window when its displayed image version is removed from the DB. */
+static void _preview_image_removed(gpointer instance __attribute__((unused)),
+                                   int32_t removed_id,
+                                   gpointer user_data)
+{
+  dt_preview_window_t *preview = (dt_preview_window_t *)user_data;
+
+  if(IS_NULL_PTR(preview) || preview->close_prepared) return;
+
+  if(preview->imgid == removed_id)
+    _close_preview_popup(preview->dialog, preview);
+}
+
 static void _preview_window_destroy(GtkWidget *dialog, gpointer user_data)
 {
   dt_preview_window_t *preview = (dt_preview_window_t *)user_data;
@@ -219,6 +235,7 @@ static void _preview_window_destroy(GtkWidget *dialog, gpointer user_data)
   // firing with a dangling `preview` pointer and crashes on the next UI change
   // (e.g. moving the border-size slider).
   DT_DEBUG_CONTROL_SIGNAL_DISCONNECT(dt_control_signal_get_global(), G_CALLBACK(_preview_redraw), preview);
+  DT_DEBUG_CONTROL_SIGNAL_DISCONNECT(dt_control_signal_get_global(), G_CALLBACK(_preview_image_removed), preview);
 
   /* Disconnect both monitor handlers separately. */
   GdkDisplay *display = gtk_widget_get_display(dialog);
@@ -400,29 +417,32 @@ static void _apply_window_placement(GtkWindow *window, const dt_preview_window_g
   const gboolean is_wayland = _preview_backend_is_wayland();
 
   if(geo->valid && geo->is_maximized)
-{
-  /* Place top-left at the monitor origin with full monitor dimensions so the window center lies on the target monitor before maximizing. */
-   gtk_window_move(window, geometry.x, geometry.y);
-   gtk_window_set_default_size(window, geometry.width, geometry.height);
-}
-else if(geo->valid)
-{
+ {
+    /* Place top-left at the monitor origin with full monitor dimensions so the
+    * window center lies on the target monitor before maximizing. */
+    gtk_window_move(window, geometry.x, geometry.y);
+    gtk_window_set_default_size(window, geometry.width, geometry.height);
+  }
+  else if(geo->valid)
+  {
     if(!is_wayland)
-        gtk_window_move(window, geo->x, geo->y);
+    {
+      gtk_window_move(window, geo->x, geo->y);
+    }
     gtk_window_set_default_size(window, geo->width, geo->height);
-}
-else
-{
+  }
+  else
+  {
     const int def_w = DT_PIXEL_APPLY_DPI(420);
     const int def_h = DT_PIXEL_APPLY_DPI(420);
     if(!is_wayland)
     {
-        const int center_x = geometry.x + (geometry.width - def_w) / 2;
-        const int center_y = geometry.y + (geometry.height - def_h) / 2;
-        gtk_window_move(window, center_x, center_y);
+      const int center_x = geometry.x + (geometry.width - def_w) / 2;
+      const int center_y = geometry.y + (geometry.height - def_h) / 2;
+      gtk_window_move(window, center_x, center_y);
     }
     gtk_window_set_default_size(window, def_w, def_h);
-}
+  }
 }
 
 void dt_preview_window_spawn(const int32_t imgid)
@@ -494,6 +514,9 @@ void dt_preview_window_spawn(const int32_t imgid)
   g_signal_connect(G_OBJECT(preview->area), "size-allocate", G_CALLBACK(_preview_window_size_allocate), preview);
   DT_DEBUG_CONTROL_SIGNAL_CONNECT(dt_control_signal_get_global(), DT_SIGNAL_DARKROOM_UI_CHANGED,
                                   G_CALLBACK(_preview_redraw), preview);
+  DT_DEBUG_CONTROL_SIGNAL_CONNECT(dt_control_signal_get_global(), DT_SIGNAL_IMAGE_REMOVED,
+                                  G_CALLBACK(_preview_image_removed), preview);
+
   gtk_widget_set_visible(preview->area, TRUE);
 
   /* Captures the restore state BEFORE displaying the window (mapping signals*/
