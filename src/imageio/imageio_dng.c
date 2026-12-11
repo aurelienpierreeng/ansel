@@ -34,8 +34,13 @@
 
 #include "imageio/imageio_dng.h"
 
-#include "imageio/imageio_core.h" // ADOBE_COEFF_FACTOR
+#include "colorprofiles/colorspaces.h" // mat3inv
+#include "develop/imageop_math.h"      // FC
+#include "imageio/imageio_core.h"      // ADOBE_COEFF_FACTOR
+#include "imageio/imageio_jpeg.h"
+#include "math/math.h" // mat3mul, mat3mulv
 #include "metadata/exif.h"
+#include "system/mem_alloc.h"
 #include "system/macros.h"
 
 #include <glib/gstdio.h>
@@ -210,6 +215,69 @@ static void _write_tiff_header(FILE *fp, uint32_t xs, uint32_t ys, uint32_t filt
   if(written != 584) fprintf(stderr, "[dng_write_header] failed to write image header!\n");
 }
 
+/* The long edge of the embedded preview, at most: what the import window and the lighttable show before
+ * the raw is developed, not an image to look at closely. */
+#define DNG_PREVIEW_SIZE 1024
+
+/**
+ * @brief Encode a JPEG preview of the mosaic @p pixel, as a camera embeds one in its raws.
+ *
+ * Each pixel of the preview averages the photosites of each colour over a square of whole periods of the
+ * pattern, so nothing is demosaiced. A fourth colour of the pattern is read as green.
+ *
+ * @param cam_to_srgb takes those three means to linear sRGB.
+ * @param len receives the length of the JPEG, when there is one.
+ * @return the JPEG, to free with dt_free(); NULL if memory ran short.
+ */
+static uint8_t *_preview_jpeg(const float *const pixel, const int wd, const int ht, const uint32_t filter,
+                              const uint8_t xtrans[6][6], const float cam_to_srgb[9], size_t *len)
+{
+  // the side of the square averaged into one preview pixel: the fewest whole periods that fit the size
+  const int period = (filter == 9u) ? 6 : 2;
+  const int step = period * MAX(1, (MAX(wd, ht) + period * DNG_PREVIEW_SIZE - 1) / (period * DNG_PREVIEW_SIZE));
+  const int pw = wd / step;
+  const int ph = ht / step;
+
+  uint8_t *rgba = dt_alloc_align((size_t)pw * ph * 4);
+  if(IS_NULL_PTR(rgba)) return NULL;
+
+  __OMP_PARALLEL_FOR__()
+  for(int p = 0; p < pw * ph; p++)
+  {
+    // the mean of each colour over the square; whole periods hold every colour
+    const int left = (p % pw) * step;
+    const int top = (p / pw) * step;
+    double sum[3] = { 0.0, 0.0, 0.0 };
+    int count[3] = { 0, 0, 0 };
+    for(int y = top; y < top + step; y++)
+      for(int x = left; x < left + step; x++)
+      {
+        const int c = (filter == 9u) ? xtrans[y % 6][x % 6] : FC(y, x, filter);
+        const int channel = (c == 3) ? 1 : c;
+        sum[channel] += pixel[(size_t)y * wd + x];
+        count[channel]++;
+      }
+
+    float cam[3];
+    for(int c = 0; c < 3; c++) cam[c] = (float)(sum[c] / count[c]);
+    float rgb[3];
+    mat3mulv(rgb, cam_to_srgb, cam);
+
+    uint8_t *out = rgba + (size_t)p * 4;
+    for(int i = 0; i < 3; i++)
+    {
+      const float v = CLAMPF(rgb[i], 0.0f, 1.0f);
+      const float encoded = (v <= 0.0031308f) ? 12.92f * v : 1.055f * powf(v, 1.0f / 2.4f) - 0.055f;
+      out[i] = (uint8_t)roundf(encoded * 255.0f);
+    }
+    out[3] = 255;
+  }
+
+  uint8_t *jpeg = dt_imageio_jpeg_compress(rgba, pw, ph, 90, len);
+  dt_free_align(rgba);
+  return jpeg;
+}
+
 int dt_imageio_write_dng(const char *filename, const float *const pixel, const int wd, const int ht, void *exif,
                           const int exif_len, const uint32_t filter, const uint8_t xtrans[6][6],
                           const float whitelevel, const dt_aligned_pixel_t wb_coeffs,
@@ -228,7 +296,37 @@ int dt_imageio_write_dng(const char *filename, const float *const pixel, const i
     fprintf(stderr, "[dng_write] Error writing image data to %s\n", filename);
     return 1;
   }
-  if(!IS_NULL_PTR(exif)) dt_exif_write_blob(exif, exif_len, filename, 0);
+
+  // The source's Exif brings no usable preview (dt_exif_write_blob() removes its thumbnail, and a makernote's
+  // points into the source file): the mosaic gets one of its own, or the import window and the lighttable
+  // have nothing to show until the raw is developed. It shows what a reader of the file sees: the camera
+  // channels go to sRGB through the white balance and the colour matrix the header declares.
+  // The matrix is built as dcraw does: ColorMatrix1 times sRGB to XYZ (D65, the illuminant declared), each row
+  // scaled to sum to 1 so that the neutral comes out white, inverted. A singular one leaves the identity, which
+  // is also what the header declares without a matrix. dt_colorspaces_conversion_matrices_rgb() scales a fourth
+  // row too, which a 3-colour sensor leaves at zero: its inverse is then NaN.
+  float cam_to_srgb[9] = { 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f };
+  if(!isnan(adobe_XYZ_to_CAM[0][0]))
+  {
+    static const float srgb_to_xyz[9] = { 0.4124564f, 0.3575761f, 0.1804375f, 0.2126729f, 0.7151522f,
+                                          0.0721750f, 0.0193339f, 0.1191920f, 0.9503041f };
+    float srgb_to_cam[9];
+    mat3mul(srgb_to_cam, &adobe_XYZ_to_CAM[0][0], srgb_to_xyz);
+    for(int row = 0; row < 9; row += 3)
+    {
+      const float sum = srgb_to_cam[row] + srgb_to_cam[row + 1] + srgb_to_cam[row + 2];
+      for(int j = 0; j < 3; j++) srgb_to_cam[row + j] /= sum;
+    }
+    mat3inv(cam_to_srgb, srgb_to_cam);
+  }
+  // the header writes AsShotNeutral = 1 / multiplier of the white balance
+  for(int n = 0; n < 9; n++) cam_to_srgb[n] *= wb_coeffs[n % 3] / wb_coeffs[1];
+
+  size_t preview_len = 0;
+  uint8_t *preview = _preview_jpeg(pixel, wd, ht, filter, xtrans, cam_to_srgb, &preview_len);
+  if(!IS_NULL_PTR(exif) || !IS_NULL_PTR(preview))
+    dt_exif_write_blob(exif, exif_len, filename, 0, preview, preview_len);
+  dt_free(preview);
   return 0;
 }
 
