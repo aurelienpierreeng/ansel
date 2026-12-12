@@ -117,6 +117,37 @@ pins that contract; `-d history` shows the hold times.
 The named-rwlock diagnostic lives in `system/dtpthread.h` (`dt_pthread_rwlock_set_name()`,
 opt-in per lock, combine with `-d history`); `dev->history_mutex` is named in `dt_dev_init()`.
 
+## A slider tick resyncs the top history item only, and the walk is bounded by the marker's position
+
+*Measured 2026-12-12, on top of `fa05130dcf`.* Dragging a slider, or turning the wheel more than twice
+in a row, left the image unchanged until the gesture ended, then showed it after a second or more;
+a single click or key press had no delay.
+
+Two causes, both measured with `-d history -d dev -d perf` on a 6064x4040 NEF in Xephyr (a
+scripted wheel of 12 ticks, 80 ms apart, on filmic's white exposure; the resync times below are
+the `resynced from snapshot in N ms` lines):
+
+- **`dt_iop_module_has_raster_mask()` was true for every module.** It tested the `DEVELOP_MASK_RASTER`
+  bit of `mask_mode`, which the default blend params set (`_default_blendop_params`, `SHAPE |
+  PARAMETRIC | RASTER`): it says the mode is not switched off, not that a raster mask is in use. The
+  commit therefore always took the full-resync branch (`dt_dev_pixelpipe_resync_history_all()`,
+  `SYNCH`) instead of the top-item one: three resyncs of 75-105 ms per tick instead of two, and no
+  frame between them while commits kept coming, since `_resync_pipe_with_history()` loops until the
+  pipe's flags stay clear. It now asks `dt_develop_blend_get_mask_usage()` for `raster_used`.
+- **`_synch_top_snapshot()` walked the whole history when its marker was stale.** It goes back from
+  the top until it meets the item last synced, by hash or by identity. A commit landing during a
+  resync rewrites the top item through `dt_dev_history_cow_touch()` (the snapshot holds the old
+  one), and the worker then stores the item it synced, which is no longer in the list, as the
+  marker: nothing matches, and every node was resynced. 1.1-1.4 s on a 19-item history, at each
+  pass of the gesture. It now also stops at the item below the marker's `num`, and always
+  resyncs the top item.
+
+After both: the longest resync of the 12-tick wheel is 163 ms (was 1429 ms), the last image is
+drawn ~270 ms after the last tick, and images are drawn during the gesture. What is left is the
+cost of one top resync, 70-100 ms of which ~25 ms is `dt_dev_pixelpipe_sync_no_history()` and
+~50 ms the commit of the edited module (filmic here): it bounds the gesture's frame rate, and has
+not been investigated.
+
 ## Drawn-mask drags render from the transient slot; history is written once, on release
 
 *Found `532c0c24da`, 2026-08-28.*

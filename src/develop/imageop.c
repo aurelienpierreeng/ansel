@@ -1195,11 +1195,15 @@ gboolean dt_iop_module_has_raster_mask(const dt_iop_module_t *module)
 {
   if(IS_NULL_PTR(module)) return FALSE;
 
-  const gboolean mask_mode_raster = module->blend_params
-                                    && ((module->blend_params->mask_mode & DEVELOP_MASK_RASTER) == DEVELOP_MASK_RASTER);
-  const gboolean has_raster_sink = (!IS_NULL_PTR(module->raster_mask.sink.source));
+  // The raster bit of mask_mode is set in every module's DEFAULT blend params (see
+  // _default_blendop_params): it says the mode is not switched off, not that a raster mask is
+  // in use. Testing the bit alone made every module "have" one, and every slider tick a full
+  // resync of the pipe instead of a top-item one. A raster mask is in use when the module has
+  // a source to read it from.
+  gboolean raster_used = FALSE;
+  dt_develop_blend_get_mask_usage(module, module->blend_params, NULL, &raster_used, NULL, NULL);
 
-  return mask_mode_raster || has_raster_sink;
+  return raster_used || !IS_NULL_PTR(module->raster_mask.sink.source);
 }
 
 gboolean dt_iop_module_needs_mask_history_ext(const dt_iop_module_t *module, gboolean *raster, gboolean *drawn, gboolean *parametric)
