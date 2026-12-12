@@ -1645,7 +1645,7 @@ static void _blendop_masks_refresh_lists(dt_iop_module_t *module)
   {
     dt_masks_form_t *mask_form = (dt_masks_form_t *)form_node->data;
     if(IS_NULL_PTR(mask_form)) continue;
-    if(mask_form->type & (DT_MASKS_CLONE | DT_MASKS_NON_CLONE)) continue;
+    if(mask_form->type & DT_MASKS_IS_PRIVATE) continue;
     if(!IS_NULL_PTR(group_form) && mask_form->formid == group_form->formid) continue;
     if(!_blendop_masks_is_group_with_shapes(module->dev, mask_form)) continue;
     // Skip groups containing only a single group
@@ -1669,7 +1669,7 @@ static void _blendop_masks_refresh_lists(dt_iop_module_t *module)
   {
     dt_masks_form_t *mask_form = (dt_masks_form_t *)form_node->data;
     if(IS_NULL_PTR(mask_form)) continue;
-    if(mask_form->type & (DT_MASKS_CLONE | DT_MASKS_NON_CLONE)) continue;
+    if(mask_form->type & DT_MASKS_IS_PRIVATE) continue;
     if(!IS_NULL_PTR(group_form) && mask_form->formid == group_form->formid) continue;
     if(_blendop_masks_is_group_with_shapes(module->dev, mask_form)) continue;
 
@@ -2160,28 +2160,7 @@ static void _blendop_masks_group_selection_changed(GtkTreeSelection *selection, 
   dt_dev_masks_selection_change(module->dev, module, formid, FALSE);
 
   // Mark the selected shape as active in the central mask GUI state.
-  if(module->dev && module->dev->form_gui)
-  {
-    gui = module->dev->form_gui;
-    visible_form = dt_masks_get_visible_form(module->dev);
-    const int selected_index = dt_masks_group_index_from_formid(visible_form, formid);
-    if(selected_index >= 0)
-    {
-      gui->group_selected = selected_index;
-      gui->form_selected = TRUE;
-      gui->border_selected = FALSE;
-      gui->source_selected = FALSE;
-      gui->node_selected = FALSE;
-      gui->handle_selected = FALSE;
-      gui->seg_selected = FALSE;
-      gui->handle_border_selected = FALSE;
-      gui->node_selected_idx = -1;
-      gui->form_dragging = FALSE;
-      gui->source_dragging = FALSE;
-      gui->form_rotating = FALSE;
-      gui->pivot_selected = FALSE;
-    }
-  }
+  dt_masks_gui_select_member(module->dev, formid);
   dt_masks_center_view_on_form(module->dev, mask_form);
 }
 

@@ -2061,7 +2061,7 @@ static void _polygon_events_post_expose(cairo_t *cr, float zoom_scale, const dt_
   }
 
   // update clockwise info for the handles
-  else if((mask_gui->type & DT_MASKS_IS_RETOUCHE) != 0 || mask_gui->node_selected || mask_gui->node_dragging >= 0
+  else if((mask_gui->type & DT_MASKS_IS_PRIVATE) != 0 || mask_gui->node_selected || mask_gui->node_dragging >= 0
           || mask_gui->handle_selected)
   {
     gui_points->clockwise = _polygon_is_clockwise(form);

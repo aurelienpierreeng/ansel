@@ -217,11 +217,23 @@ without re-entering the press handler; and the sync is raised *after* the whole 
 written, so a handler that asks is told the truth.
 
 **A toolbar with a NULL `creation_module` is the shape manager's and belongs to no module**, so it
-reports any creation whose form is not a retouch/spot one (`DT_MASKS_IS_RETOUCHE`) — those never
+reports any creation whose form is not a private one (`DT_MASKS_IS_PRIVATE`) — those never
 appear in its tree. Every other toolbar carries its owner in `creation_module` and lights up only
 for that module. The distinction matters because the manager's context menu arms creation with the
 *selected group's* module, not with the manager's own NULL: a strict identity test would leave the
 button that menu just chose unpressed.
+
+**Private and spot settings are two tests, not one** (masks_types.h, on top of 4753c5a2c1). A
+retouch shape carries `DT_MASKS_CLONE` or `DT_MASKS_NON_CLONE`, a shape another module draws for
+itself (negadoctor's dodge and burn) carries `DT_MASKS_MODULE_OWNED`. Every test for "this shape
+belongs to its module" — absent from the blending masks and the shape manager, kept in a
+`GROUP | CLONE` group, skipped by the legacy XMP pass — reads `DT_MASKS_IS_PRIVATE`, all three
+bits. Only the creation settings read `DT_MASKS_IS_RETOUCHE`: `_get_mask_plugin()` and
+`dt_masks_form_uses_spot_defaults()` pick `plugins/darkroom/spots/...` for retouch alone, so a
+module's own shapes are created, and scrolled in creation, with the drawn masks' settings. The two
+used to be the same test; a module that borrowed `NON_CLONE` for privacy then wrote its wheel
+changes to `spots/<shape>/...` keys its shapes never read — `spots/gradient/*` was not even
+declared — and the wheel did nothing to the shape being created.
 
 `_masks_shape_button_defs` is the one table naming a shape's icon and its two button tooltips
 (`label`, `ctrl_label`, phrased as actions) plus its bare `name`. Menu entries offering a shape are

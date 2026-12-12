@@ -1,6 +1,7 @@
 /*
     This file is part of Ansel,
     Copyright (C) 2026 Aurélien PIERRE.
+    Copyright (C) 2026 Guillaume Stutin.
 
     Ansel is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -69,6 +70,10 @@ typedef enum dt_masks_type_t
   DT_MASKS_ELLIPSE = 1 << 5,
   DT_MASKS_BRUSH = 1 << 6,
   DT_MASKS_NON_CLONE = 1 << 7,
+  /* A shape a module draws for itself, outside the blending masks -- a module's own retouching
+   * tool other than retouch. It is private like a retouch shape (DT_MASKS_IS_PRIVATE) but, unlike
+   * one, is created with the drawn masks' settings (plugins/darkroom/masks/...), not the spots'. */
+  DT_MASKS_MODULE_OWNED = 1 << 8,
 
   DT_MASKS_ALL = DT_MASKS_CIRCLE | DT_MASKS_POLYGON | DT_MASKS_GROUP |
                  DT_MASKS_GRADIENT | DT_MASKS_ELLIPSE | DT_MASKS_BRUSH,
@@ -76,7 +81,12 @@ typedef enum dt_masks_type_t
   DT_MASKS_IS_CLOSED_SHAPE = DT_MASKS_CIRCLE | DT_MASKS_ELLIPSE | DT_MASKS_POLYGON,
   DT_MASKS_IS_OPEN_SHAPE   = DT_MASKS_ALL & ~DT_MASKS_IS_CLOSED_SHAPE,
   
+  /* Retouch and spots shapes: the ones created with the spots' settings
+   * (plugins/darkroom/spots/...). */
   DT_MASKS_IS_RETOUCHE = DT_MASKS_CLONE | DT_MASKS_NON_CLONE,
+  /* Shapes that belong to the module that drew them: no blending mask lists them, the shape manager
+   * does not show them, and they live in a group of their own (DT_MASKS_GROUP | DT_MASKS_CLONE). */
+  DT_MASKS_IS_PRIVATE = DT_MASKS_IS_RETOUCHE | DT_MASKS_MODULE_OWNED,
 
   DT_MASKS_IS_PATH_SHAPE   = DT_MASKS_POLYGON | DT_MASKS_BRUSH,
   DT_MASKS_IS_PRIMITIVE_SHAPE = DT_MASKS_CIRCLE | DT_MASKS_ELLIPSE | DT_MASKS_GRADIENT
@@ -94,6 +104,9 @@ typedef enum dt_masks_state_t
   DT_MASKS_STATE_DIFFERENCE = 1 << 5,
   DT_MASKS_STATE_EXCLUSION = 1 << 6,
   DT_MASKS_STATE_NOOP = 1 << 7,
+  // Left out of the shapes shown on the image, and so out of reach of the pointer. Rendering a group
+  // does not read it: what a hidden shape does to the image is for the module that owns it to decide.
+  DT_MASKS_STATE_HIDDEN = 1 << 8,
 
   DT_MASKS_STATE_IS_COMBINE_OP = DT_MASKS_STATE_UNION | DT_MASKS_STATE_INTERSECTION | DT_MASKS_STATE_DIFFERENCE | DT_MASKS_STATE_EXCLUSION
 } dt_masks_state_t;
@@ -193,7 +206,7 @@ typedef struct dt_masks_form_info_t
   dt_masks_type_t type;
   int             version;
   gboolean        is_group;
-  gboolean        is_retouch;   /* (type & DT_MASKS_IS_RETOUCHE) != 0 */
+  gboolean        is_private;   /* (type & DT_MASKS_IS_PRIVATE) != 0 */
   guint           member_count; /* 0 unless is_group */
   char            name[DT_MASKS_FORM_NAME_LEN];
 } dt_masks_form_info_t;

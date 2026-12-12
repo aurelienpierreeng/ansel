@@ -654,6 +654,23 @@ static dt_bauhaus_combobox_entry_t *new_combobox_separator(const float row_heigh
   return entry;
 }
 
+/**
+ * @brief Create a new combobox section title.
+ *
+ * A separator that carries a label: it names the entries below it, is drawn at the height of an entry and, like
+ * any separator, is never selected and does not count in public indexes.
+ *
+ * @param label The section's title.
+ * @return A new combobox section entry.
+ */
+static dt_bauhaus_combobox_entry_t *new_combobox_section(const char *label)
+{
+  dt_bauhaus_combobox_entry_t *entry = new_combobox_separator(1.f);
+  dt_free(entry->label);
+  entry->label = g_strdup(label);
+  return entry;
+}
+
 static void free_combobox_entry(gpointer data)
 {
   dt_bauhaus_combobox_entry_t *entry = (dt_bauhaus_combobox_entry_t *)data;
@@ -1723,6 +1740,7 @@ GtkWidget *dt_bauhaus_slider_from_widget(dt_bauhaus_t *bh, dt_bauhaus_widget_t *
   d->format = "";
   d->factor = 1.0f;
   d->offset = 0.0f;
+  d->text = NULL;
 
   d->last_committed_value = _bh_round_to_n_digits(w, defval);
 
@@ -2006,6 +2024,22 @@ void dt_bauhaus_combobox_insert_separator_with_height(GtkWidget *widget, int pos
   if(entry_pos < 0) return;
   g_ptr_array_insert(d->entries, entry_pos, new_combobox_separator(row_height_factor));
   if(entry_pos <= d->active) d->active++;
+}
+
+gboolean dt_bauhaus_combobox_insert_section(GtkWidget *widget, const char *text, const int value)
+{
+  dt_bauhaus_combobox_data_t *d = _combobox_data(widget);
+  if(IS_NULL_PTR(d) || IS_NULL_PTR(text)) return FALSE;
+
+  for(int i = 0; i < d->entries->len; i++)
+  {
+    const dt_bauhaus_combobox_entry_t *entry = g_ptr_array_index(d->entries, i);
+    if(entry->is_separator || GPOINTER_TO_INT(entry->data) != value) continue;
+    g_ptr_array_insert(d->entries, i, new_combobox_section(text));
+    if(i <= d->active) d->active++;
+    return TRUE;
+  }
+  return FALSE;
 }
 
 int dt_bauhaus_combobox_length(GtkWidget *widget)
@@ -2713,6 +2747,19 @@ static gboolean dt_bauhaus_popup_draw(GtkWidget *widget, cairo_t *crf, gpointer 
       {
         const dt_bauhaus_combobox_entry_t *entry = g_ptr_array_index(d->entries, j);
         const double entry_height = _bh_get_combobox_entry_height(w, entry);
+        if(entry->is_separator && entry->label[0] != '\0')
+        {
+          // a section title, left-aligned against the right-aligned entries, hidden while keys filter them
+          if(w->bauhaus->keys_cnt == 0)
+          {
+            set_color(cr, text_color_insensitive);
+            GdkRectangle bounding_title = { .x = 0., .y = popup_y, .width = main_width, .height = entry_height };
+            show_pango_text(w, context, cr, &bounding_title, entry->label, BH_ALIGN_LEFT, BH_ALIGN_MIDDLE,
+                            PANGO_ELLIPSIZE_END, NULL, NULL, NULL, GTK_STATE_FLAG_INSENSITIVE);
+          }
+          popup_y += entry_height;
+          continue;
+        }
         if(entry->is_separator)
         {
           if(w->bauhaus->keys_cnt == 0)
@@ -3402,6 +3449,7 @@ float dt_bauhaus_slider_get_val(GtkWidget *widget)
 char *dt_bauhaus_slider_get_text(GtkWidget *w, float val)
 {
   const dt_bauhaus_slider_data_t *d = &DT_BAUHAUS_WIDGET(w)->data.slider;
+  if(d->text) return d->text(val * d->factor + d->offset);
   if((d->hard_max * d->factor + d->offset)*(d->hard_min * d->factor + d->offset) < 0)
     return g_strdup_printf("%+.*f%s", d->digits, val * d->factor + d->offset, d->format);
   else
@@ -3557,6 +3605,13 @@ void dt_bauhaus_slider_set_offset(GtkWidget *widget, float offset)
   struct dt_bauhaus_widget_t *w = DT_BAUHAUS_WIDGET(widget);
   dt_bauhaus_slider_data_t *d = &w->data.slider;
   d->offset = offset;
+}
+
+void dt_bauhaus_slider_set_text_func(GtkWidget *widget, char *(*text)(float shown))
+{
+  struct dt_bauhaus_widget_t *w = DT_BAUHAUS_WIDGET(widget);
+  dt_bauhaus_slider_data_t *d = &w->data.slider;
+  d->text = text;
 }
 
 static void _commit_slider_value(struct dt_bauhaus_widget_t *w)
