@@ -1801,13 +1801,27 @@ static void _synch_top_snapshot(dt_dev_pixelpipe_t *pipe, const dt_dev_history_s
     const dt_dev_history_item_t *last_synced
         = (const dt_dev_history_item_t *)dt_atomic_get_ptr(&pipe->last_history_item);
 
-    GList *first_item = NULL;
+    // The top item is always resynced. Older ones are walked only until the item last synced is
+    // met, by hash or by identity -- and, failing both, until the position it held.
+    //
+    // Failing both is the common case under a drag: a commit landing while the worker resyncs
+    // rewrites the top item through a copy (dt_dev_history_cow_touch), and the worker then
+    // stores the item it had synced, which is no longer in the list, as the marker. Nothing
+    // below the top matches it, and the walk used to run to the bottom of the history and
+    // resync every node -- over a second on a 19-item history, again at every pass of the
+    // gesture. In-place rewrites only ever touch the top item, so an item below the marker's
+    // position cannot have changed.
+    GList *first_item = last_item;
     for(GList *history = last_item; history; history = g_list_previous(history))
     {
       dt_dev_history_item_t *hist = (dt_dev_history_item_t *)history->data;
       first_item = history;
 
       if(hist->hash == pipe->last_history_hash || hist == last_synced)
+        break;
+
+      const GList *older = g_list_previous(history);
+      if(last_synced && older && ((const dt_dev_history_item_t *)older->data)->num < last_synced->num)
         break;
     }
 
