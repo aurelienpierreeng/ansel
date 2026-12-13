@@ -31,10 +31,13 @@
 #include "control/user_message.h"
 #include "caches/image_cache.h"
 #include "views/view.h"
-
 #include <gtk/gtk.h>
 #include <gdk/gdkkeysyms.h>
 #include "widgets/widget_settings.h"
+
+#ifdef GDK_WINDOWING_QUARTZ
+#include "osx/osx.h" // conditional-ok: only dt_osx_disallow_fullscreen(), called under the same #ifdef
+#endif
 
 /* Return TRUE if the active GDK display uses the Wayland backend. */
 static gboolean _preview_backend_is_wayland(void)
