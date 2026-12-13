@@ -104,6 +104,7 @@ Related, more specific:
 - `globals-migration.md` — dispatching the `darktable` global through function arguments
 - `pipeline-cache.md` — the cache-wait protocol and raster-mask side-band cachelines
 - `image-type-detection.md` — the provisional → resolved image lifecycle
+- `preview_window.md` — preview window lifecycle, session geometry persistence, multi-monitor placement, and hotplug handling
 
 ## Useful links
 

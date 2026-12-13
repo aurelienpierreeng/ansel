@@ -130,7 +130,11 @@ static void _preview_window_store_geometry(GtkWidget *dialog, const dt_preview_w
     return;
   }
 
-  int x = 0, y = 0, width = 0, height = 0;
+  int x = 0;
+  int y = 0;
+  int width = 0;
+  int height = 0;
+
   gtk_window_get_position(GTK_WINDOW(dialog), &x, &y);
   gtk_window_get_size(GTK_WINDOW(dialog), &width, &height);
 
@@ -405,6 +409,8 @@ _thumb_draw_image(GtkWidget *widget, cairo_t *cr, gpointer user_data)
   int borders = DT_PIXEL_APPLY_DPI(dt_conf_get_int("plugins/darkroom/ui/border_size"));
   w -= 2 * borders;
   h -= 2 * borders;
+  if(w <= 0 || h <= 0)
+    return TRUE;
 
   // FIXME: this gets the color-managed image surface using the color profile of the monitor
   // where the main window sits. Need to detect the monitor of the preview window instead.

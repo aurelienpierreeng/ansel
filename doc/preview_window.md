@@ -1,6 +1,6 @@
 ## Preview Window Management
 
-**Status:** Audited on 2026-12-12 against commit `e406fa0d77` (plus uncommitted changes to `src/gui/dtgtk/preview_window.c`).
+**Status:** Audited on 2026-12-13 against commit `2427346f35`.
 
 ## Window Lifecycle and Geometry Persistence
 

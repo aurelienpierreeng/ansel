@@ -163,6 +163,7 @@ remain right for what is fine to miss: progress, confirmation, a passing state.
 | [`doc/drawlayer.md`](doc/drawlayer.md) | the drawlayer module in full |
 | [`doc/retouch-result-memo.md`](doc/retouch-result-memo.md) | retouch's per-shape memo |
 | [`doc/gtk-patterns.md`](doc/gtk-patterns.md) | layout, focus, repaint and threading patterns |
+| [`doc/preview_window.md`](doc/preview_window.md) | preview window lifecycle, session geometry persistence, multi-monitor placement, and hotplug handling |
 | [`doc/shutdown.md`](doc/shutdown.md) | what a quit waits for, and the window that says so |
 | [`doc/darkroom-redraw.md`](doc/darkroom-redraw.md) | the centre repaint path, priced |
 | [`doc/thumbtable.md`](doc/thumbtable.md) | the thumbnail grid |
