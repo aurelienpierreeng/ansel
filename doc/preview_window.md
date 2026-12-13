@@ -1,6 +1,6 @@
 ## Preview Window Management
 
-**Status:** Audited on 2026-12-12 against commit `b22412ca2a` (plus uncommitted changes to `src/gui/dtgtk/preview_window.c`). Claims reflect static code inspection of `src/gui/dtgtk/preview_window.c` and interactive multi-monitor testing on Linux; Wayland and Win32/Quartz placement notes describe code paths in `_apply_window_placement()` and platform helpers rather than cross-platform runtime measurements.
+**Status:** Audited on 2026-12-12 against commit `e406fa0d77` (plus uncommitted changes to `src/gui/dtgtk/preview_window.c`).
 
 ## Window Lifecycle and Geometry Persistence
 
@@ -8,21 +8,22 @@ Preview windows are managed across the application session and tracked by `_prev
 
 - **Opening a preview window:** Whenever session geometry has already been recorded (`_preview_geometry.valid == TRUE`):
   - If the last state was **unmaximized**, the new window restores the stored size and—on backends supporting explicit positioning—the stored `(x, y)` coordinates on the target monitor.
-  - If the last state was **maximized**, the new window opens maximized on the target monitor. On non-Wayland backends, `_apply_window_placement()` initializes `default_size` to the default `420 × 420` (scaled by DPI) before maximizing; on Wayland, it sets `default_size` to the target monitor's dimensions as a placement hint before `gtk_window_maximize()`.
-- **Unmaximizing a pre-maximized preview:** When a preview window that opened maximized without stored unmaximized dimensions (`_preview_geometry.width == 0`) is unmaximized on a non-Wayland backend, `_preview_window_state_changed()` resizes it to `420 × 420` (scaled by DPI), centers it on its current monitor, and updates `_preview_geometry` accordingly.
+  - If the last state was **maximized**, the new window opens maximized on the target monitor. On non-Wayland backends, `_apply_window_placement()` initializes `default_size` to the default `420 × 420` (scaled by DPI) before maximizing; on Wayland, it sets `default_size` to the target monitor's dimensions as a placement hint. In `dt_preview_window_spawn()`, `gtk_window_present()` is called before `gtk_window_maximize()` so the window manager maps and activates the window on the target monitor prior to maximizing.
+- **Unmaximizing a pre-maximized preview:** When a preview window that opened maximized without stored unmaximized dimensions (`_preview_geometry.width == 0`) is unmaximized by the user, `_preview_window_state_changed()` resizes it to `420 × 420` (scaled by DPI), centers it on its current monitor (on non-Wayland backends), and updates `_preview_geometry` accordingly.
 - **First launch:** At the start of an Ansel session (`_preview_geometry.valid == FALSE`), the first preview window opens at a default size (`420 × 420` scaled by DPI). On backends supporting explicit positioning (X11 / Win32), it is centered on the target monitor; on Wayland, initial placement is left to the compositor.
 - **Closing preview windows:**
   - There is no stack or linked list of open previews. Only the most recently opened preview (`_last_opened_preview`) updates `_preview_geometry`.
-  - When `_last_opened_preview` closes while mapped (`gtk_widget_get_mapped(dialog) == TRUE`), `_preview_window_prepare_close()` captures its final monitor and maximized state in `_preview_geometry`, then sets `_last_opened_preview = NULL`.
-    - If closed **unmaximized**, its final `(x, y)` position and `(width, height)` size are preserved.
-    - If closed **maximized**, `_preview_geometry.width` and `_preview_geometry.height` are cleared to `0` so any subsequent preview unmaximized later falls back to the centered `420 × 420` default.
+  - Preview windows close via `_close_preview_popup()` (triggered by `Esc`, window close `delete-event`, or `DT_SIGNAL_IMAGE_REMOVED` when the displayed `imgid` is deleted from the database), which calls `_preview_window_prepare_close()` before `gtk_widget_destroy()`.
+  - When `_last_opened_preview` closes, `_preview_window_prepare_close()` preserves its target monitor in `_preview_geometry`, sets `preview->close_prepared = TRUE`, and clears `_last_opened_preview = NULL`:
+    - If closed **unmaximized** while mapped (`gtk_widget_get_mapped(dialog) == TRUE`), its final `(x, y)` position and `(width, height)` size are stored (`has_custom_bounds = TRUE` when differing from the `420 × 420` DPI-scaled default).
+    - If closed **maximized** (`_preview_geometry.is_maximized == TRUE`), `_preview_geometry.width` and `_preview_geometry.height` are cleared to `0` and `has_custom_bounds` is reset to `FALSE` so any subsequent preview unmaximized later falls back to the centered `420 × 420` default.
   - Any older previews that remain open after `_last_opened_preview` closes are decoupled from geometry tracking and will not update `_preview_geometry` when moved, resized, or closed later.
   - Closing an older preview while `_last_opened_preview` is still open leaves `_preview_geometry` untouched.
   - `_preview_geometry` is preserved across the entire Ansel session even after all preview windows are closed (`_preview_count == 0`), so reopening a preview later restores the exact final state of the last opened window.
 - **Focus behavior after closing:**
   - When other preview windows remain open (`_preview_count > 1`), `_preview_window_prepare_close()` does not explicitly call `gtk_window_present_with_time()` on another preview window, leaving focus handling to the window manager.
   - When the last open preview window closes (`_preview_count == 1`), `_preview_window_prepare_close()` explicitly presents the main Ansel window (`dt_gui_main_window()`).
-- **Resizing a preview window:** A window can be resized using the window handles, down to a minimal size (`350 × 350` scaled by DPI), or maximized via the title bar decoration. Configure events are ignored while `_preview_geometry.is_maximized` is `TRUE` so startup transitions cannot overwrite cleared restore bounds.
+- **Resizing and state guards:** A window can be resized using the window handles, down to a minimal size (`350 × 350` scaled by DPI), or maximized via the title bar decoration. `_preview_window_state_changed()` ignores unmapped/teardown events (`!gtk_widget_get_mapped(dialog)` or `close_prepared`), and `_preview_window_configure()` ignores events while `_preview_geometry.is_maximized` is `TRUE` (and rejects transitional full-screen frames) so startup or teardown transitions cannot overwrite stored restore bounds.
 
 ## Target Monitor Resolution
 
