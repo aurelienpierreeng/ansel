@@ -489,6 +489,19 @@ static GdkMonitor *_resolve_target_monitor(GtkWidget *window, const dt_preview_w
   return gdk_display_get_primary_monitor(display);
 }
 
+static void _center_default_window(GtkWindow *window, const GdkRectangle *geometry, const gboolean is_wayland)
+{
+  const int def_w = DT_PIXEL_APPLY_DPI(420);
+  const int def_h = DT_PIXEL_APPLY_DPI(420);
+  if(!is_wayland)
+  {
+    const int center_x = geometry->x + (geometry->width - def_w) / 2;
+    const int center_y = geometry->y + (geometry->height - def_h) / 2;
+    gtk_window_move(window, center_x, center_y);
+  }
+  gtk_window_set_default_size(window, def_w, def_h);
+}
+
 /* Apply initial window position and default size before mapping (maximize is deferred until after mapping). */
 static void _apply_window_placement(GtkWindow *window, const dt_preview_window_geometry_t *geo)
 {
@@ -500,42 +513,22 @@ static void _apply_window_placement(GtkWindow *window, const dt_preview_window_g
 
   const gboolean is_wayland = _preview_backend_is_wayland();
 
-  if(geo->valid && geo->is_maximized)
+  if(geo->valid && geo->is_maximized && is_wayland)
   {
+    /* Wayland: hint target monitor via full monitor dimensions before maximizing. */
     gtk_window_move(window, geometry.x, geometry.y);
-    if(is_wayland)
-    {
-      /* Wayland: hint target monitor via full monitor dimensions before maximizing. */
-      gtk_window_set_default_size(window, geometry.width, geometry.height);
-    }
-    else
-    {
-      /* X11 / Win32: initialize normal size to default 420x420 so unmaximizing
-       * restores to the default dimensions rather than full-screen. */
-      const int def_w = DT_PIXEL_APPLY_DPI(420);
-      const int def_h = DT_PIXEL_APPLY_DPI(420);
-      gtk_window_set_default_size(window, def_w, def_h);
-    }
+    gtk_window_set_default_size(window, geometry.width, geometry.height);
   }
-  else if(geo->valid)
+  else if(geo->valid && !geo->is_maximized)
   {
     if(!is_wayland)
-    {
       gtk_window_move(window, geo->x, geo->y);
-    }
     gtk_window_set_default_size(window, geo->width, geo->height);
   }
   else
   {
-    const int def_w = DT_PIXEL_APPLY_DPI(420);
-    const int def_h = DT_PIXEL_APPLY_DPI(420);
-    if(!is_wayland)
-    {
-      const int center_x = geometry.x + (geometry.width - def_w) / 2;
-      const int center_y = geometry.y + (geometry.height - def_h) / 2;
-      gtk_window_move(window, center_x, center_y);
-    }
-    gtk_window_set_default_size(window, def_w, def_h);
+    /* Default placement or X11/Win32 unmaximize fallback: centered 420x420. */
+    _center_default_window(window, &geometry, is_wayland);
   }
 }
 

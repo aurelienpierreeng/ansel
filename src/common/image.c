@@ -124,7 +124,6 @@
 #endif
 #include <glib/gstdio.h>
 #include "common/utility.h"
-#include "control/signal.h"
 
 typedef struct dt_undo_monochrome_t
 {
@@ -1512,6 +1511,13 @@ static void _remove_undo_data_free(gpointer data)
   dt_free(undo);
 }
 
+static dt_image_removed_handler_t _image_removed_handler = NULL;
+
+void dt_image_set_removed_handler(dt_image_removed_handler_t handler)
+{
+  _image_removed_handler = handler;
+}
+
 static void _image_remove(const int32_t imgid, const gboolean undo)
 {
   // if a local copy exists, remove it
@@ -1552,7 +1558,8 @@ static void _image_remove(const int32_t imgid, const gboolean undo)
    * there renders as a husk that no later pass replaces. */
   dt_mipmap_cache_remove_all_sizes(imgid, TRUE);
 
-  DT_DEBUG_CONTROL_SIGNAL_RAISE(dt_control_signal_get_global(), DT_SIGNAL_IMAGE_REMOVED, imgid);
+  if(_image_removed_handler)
+    _image_removed_handler(imgid);
 }
 
 void dt_image_remove(const int32_t imgid)
