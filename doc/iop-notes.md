@@ -12,7 +12,7 @@
 > that is recorded rather than quietly corrected: how a claim was wrong is usually the more
 > useful thing to know.
 
-The drawlayer module has its own full account in [`drawlayer.md`](drawlayer.md); retouch's per-shape memo in [`retouch-result-memo.md`](retouch-result-memo.md).
+The drawlayer module has its own full account in [`drawlayer.md`](drawlayer.md); retouch's per-shape memo in [`retouch-result-memo.md`](retouch-result-memo.md); negadoctor's findings in [`negadoctor.md`](negadoctor.md).
 
 ## ashift: preview buffer and crop geometry
 

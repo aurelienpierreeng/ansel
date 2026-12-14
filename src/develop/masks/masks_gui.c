@@ -138,10 +138,10 @@ static gboolean _masks_shape_button_is_current_creation(dt_develop_t *dev,
   if(!(visible_form->type & data->types[button_index])) return FALSE;
 
   /* A toolbar with no creation_module belongs to no module: it is the shape manager's, which lists
-   * every plain drawn shape whoever created it, so it reports any creation but a retouch/spot one,
+   * every plain drawn shape whoever created it, so it reports any creation but a private one,
    * whose shapes it never shows. Every other toolbar is a module's own and speaks only for it. */
   if(IS_NULL_PTR(data->config.creation_module))
-    return (visible_form->type & DT_MASKS_IS_RETOUCHE) == 0;
+    return (visible_form->type & DT_MASKS_IS_PRIVATE) == 0;
 
   return mask_gui->creation_module == data->config.creation_module;
 }
@@ -1027,7 +1027,7 @@ GtkWidget *dt_masks_create_menu(dt_masks_form_gui_t *gui, dt_masks_form_t *form,
 
   /*  Operation */
 
-  if(!gui->creation && !(form->type & DT_MASKS_IS_RETOUCHE) && (op_form) && !gui->node_selected)
+  if(!gui->creation && !(form->type & DT_MASKS_IS_PRIVATE) && (op_form) && !gui->node_selected)
   {
     menu_item = ctx_gtk_menu_item_new_with_markup(_("Operation"), menu, NULL, gui);
     GtkWidget *sub_menu = gtk_menu_new();
@@ -2273,6 +2273,12 @@ gboolean dt_masks_delete_shape(struct dt_iop_module_t *module, dt_masks_form_t *
   return _masks_remove_or_delete_finish(module, sel, parent_id, mask_gui, form_id, FALSE);
 }
 
+gboolean dt_masks_module_is_creating(const dt_iop_module_t *module)
+{
+  const dt_masks_form_gui_t *const mask_gui = module->dev->form_gui;
+  return !IS_NULL_PTR(mask_gui) && mask_gui->creation && mask_gui->creation_module == module;
+}
+
 gboolean dt_masks_form_exit_creation(dt_iop_module_t *module, dt_masks_form_gui_t *mask_gui)
 {
   if(IS_NULL_PTR(mask_gui)) return FALSE;
@@ -2356,28 +2362,11 @@ gboolean dt_masks_form_exit_creation(dt_iop_module_t *module, dt_masks_form_gui_
 
       if(last_formid > 0 && !IS_NULL_PTR(dev) && !IS_NULL_PTR(dev->form_gui))
       {
-        dt_masks_form_gui_t *current_gui = dev->form_gui;
-        dt_masks_form_t *visible_form = dt_masks_get_visible_form(dev);
-        const int selected_index = dt_masks_group_index_from_formid(visible_form, last_formid);
-        if(selected_index >= 0)
-        {
-          // The displayed overlay is the module group; select the last completed
-          // form inside that group once creation is closed.
-          current_gui->group_selected = selected_index;
-          current_gui->form_selected = TRUE;
-          // reset other variables
-          current_gui->border_selected = FALSE;
-          current_gui->source_selected = FALSE;
-          current_gui->node_selected = FALSE;
-          current_gui->handle_selected = FALSE;
-          current_gui->seg_selected = FALSE;
-          current_gui->handle_border_selected = FALSE;
-          current_gui->node_selected_idx = -1;
-          current_gui->form_dragging = FALSE;
-          current_gui->source_dragging = FALSE;
-          current_gui->form_rotating = FALSE;
-          current_gui->pivot_selected = FALSE;
-        }
+        // The displayed overlay is the module group; select the last completed
+        // form inside that group once creation is closed, and tell the module, whose own
+        // list of shapes was cleared with the form GUI above.
+        dt_masks_gui_select_member(dev, last_formid);
+        dt_masks_select_form(dev, creation_module, dt_masks_get_from_id(dev, last_formid));
       }
     }
     else if(last_formid > 0)
@@ -2631,7 +2620,7 @@ void dt_masks_gui_form_save_creation(dt_develop_t *develop, dt_iop_module_t *mod
     if(IS_NULL_PTR(group_form))
     {
       // we create a new group
-      if(mask_form->type & (DT_MASKS_CLONE | DT_MASKS_NON_CLONE))
+      if(mask_form->type & DT_MASKS_IS_PRIVATE)
         group_form = _group_create(develop, module, DT_MASKS_GROUP | DT_MASKS_CLONE);
       else
         group_form = _group_create(develop, module, DT_MASKS_GROUP);
@@ -5048,7 +5037,7 @@ void dt_masks_iop_combo_populate(GtkWidget *widget, void *data)
   for(GList *form_node = module->dev->forms; form_node; form_node = g_list_next(form_node))
   {
     dt_masks_form_t *mask_form = (dt_masks_form_t *)form_node->data;
-    if((mask_form->type & (DT_MASKS_CLONE|DT_MASKS_NON_CLONE))
+    if((mask_form->type & DT_MASKS_IS_PRIVATE)
        || mask_form->formid == module->blend_params->mask_id)
     {
       continue;
@@ -5273,8 +5262,9 @@ float dt_masks_form_set_interaction_value(dt_develop_t *dev, const int group_id,
 
 const char * _get_mask_plugin(dt_masks_form_t *mask_form)
 {
-  // Internal masks are used by spots removal and retouch modules
-  if(mask_form->type & (DT_MASKS_CLONE | DT_MASKS_NON_CLONE))
+  // Internal masks are used by spots removal and retouch modules; a module's own shapes
+  // (DT_MASKS_MODULE_OWNED) take the drawn masks' settings
+  if(mask_form->type & DT_MASKS_IS_RETOUCHE)
     return "spots";
   // Regular all-purpose masks
   else
@@ -5404,6 +5394,8 @@ void dt_masks_group_ungroup(dt_develop_t *dev, dt_masks_form_t *dest_group, dt_m
   for(GList *group_node = group_form->points; group_node; group_node = g_list_next(group_node))
   {
     dt_masks_form_group_t *group_entry = (dt_masks_form_group_t *)group_node->data;
+    // the flat group is what the image shows: a hidden member stays out of it, with all it holds
+    if(group_entry->state & DT_MASKS_STATE_HIDDEN) continue;
     dt_masks_form_t *mask_form = dt_masks_get_from_id(dev, group_entry->formid);
     if(mask_form)
     {
@@ -5571,6 +5563,30 @@ void dt_masks_select_form(dt_develop_t *dev, struct dt_iop_module_t *module, dt_
 
   if(!IS_NULL_PTR(module) && module->masks_selection_changed)
     module->masks_selection_changed(module, selected_formid);
+}
+
+gboolean dt_masks_gui_select_member(dt_develop_t *dev, const int formid)
+{
+  if(IS_NULL_PTR(dev) || IS_NULL_PTR(dev->form_gui)) return FALSE;
+  const int selected_index = dt_masks_group_index_from_formid(dt_masks_get_visible_form(dev), formid);
+  if(selected_index < 0) return FALSE;
+
+  dt_masks_form_gui_t *gui = dev->form_gui;
+  gui->group_selected = selected_index;
+  gui->form_selected = TRUE;
+  gui->border_selected = FALSE;
+  gui->source_selected = FALSE;
+  gui->node_selected = FALSE;
+  gui->handle_selected = FALSE;
+  gui->seg_selected = FALSE;
+  gui->handle_border_selected = FALSE;
+  gui->node_selected_idx = -1;
+  gui->form_dragging = FALSE;
+  gui->source_dragging = FALSE;
+  gui->form_rotating = FALSE;
+  gui->pivot_selected = FALSE;
+  dt_control_queue_redraw_center();
+  return TRUE;
 }
 
 /**

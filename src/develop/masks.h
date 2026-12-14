@@ -367,10 +367,11 @@ typedef struct dt_masks_dynbuf_t
 
 
 
-// Clone and spot forms share the same default presets, while regular drawn masks use their own.
+// Clone and spot forms share the same default presets, while regular drawn masks -- and a module's
+// own shapes (DT_MASKS_MODULE_OWNED) -- use their own.
 static inline gboolean dt_masks_form_uses_spot_defaults(const dt_masks_form_t *form)
 {
-  return (form->type & (DT_MASKS_CLONE | DT_MASKS_NON_CLONE)) != 0;
+  return (form->type & DT_MASKS_IS_RETOUCHE) != 0;
 }
 
 static inline gboolean dt_masks_form_is_clone(const dt_masks_form_t *form)

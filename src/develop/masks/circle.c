@@ -1025,7 +1025,7 @@ static dt_masks_raster_result_t _circle_get_mask_roi(const dt_iop_module_t *cons
 
 static void _circle_sanitize_config(dt_masks_type_t type)
 {
-  if(type & (DT_MASKS_CLONE|DT_MASKS_NON_CLONE))
+  if(type & DT_MASKS_IS_RETOUCHE)
   {
     dt_conf_get_and_sanitize_float("plugins/darkroom/spots/circle/size", 0.001f, 0.5f);
     dt_conf_get_and_sanitize_float("plugins/darkroom/spots/circle/border", 0.0005f, 0.5f);

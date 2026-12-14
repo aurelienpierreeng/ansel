@@ -3209,12 +3209,12 @@ msgid "print exposure adjustment"
 msgstr "ajustement exposition"
 
 #: ../build/src/iop/introspection_negadoctor.c:261 ../src/iop/negadoctor.c:388
-msgid "black and white film"
-msgstr "film noir & blanc"
+msgid "black and white negative"
+msgstr "négatif noir & blanc"
 
 #: ../build/src/iop/introspection_negadoctor.c:262 ../src/iop/negadoctor.c:373
-msgid "color film"
-msgstr "film couleur"
+msgid "color negative"
+msgstr "négatif couleur"
 
 #: ../build/src/iop/introspection_profile_gamma.c:85
 #: ../build/src/iop/introspection_profile_gamma.c:158
