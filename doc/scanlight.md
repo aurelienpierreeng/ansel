@@ -103,7 +103,8 @@ W, IR. The defaults were chosen on Fujifilm bodies in single-shot drive (about 3
 When `dt_scanlight_sequence_t.fire` is set, the sequencer calls it in place of the pulse, and goes
 on once it returns. The light's module sets it when a camera is open in the Camera module, to fire
 that camera over USB and wait for its picture ([`camera-control.md`](camera-control.md)). Then `pulse_ms` and the focus are not used, and a shot
-that does not come stops the sequence and sets `sequence_failed`.
+that does not come stops the sequence and sets `sequence_failed`. The light's module says which
+fires the camera, USB or the light.
 
 The waits are `g_cond_wait_until()` on the monotonic clock. On Windows, the port is a synchronous
 handle, on which a write waits for the reader's `ReadFile()` to time out: the read timeout is
@@ -169,6 +170,12 @@ the session's settings, the right one what is used while shooting.
   question before `SET_COLOR` with its save flag, which also lights R, G, B (the firmware does,
   and so does the web app). The trim sliders are written only by **Write to the light**. Both then
   ask the light for what it stored.
+- **The sequence buttons choose, Start runs** (*on top of `c5a6410f8e`, 2026-12-14*). R, G, B ·
+  R, G, B, IR · RGB, IR · W, IR are toggles, one active, kept in
+  `studio_capture/light/scanlight/sequence`; on a light without infrared, Start runs R, G, B and the
+  stored choice is left for the next light. Start reads Cancel while a sequence or a normalization
+  runs, and cancels it. After each click it stays insensitive for 500 ms (`LIGHT_START_COOLDOWN_MS`), so a double click does not start a sequence and cancel it
+  at once, or cancel one and start the next.
 - **A light lost during a sequence is an alert** (rule 8): "Capture interrupted", with the item
   `<sequence> on <port>: n of m shots taken`. The sequencer counts its pulses in
   `dt_scanlight_state_t.sequence_shots`. Lost while idle, the module's status says it.

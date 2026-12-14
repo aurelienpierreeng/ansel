@@ -120,6 +120,77 @@ static void _zoom_steps_need_choices_they_can_order(void **state)
   _assert_zoom(NULL, "0", 1, NULL);
 }
 
+static void _assert_files(const char *quality, const gboolean raw, const gboolean processed)
+{
+  gboolean has_raw = !raw;
+  gboolean has_processed = !processed;
+  dt_gphoto_quality_files(quality, &has_raw, &has_processed);
+  assert_int_equal(has_raw, raw);
+  assert_int_equal(has_processed, processed);
+}
+
+static void _the_image_quality_says_which_files_a_shot_gives(void **state)
+{
+  (void)state;
+  // The Z6's imagequality, as gphoto2 --list-all-config listed it on 2026-12-14.
+  _assert_files("NEF (Raw)", TRUE, FALSE);
+  _assert_files("NEF+Fine*", TRUE, TRUE);
+  _assert_files("JPEG Normal", FALSE, TRUE);
+  _assert_files("TIFF", FALSE, TRUE);
+  // Canon's and Sony's ways of naming both, from ptp2's camlibs/ptp2/config.c.
+  _assert_files("RAW", TRUE, FALSE);
+  _assert_files("RAW + Large Fine JPEG", TRUE, TRUE);
+  _assert_files("RAW & JPEG", TRUE, TRUE);
+  // Not known: every setting may apply.
+  _assert_files(NULL, TRUE, TRUE);
+}
+
+static void _assert_choice(const dt_gphoto_setting_t setting, const char *value, const char *expected)
+{
+  char *label = dt_gphoto_choice_label(setting, value);
+  assert_string_equal(label, expected);
+  g_free(label);
+}
+
+static void _a_choice_is_shown_under_its_label(void **state)
+{
+  (void)state;
+  _assert_choice(DT_GPHOTO_RAW_BITS, "0", "12 bits");
+  _assert_choice(DT_GPHOTO_RAW_BITS, "1", "14 bits");
+  _assert_choice(DT_GPHOTO_RAW_BITS, "2", "2");
+  _assert_choice(DT_GPHOTO_SHUTTER, "1/250", "1/250 s");
+  _assert_choice(DT_GPHOTO_RAW_COMPRESSION, "Lossless", "Lossless");
+}
+
+static void _assert_drive(const char *const *choices, const int step, const char *expected)
+{
+  char *value = dt_gphoto_focus_drive_value(choices, step);
+  assert_string_equal(value, expected);
+  g_free(value);
+}
+
+static void _the_lens_drive_takes_steps_or_choices(void **state)
+{
+  (void)state;
+  // Nikon's, a range of motor steps.
+  _assert_drive(NULL, -2, "-500");
+  _assert_drive(NULL, -1, "-50");
+  _assert_drive(NULL, 1, "50");
+  _assert_drive(NULL, 2, "500");
+  // Canon's and Olympus's, then Panasonic's, as camlibs/ptp2/config.c lists them.
+  const char *const canon[] = { "Near 1", "Near 2", "Near 3", "None", "Far 1", "Far 2", "Far 3", NULL };
+  _assert_drive(canon, -2, "Near 3");
+  _assert_drive(canon, -1, "Near 1");
+  _assert_drive(canon, 1, "Far 1");
+  _assert_drive(canon, 2, "Far 3");
+  const char *const panasonic[] = { "Near 1", "Near 2", "None", "Far 1", "Far 2", NULL };
+  _assert_drive(panasonic, -2, "Near 2");
+  _assert_drive(panasonic, 1, "Far 1");
+  // Not laid out around one choice that does not move.
+  const char *const even[] = { "Near", "Far", NULL };
+  assert_null(dt_gphoto_focus_drive_value(even, 1));
+}
+
 int main(int argc, char *argv[])
 {
   const struct CMUnitTest tests[] = {
@@ -129,6 +200,9 @@ int main(int argc, char *argv[])
     cmocka_unit_test(_a_name_that_is_no_duration_is_kept),
     cmocka_unit_test(_zoom_steps_go_from_the_whole_frame_to_the_narrowest_area),
     cmocka_unit_test(_zoom_steps_need_choices_they_can_order),
+    cmocka_unit_test(_the_image_quality_says_which_files_a_shot_gives),
+    cmocka_unit_test(_a_choice_is_shown_under_its_label),
+    cmocka_unit_test(_the_lens_drive_takes_steps_or_choices),
   };
   return cmocka_run_group_tests(tests, NULL, NULL);
 }

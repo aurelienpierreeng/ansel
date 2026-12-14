@@ -61,28 +61,54 @@
 // of a third of a stop, the step of most cameras (1.26 times).
 #define SIXTH_OF_A_STOP (log(1.26) / 2.)
 
-// The names drivers give each setting, the first found is used: ptp2 calls the aperture "f-number"
-// on Nikon and Sony, "aperture" on Canon.
-static const char *const _setting_names[DT_GPHOTO_SETTINGS][3] = {
-  [DT_GPHOTO_ISO] = { "iso", NULL },
+// The lens's motor steps of the small and the large drive steps, when the driver takes a number of
+// steps (Nikon's). Not measured: the Z6's lens could not be driven, and a step's size is each lens's.
+#define FOCUS_STEPS_FINE 50
+#define FOCUS_STEPS_COARSE 500
+
+/** An entry of the driver's configuration: its name, and for a PTP property ptp2 knows only by its
+ * number, the label ptp2 gives it. The same number may be another setting on another maker's camera;
+ * ptp2 labels it from the camera's own maker's table, so the label says which setting it is. */
+typedef struct _entry_t
+{
+  const char *name;
+  const char *label;  // NULL: any
+} _entry_t;
+
+// The entries each setting may be, the first found is used: ptp2 calls the aperture "f-number" on
+// Nikon and Sony, "aperture" on Canon.
+static const _entry_t _setting_entries[DT_GPHOTO_SETTINGS][4] = {
+  [DT_GPHOTO_ISO] = { { "iso" } },
   // On Nikon, "shutterspeed" is in seconds rounded to 4 decimals, where 1/6400 and 1/5000 are both
   // 0.0002s and one is lost; "shutterspeed2" names the speeds exactly, as fractions.
-  [DT_GPHOTO_SHUTTER] = { "shutterspeed2", "shutterspeed", NULL },
-  [DT_GPHOTO_APERTURE] = { "f-number", "aperture", NULL },
-  [DT_GPHOTO_QUALITY] = { "imagequality", "imageformat", NULL },
-  [DT_GPHOTO_TARGET] = { "capturetarget", NULL },
-  // Nikon, Canon, Sony, Fujifilm, Olympus and Panasonic all call it so in ptp2.
-  [DT_GPHOTO_LIVEVIEW_SIZE] = { "liveviewsize", NULL },
+  [DT_GPHOTO_SHUTTER] = { { "shutterspeed2" }, { "shutterspeed" } },
+  [DT_GPHOTO_APERTURE] = { { "f-number" }, { "aperture" } },
+  // Nikon's "silent photography", PTP property 0xd1ad, with the choices 0 and 1. On the Z6, turning it
+  // on in the camera's menu moved it from 0 to 1 (2026-12-15).
+  [DT_GPHOTO_SILENT] = { { "d1ad", "LiveViewPhotography" } },
+  [DT_GPHOTO_TARGET] = { { "capturetarget" } },
+  // "focusarea" is Sony's, "afmethod" Canon's.
+  [DT_GPHOTO_FOCUS_AREA] = { { "focusmetermode" }, { "focusarea" }, { "afmethod" } },
+  [DT_GPHOTO_QUALITY] = { { "imagequality" }, { "imageformat" } },
+  [DT_GPHOTO_RAW_COMPRESSION] = { { "rawcompression" } },
+  // Nikon's PTP property 0xd149, with the choices 0 and 1. On the Z6, 1 gave 14-bit NEFs (exiftool's
+  // BitsPerSample, 2026-12-14): 0 is 12 bits.
+  [DT_GPHOTO_RAW_BITS] = { { "d149", "Raw Bit Mode" } },
+  [DT_GPHOTO_RAW_SIZE] = { { "rawimagesize" } },
+  [DT_GPHOTO_JPEG_SIZE] = { { "imagesize" } },
+  [DT_GPHOTO_COLOR_SPACE] = { { "colorspace" } },
   // Nikon's. Olympus's "liveviewzoom" (3x to 14x) has no choice for the whole frame, and Canon's
   // "eoszoom" is a text whose values ptp2 does not list: neither was tried.
-  [DT_GPHOTO_LIVEVIEW_ZOOM] = { "liveviewzoomarea", NULL },
+  [DT_GPHOTO_LIVEVIEW_ZOOM] = { { "liveviewzoomarea" } },
 };
 
 typedef enum _command_type_t
 {
   COMMAND_CAPTURE,
   COMMAND_SET,
-  COMMAND_FOCUS_POINT
+  COMMAND_FOCUS_POINT,
+  COMMAND_AUTOFOCUS,
+  COMMAND_FOCUS_DRIVE
 } _command_type_t;
 
 typedef struct _command_t
@@ -90,7 +116,7 @@ typedef struct _command_t
   _command_type_t type;
   dt_gphoto_setting_t setting;
   char *value;
-  double x;  // COMMAND_FOCUS_POINT's
+  double x;  // COMMAND_FOCUS_POINT's, and COMMAND_FOCUS_DRIVE's step: see dt_gphoto_drive_focus()
   double y;
 } _command_t;
 
@@ -130,6 +156,9 @@ struct dt_gphoto_t
   int focus_width;
   int focus_height;
   char focus_separator;
+  // The lens drive's choices when the driver lists them (Canon, Olympus, Panasonic), NULL when it takes
+  // a number of steps (Nikon) or has no drive.
+  char **drive_choices;
 
   // Shared, under lock.
   GMutex lock;
@@ -178,7 +207,7 @@ static void _set_message(dt_gphoto_t *cam, const char *text)
 /** libgphoto2 explains its failures through the context, in its own words: kept for the GUI. */
 static void _context_error(__attribute__((unused)) GPContext *context, const char *text, void *data)
 {
-  dt_print(DT_DEBUG_CONTROL, "[gphoto] %s\n", text);
+  dt_print(DT_DEBUG_CAMCTL, "[gphoto] %s\n", text);
   _set_message((dt_gphoto_t *)data, text);
 }
 
@@ -193,7 +222,7 @@ static void _fail(dt_gphoto_t *cam, const dt_gphoto_failure_t kind, const char *
   _failure_t *failure = g_malloc0(sizeof(_failure_t));
   failure->kind = kind;
   failure->item = g_strdup_printf("%s: %s", name, reason);
-  dt_print(DT_DEBUG_CONTROL, "[gphoto] %s\n", failure->item);
+  dt_print(DT_DEBUG_CAMCTL, "[gphoto] %s\n", failure->item);
   g_mutex_lock(&cam->lock);
   g_queue_push_tail(&cam->failures, failure);
   cam->failures_queued++;
@@ -270,6 +299,28 @@ char *dt_gphoto_shutter_label(const char *value)
   return fmod(rounded, 1.) == 0. ? g_strdup_printf(_("1/%.0f s"), rounded) : g_strdup_printf(_("1/%.1f s"), rounded);
 }
 
+char *dt_gphoto_choice_label(const dt_gphoto_setting_t setting, const char *value)
+{
+  if(IS_NULL_PTR(value)) return NULL;
+  if(setting == DT_GPHOTO_SHUTTER) return dt_gphoto_shutter_label(value);
+  if(setting == DT_GPHOTO_RAW_BITS && !g_strcmp0(value, "0")) return g_strdup(_("12 bits"));
+  if(setting == DT_GPHOTO_RAW_BITS && !g_strcmp0(value, "1")) return g_strdup(_("14 bits"));
+  return g_strdup(value);
+}
+
+void dt_gphoto_quality_files(const char *quality, gboolean *raw, gboolean *processed)
+{
+  if(IS_NULL_PTR(quality))
+  {
+    *raw = *processed = TRUE;
+    return;
+  }
+  gchar *lower = g_ascii_strdown(quality, -1);
+  *raw = strstr(lower, "raw") || strstr(lower, "nef");
+  *processed = !*raw || strchr(lower, '+') || strchr(lower, '&');
+  dt_free(lower);
+}
+
 /** Copy a file of the camera into the destination folder. It is read whole into memory, a raw file
  * at most, then written under a temporary name that no import takes for an image, and renamed:
  * the import never sees half a file. */
@@ -326,7 +377,7 @@ static void _download(dt_gphoto_t *cam, const char *camera_folder, const char *n
     g_strlcpy(cam->state.last_file, written, sizeof(cam->state.last_file));
     g_cond_broadcast(&cam->changed);
     g_mutex_unlock(&cam->lock);
-    dt_print(DT_DEBUG_CONTROL, "[gphoto] %s%s%s -> %s, %lu bytes\n", camera_folder,
+    dt_print(DT_DEBUG_CAMCTL, "[gphoto] %s%s%s -> %s, %lu bytes\n", camera_folder,
              g_str_has_suffix(camera_folder, "/") ? "" : "/", name, path, size);
     dt_free(written);
     if(delete_after)
@@ -334,7 +385,7 @@ static void _download(dt_gphoto_t *cam, const char *camera_folder, const char *n
       // Logged, not raised: the copy is in, and whether a shot kept in the camera's internal memory
       // can be deleted, or is already gone once read, has not been measured.
       const int deleted = gp_camera_file_delete(cam->camera, camera_folder, name, cam->context);
-      dt_print(DT_DEBUG_CONTROL, "[gphoto] %s%s%s deleted from the camera: %s\n", camera_folder,
+      dt_print(DT_DEBUG_CAMCTL, "[gphoto] %s%s%s deleted from the camera: %s\n", camera_folder,
                g_str_has_suffix(camera_folder, "/") ? "" : "/", name,
                deleted >= GP_OK ? "yes" : gp_result_as_string(deleted));
     }
@@ -345,17 +396,20 @@ static void _download(dt_gphoto_t *cam, const char *camera_folder, const char *n
 }
 
 /** Read one configuration entry: a choice among values, or a text when @p text is allowed.
- * @return FALSE when the camera has no such entry, or it is of another kind. */
-static gboolean _read_entry(dt_gphoto_t *cam, const char *name, const gboolean text, char **value, char ***choices,
-                            gboolean *readonly)
+ * @return FALSE when the camera has no such entry, or it is of another kind or under another label. */
+static gboolean _read_entry(dt_gphoto_t *cam, const _entry_t *entry, const gboolean text, char **value,
+                            char ***choices, gboolean *readonly)
 {
   CameraWidget *widget = NULL;
-  if(gp_camera_get_single_config(cam->camera, name, &widget, cam->context) < GP_OK) return FALSE;
+  if(gp_camera_get_single_config(cam->camera, entry->name, &widget, cam->context) < GP_OK) return FALSE;
 
   CameraWidgetType type = GP_WIDGET_WINDOW;
   gp_widget_get_type(widget, &type);
+  const char *label = NULL;
+  gp_widget_get_label(widget, &label);
   const gboolean choice = (type == GP_WIDGET_RADIO || type == GP_WIDGET_MENU);
-  const gboolean ok = choice || (text && type == GP_WIDGET_TEXT);
+  const gboolean ok = (choice || (text && type == GP_WIDGET_TEXT))
+                      && (IS_NULL_PTR(entry->label) || !g_strcmp0(label, entry->label));
   if(ok)
   {
     const char *current = NULL;
@@ -384,13 +438,22 @@ static gboolean _read_entry(dt_gphoto_t *cam, const char *name, const gboolean t
   return ok;
 }
 
-/** Set the configuration entry @p name to @p value: a string, or an int for a toggle.
+/** Set the configuration entry @p name to @p value, given as text: a toggle takes it as an int, a
+ * range as a float, a choice or a text as it is. Each driver gives an entry the type it wants, and
+ * one name may be a range on one maker's camera and a list on another's (the lens drive).
  * @return libgphoto2's result. */
-static int _write_entry(dt_gphoto_t *cam, const char *name, const void *value)
+static int _write_entry(dt_gphoto_t *cam, const char *name, const char *value)
 {
   CameraWidget *widget = NULL;
   int result = gp_camera_get_single_config(cam->camera, name, &widget, cam->context);
-  if(result >= GP_OK) result = gp_widget_set_value(widget, value);
+  CameraWidgetType type = GP_WIDGET_TEXT;
+  if(result >= GP_OK) gp_widget_get_type(widget, &type);
+  const int toggle = atoi(value);
+  const float range = (float)g_ascii_strtod(value, NULL);
+  const void *typed = type == GP_WIDGET_TOGGLE  ? (const void *)&toggle
+                      : type == GP_WIDGET_RANGE ? (const void *)&range
+                                                : (const void *)value;
+  if(result >= GP_OK) result = gp_widget_set_value(widget, typed);
   if(result >= GP_OK) result = gp_camera_set_single_config(cam->camera, name, widget, cam->context);
   if(widget) gp_widget_free(widget);
   return result;
@@ -449,8 +512,8 @@ static void _find_focus_point(dt_gphoto_t *cam)
   char *value = NULL;
   char *size = NULL;
   char **sizes = NULL;
-  if(_read_entry(cam, "changeafarea", TRUE, &value, NULL, NULL)
-     && _read_entry(cam, "imagesize", FALSE, &size, &sizes, NULL))
+  if(_read_entry(cam, &(const _entry_t){ "changeafarea" }, TRUE, &value, NULL, NULL)
+     && _read_entry(cam, &(const _entry_t){ "imagesize" }, FALSE, &size, &sizes, NULL))
   {
     for(int k = 0; sizes && sizes[k]; k++)
     {
@@ -468,7 +531,7 @@ static void _find_focus_point(dt_gphoto_t *cam)
       cam->focus_separator = 'x';
     }
   }
-  else if(_read_entry(cam, "spotfocusarea", TRUE, &value, NULL, NULL))
+  else if(_read_entry(cam, &(const _entry_t){ "spotfocusarea" }, TRUE, &value, NULL, NULL))
   {
     cam->focus_entry = "spotfocusarea";
     cam->focus_width = 640;
@@ -478,10 +541,73 @@ static void _find_focus_point(dt_gphoto_t *cam)
   g_strfreev(sizes);
   dt_free(size);
   dt_free(value);
-  dt_print(DT_DEBUG_CONTROL, "[gphoto] focus point: %s %dx%d\n", cam->focus_entry ? cam->focus_entry : "none",
+  dt_print(DT_DEBUG_CAMCTL, "[gphoto] focus point: %s %dx%d\n", cam->focus_entry ? cam->focus_entry : "none",
            cam->focus_width, cam->focus_height);
   g_mutex_lock(&cam->lock);
   cam->state.can_focus_point = !IS_NULL_PTR(cam->focus_entry);
+  g_mutex_unlock(&cam->lock);
+}
+
+char *dt_gphoto_focus_drive_value(const char *const *choices, const int step)
+{
+  if(IS_NULL_PTR(choices))
+    return g_strdup_printf("%d", (step < 0 ? -1 : 1) * (abs(step) > 1 ? FOCUS_STEPS_COARSE : FOCUS_STEPS_FINE));
+  // The lists ptp2 gives are the near steps from the smallest, the choice that does not move, then the
+  // far steps from the smallest: "Near 1", "Near 2", "Near 3", "None", "Far 1", "Far 2", "Far 3". Their
+  // names are translated, so only their places are used.
+  const int n = (int)g_strv_length((gchar **)choices);
+  if(n < 3 || n % 2 == 0) return NULL;
+  const int middle = n / 2;
+  const int index = step == -2 ? middle - 1 : step == -1 ? 0 : step == 1 ? middle + 1 : n - 1;
+  return g_strdup(choices[index]);
+}
+
+/** Find the entries that drive the lens's focus, and of which kind the drive is. ptp2 has an autofocus
+ * toggle for Nikon, Canon and Fujifilm, and a lens drive for Nikon (a range of motor steps), Canon,
+ * Olympus and Panasonic (a list of steps, see dt_gphoto_focus_drive_value()). */
+static void _find_focus_drive(dt_gphoto_t *cam)
+{
+  CameraWidget *widget = NULL;
+  CameraWidgetType autofocus = GP_WIDGET_WINDOW;
+  if(gp_camera_get_single_config(cam->camera, "autofocusdrive", &widget, cam->context) >= GP_OK)
+  {
+    gp_widget_get_type(widget, &autofocus);
+    gp_widget_free(widget);
+  }
+  CameraWidgetType drive = GP_WIDGET_WINDOW;
+  if(gp_camera_get_single_config(cam->camera, "manualfocusdrive", &widget, cam->context) >= GP_OK)
+  {
+    gp_widget_get_type(widget, &drive);
+    gp_widget_free(widget);
+  }
+  // A list is driven only when its places give the steps.
+  char *value = NULL;
+  if(drive == GP_WIDGET_RADIO || drive == GP_WIDGET_MENU)
+    _read_entry(cam, &(const _entry_t){ "manualfocusdrive" }, FALSE, &value, &cam->drive_choices, NULL);
+  dt_free(value);
+  char *step = cam->drive_choices ? dt_gphoto_focus_drive_value((const char *const *)cam->drive_choices, 1) : NULL;
+
+  g_mutex_lock(&cam->lock);
+  cam->state.can_autofocus = autofocus == GP_WIDGET_TOGGLE;
+  cam->state.can_drive_focus = drive == GP_WIDGET_RANGE || !IS_NULL_PTR(step);
+  g_mutex_unlock(&cam->lock);
+  dt_free(step);
+}
+
+/** Let the camera focus by itself, or drive the lens by the command's step. The Z6 with a manual lens
+ * accepts the autofocus and refuses the drive with Invalid Status (doc/camera-control.md). */
+static void _drive_focus(dt_gphoto_t *cam, const _command_t *command)
+{
+  const gboolean autofocus = command->type == COMMAND_AUTOFOCUS;
+  const char *entry = autofocus ? "autofocusdrive" : "manualfocusdrive";
+  char *value = autofocus ? g_strdup("1")
+                          : dt_gphoto_focus_drive_value((const char *const *)cam->drive_choices, (int)command->x);
+  const int result = _write_entry(cam, entry, value);
+  dt_print(DT_DEBUG_CAMCTL, "[gphoto] %s %s: %s\n", entry, value, result >= GP_OK ? "done" : gp_result_as_string(result));
+  dt_free(value);
+  if(result >= GP_OK) return;
+  g_mutex_lock(&cam->lock);
+  cam->state.focus_refused++;
   g_mutex_unlock(&cam->lock);
 }
 
@@ -493,7 +619,7 @@ static void _set_focus_point(dt_gphoto_t *cam, const double x, const double y)
   char text[32];
   g_snprintf(text, sizeof(text), "%d%c%d", px, cam->focus_separator, py);
   const int result = _write_entry(cam, cam->focus_entry, text);
-  dt_print(DT_DEBUG_CONTROL, "[gphoto] focus point %s = %s: %s\n", cam->focus_entry, text,
+  dt_print(DT_DEBUG_CAMCTL, "[gphoto] focus point %s = %s: %s\n", cam->focus_entry, text,
            result >= GP_OK ? "done" : gp_result_as_string(result));
   if(result < GP_OK) return;
   g_mutex_lock(&cam->lock);
@@ -508,12 +634,12 @@ static void _read_settings(dt_gphoto_t *cam)
 {
   _setting_t read[DT_GPHOTO_SETTINGS] = { { 0 } };
   for(int s = 0; s < DT_GPHOTO_SETTINGS; s++)
-    for(int n = 0; _setting_names[s][n] && !read[s].name; n++)
-      if(_read_entry(cam, _setting_names[s][n], FALSE, &read[s].value, &read[s].choices, &read[s].readonly))
-        read[s].name = g_strdup(_setting_names[s][n]);
+    for(int n = 0; _setting_entries[s][n].name && !read[s].name; n++)
+      if(_read_entry(cam, &_setting_entries[s][n], FALSE, &read[s].value, &read[s].choices, &read[s].readonly))
+        read[s].name = g_strdup(_setting_entries[s][n].name);
 
   char *battery = NULL;
-  _read_entry(cam, "batterylevel", TRUE, &battery, NULL, NULL);
+  _read_entry(cam, &(const _entry_t){ "batterylevel" }, TRUE, &battery, NULL, NULL);
 
   g_mutex_lock(&cam->lock);
   gboolean changed = FALSE;
@@ -558,7 +684,7 @@ static void _set_setting(dt_gphoto_t *cam, const dt_gphoto_setting_t setting, co
 
   const int result = _write_entry(cam, name, value);
   if(result < GP_OK)
-    dt_print(DT_DEBUG_CONTROL, "[gphoto] %s = %s refused: %s\n", name, value, gp_result_as_string(result));
+    dt_print(DT_DEBUG_CAMCTL, "[gphoto] %s = %s refused: %s\n", name, value, gp_result_as_string(result));
   dt_free(name);
   // What the camera kept, refused or not.
   cam->settings_dirty = TRUE;
@@ -679,9 +805,8 @@ static void _liveview_off(dt_gphoto_t *cam)
 {
   if(!cam->liveview_on) return;
   cam->liveview_on = FALSE;
-  const int off = 0;
-  const int result = _write_entry(cam, "viewfinder", &off);
-  dt_print(DT_DEBUG_CONTROL, "[gphoto] live view off: %s\n", result >= GP_OK ? "done" : gp_result_as_string(result));
+  const int result = _write_entry(cam, "viewfinder", "0");
+  dt_print(DT_DEBUG_CAMCTL, "[gphoto] live view off: %s\n", result >= GP_OK ? "done" : gp_result_as_string(result));
 
   g_mutex_lock(&cam->lock);
   cam->state.liveview = FALSE;
@@ -716,7 +841,7 @@ static void _preview(dt_gphoto_t *cam)
     // A camera that will not give frames, in a mode or with a setting that forbids live view, says
     // so the same way every time: stop asking, and say why.
     char *reason = _reason(cam, result < GP_OK ? result : GP_ERROR);
-    dt_print(DT_DEBUG_CONTROL, "[gphoto] live view stopped: %s\n", reason);
+    dt_print(DT_DEBUG_CAMCTL, "[gphoto] live view stopped: %s\n", reason);
     _liveview_off(cam);
     g_mutex_lock(&cam->lock);
     cam->liveview_wanted = FALSE;
@@ -738,7 +863,7 @@ static gboolean _wait_for_event(dt_gphoto_t *cam, int *errors, const int wait_ms
   if(result < GP_OK)
   {
     free(data);
-    dt_print(DT_DEBUG_CONTROL, "[gphoto] waiting for an event: %s\n", gp_result_as_string(result));
+    dt_print(DT_DEBUG_CAMCTL, "[gphoto] waiting for an event: %s\n", gp_result_as_string(result));
     if(result == GP_ERROR_CAMERA_BUSY) return TRUE;
     if(++*errors >= LOST_AFTER_ERRORS) return FALSE;
     g_usleep(wait_ms * 1000);
@@ -756,12 +881,12 @@ static gboolean _wait_for_event(dt_gphoto_t *cam, int *errors, const int wait_ms
       break;
     }
     case GP_EVENT_CAPTURE_COMPLETE:
-      dt_print(DT_DEBUG_CONTROL, "[gphoto] capture complete\n");
+      dt_print(DT_DEBUG_CAMCTL, "[gphoto] capture complete\n");
       _set_capturing(cam, FALSE);
       break;
     case GP_EVENT_UNKNOWN:
       // ptp2 reports a property changed on the camera, a turned dial, as an unknown event.
-      dt_print(DT_DEBUG_CONTROL, "[gphoto] %s\n", data ? (const char *)data : "unknown event");
+      dt_print(DT_DEBUG_CAMCTL, "[gphoto] %s\n", data ? (const char *)data : "unknown event");
       cam->settings_dirty = TRUE;
       break;
     case GP_EVENT_TIMEOUT:
@@ -895,7 +1020,7 @@ static gboolean _set_shutter_speed(void *owner, const double seconds)
     timed_out = !g_cond_wait_until(&cam->changed, &cam->lock, deadline);
   const gboolean set = !g_strcmp0(cam->settings[DT_GPHOTO_SHUTTER].value, choice);
   g_mutex_unlock(&cam->lock);
-  dt_print(DT_DEBUG_CONTROL, "[gphoto] shutter speed %s for a light: %s\n", choice, set ? "set" : "not set");
+  dt_print(DT_DEBUG_CAMCTL, "[gphoto] shutter speed %s for a light: %s\n", choice, set ? "set" : "not set");
   dt_free(choice);
   return set;
 }
@@ -919,7 +1044,7 @@ static gpointer _worker(gpointer user_data)
   const dt_gphoto_error_t error = _connect(cam, &result);
   if(error != DT_GPHOTO_OK)
   {
-    dt_print(DT_DEBUG_CONTROL, "[gphoto] no camera opened: %s\n", gp_result_as_string(result));
+    dt_print(DT_DEBUG_CAMCTL, "[gphoto] no camera opened: %s\n", gp_result_as_string(result));
     if(error == DT_GPHOTO_ERROR_OPEN && !cam->state.message[0]) _set_message(cam, gp_result_as_string(result));
     _set_status(cam, DT_GPHOTO_FAILED, error);
   }
@@ -928,9 +1053,10 @@ static gpointer _worker(gpointer user_data)
     CameraAbilities abilities = { 0 };
     gp_camera_get_abilities(cam->camera, &abilities);
     const gboolean can_trigger = (abilities.operations & GP_OPERATION_TRIGGER_CAPTURE) != 0;
-    dt_print(DT_DEBUG_CONTROL, "[gphoto] %s on %s, trigger %d\n", cam->state.model, cam->state.port, can_trigger);
+    dt_print(DT_DEBUG_CAMCTL, "[gphoto] %s on %s, trigger %d\n", cam->state.model, cam->state.port, can_trigger);
     // Before the settings: the zoom's share of the frame needs the sensor's size.
     _find_focus_point(cam);
+    _find_focus_drive(cam);
     _read_settings(cam);
     _set_message(cam, NULL);
     _set_status(cam, DT_GPHOTO_READY, DT_GPHOTO_OK);
@@ -947,6 +1073,8 @@ static gpointer _worker(gpointer user_data)
           _capture(cam, can_trigger);
         else if(command->type == COMMAND_FOCUS_POINT)
           _set_focus_point(cam, command->x, command->y);
+        else if(command->type == COMMAND_AUTOFOCUS || command->type == COMMAND_FOCUS_DRIVE)
+          _drive_focus(cam, command);
         else
           _set_setting(cam, command->setting, command->value);
         _command_free(command);
@@ -975,7 +1103,7 @@ static gpointer _worker(gpointer user_data)
 
       if(!_wait_for_event(cam, &errors, wait_ms))
       {
-        dt_print(DT_DEBUG_CONTROL, "[gphoto] %s stopped answering\n", cam->state.model);
+        dt_print(DT_DEBUG_CAMCTL, "[gphoto] %s stopped answering\n", cam->state.model);
         _set_status(cam, DT_GPHOTO_LOST, DT_GPHOTO_OK);
         break;
       }
@@ -993,6 +1121,8 @@ static gpointer _worker(gpointer user_data)
     if(g_atomic_int_get(&cam->quit)) _liveview_off(cam);
     gp_camera_exit(cam->camera, cam->context);
   }
+  g_strfreev(cam->drive_choices);
+  cam->drive_choices = NULL;
 
   if(cam->camera) gp_camera_unref(cam->camera);
   cam->camera = NULL;
@@ -1103,6 +1233,21 @@ void dt_gphoto_set_focus_point(dt_gphoto_t *camera, const double x, const double
   command->type = COMMAND_FOCUS_POINT;
   command->x = x;
   command->y = y;
+  g_async_queue_push(camera->commands, command);
+}
+
+void dt_gphoto_autofocus(dt_gphoto_t *camera)
+{
+  _command_t *command = g_malloc0(sizeof(_command_t));
+  command->type = COMMAND_AUTOFOCUS;
+  g_async_queue_push(camera->commands, command);
+}
+
+void dt_gphoto_drive_focus(dt_gphoto_t *camera, const int step)
+{
+  _command_t *command = g_malloc0(sizeof(_command_t));
+  command->type = COMMAND_FOCUS_DRIVE;
+  command->x = step;
   g_async_queue_push(camera->commands, command);
 }
 

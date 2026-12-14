@@ -40,6 +40,7 @@
 #include "widgets/button.h"
 #include "widgets/draw.h"
 #include "widgets/label.h"
+#include "widgets/notebook.h"
 #include "widgets/paint.h"
 #include "widgets/togglebutton.h"
 #include "widgets/widget_settings.h"
@@ -65,6 +66,8 @@ typedef struct dt_lib_studio_camera_t
   GtkWidget *controls;  // everything that needs a camera
   GtkWidget *setting[DT_GPHOTO_SETTINGS];
   GtkWidget *delete_after;
+  GtkWidget *autofocus;
+  GtkWidget *focus_drive;   // the row of buttons that move the focus by steps
   GtkWidget *capture;
   GtkWidget *liveview;  // the toggle: its state is the window's, shown or hidden
   GtkWidget *progress;
@@ -90,6 +93,7 @@ typedef struct dt_lib_studio_camera_t
   guint settings_shown;     // the settings_serial the comboboxes were filled from
   char *problem;            // why there is no camera, shown until the next attempt
   gboolean filling;         // the comboboxes are being filled: their changes are not the user's
+  guint focus_refused;      // the state's count last told
 } dt_lib_studio_camera_t;
 
 const char *name(__attribute__((unused)) dt_lib_module_t *self)
@@ -167,7 +171,7 @@ static void _raise_failures(dt_lib_studio_camera_t *d)
 /** Add @p name, the driver's, to @p combo, under the label the setting shows it with. */
 static void _add_choice(GtkWidget *combo, const dt_gphoto_setting_t setting, const char *name)
 {
-  char *label = setting == DT_GPHOTO_SHUTTER ? dt_gphoto_shutter_label(name) : g_strdup(name);
+  char *label = dt_gphoto_choice_label(setting, name);
   dt_bauhaus_combobox_add_full(combo, label, DT_BAUHAUS_COMBOBOX_ALIGN_RIGHT, g_strdup(name), g_free, TRUE);
   dt_free(label);
 }
@@ -195,9 +199,35 @@ static void _update_zoom(dt_lib_studio_camera_t *d)
   dt_free(value);
 }
 
-/** Fill the comboboxes with the camera's choices: a setting the camera lacks is hidden. */
+/** Whether @p setting applies to the files the image quality gives: the raw's settings without a
+ * raw, the JPEG's without a JPEG, do not. */
+static gboolean _applies(const dt_gphoto_setting_t setting, const gboolean raw, const gboolean processed)
+{
+  switch(setting)
+  {
+    case DT_GPHOTO_RAW_COMPRESSION:
+    case DT_GPHOTO_RAW_BITS:
+    case DT_GPHOTO_RAW_SIZE:
+      return raw;
+    case DT_GPHOTO_JPEG_SIZE:
+    case DT_GPHOTO_COLOR_SPACE:
+      return processed;
+    default:
+      return TRUE;
+  }
+}
+
+/** Fill the comboboxes with the camera's choices: a setting the camera lacks, or that does not apply
+ * to the files the image quality gives, is hidden. */
 static void _show_settings(dt_lib_studio_camera_t *d)
 {
+  char *quality = NULL;
+  dt_gphoto_get_setting(d->camera, DT_GPHOTO_QUALITY, &quality, NULL, NULL);
+  gboolean raw = TRUE;
+  gboolean processed = TRUE;
+  dt_gphoto_quality_files(quality, &raw, &processed);
+  dt_free(quality);
+
   d->filling = TRUE;
   for(int s = 0; s < DT_GPHOTO_SETTINGS; s++)
   {
@@ -205,10 +235,20 @@ static void _show_settings(dt_lib_studio_camera_t *d)
     char **choices = NULL;
     gboolean readonly = FALSE;
     GtkWidget *combo = d->setting[s];
-    // The zoom has buttons, and the live view size a combobox only once the window is made.
+    // The zoom has buttons, not a combobox.
     if(IS_NULL_PTR(combo)) continue;
-    if(dt_gphoto_get_setting(d->camera, s, &value, &choices, &readonly) && choices && choices[0])
+    if(_applies(s, raw, processed) && dt_gphoto_get_setting(d->camera, s, &value, &choices, &readonly)
+       && choices && choices[0])
     {
+      if(s == DT_GPHOTO_SILENT)
+      {
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(combo), !g_strcmp0(value, "1"));
+        gtk_widget_set_sensitive(combo, !readonly);
+        gtk_widget_show(combo);
+        g_strfreev(choices);
+        dt_free(value);
+        continue;
+      }
       dt_bauhaus_combobox_clear(combo);
       // Each entry shows a label and keeps the driver's own name, which is what is sent back.
       int current = -1;
@@ -287,6 +327,8 @@ static void _update_sensitivity(dt_lib_studio_camera_t *d)
   gtk_widget_set_sensitive(d->capture, ready && d->state.can_capture && !d->state.capturing && folder && folder[0]);
   gtk_widget_set_visible(d->capture, !ready || d->state.can_capture);
   gtk_widget_set_sensitive(d->liveview, ready && d->state.can_preview);
+  gtk_widget_set_visible(d->autofocus, ready && d->state.can_autofocus);
+  gtk_widget_set_visible(d->focus_drive, ready && d->state.can_drive_focus);
   gtk_widget_set_visible(d->liveview, !ready || d->state.can_preview);
 }
 
@@ -313,6 +355,11 @@ static gboolean _poll(gpointer user_data)
                               dt_conf_get_bool("studio_capture/camera/delete"));
     dt_gphoto_get_state(d->camera, &d->state);
     _raise_failures(d);
+    if(d->state.focus_refused != d->focus_refused)
+    {
+      d->focus_refused = d->state.focus_refused;
+      dt_control_log(_("The camera did not move the focus: it needs a lens it can drive, set to AF."));
+    }
     if(d->state.status == DT_GPHOTO_FAILED || d->state.status == DT_GPHOTO_LOST)
       _end_connection(d);
     else if(d->state.status == DT_GPHOTO_READY && d->state.settings_serial != d->settings_shown)
@@ -336,6 +383,7 @@ static void _connect_toggled(GtkToggleButton *button, dt_lib_studio_camera_t *d)
   {
     if(d->camera) return;
     _set_problem(d, NULL);
+    d->focus_refused = 0;
     d->camera = dt_gphoto_open(dt_conf_get_string_const("studio_capture/camera/model"));
     dt_gphoto_get_state(d->camera, &d->state);
     if(!d->poll) d->poll = g_timeout_add(CAMERA_POLL_MS, _poll, d);
@@ -352,6 +400,22 @@ static void _setting_changed(GtkWidget *combo, dt_lib_studio_camera_t *d)
   const int s = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(combo), "camera-setting"));
   const char *value = (const char *)dt_bauhaus_combobox_get_data(combo);
   if(value) dt_gphoto_set_setting(d->camera, s, value);
+}
+
+static void _silent_toggled(GtkToggleButton *button, dt_lib_studio_camera_t *d)
+{
+  if(d->filling || IS_NULL_PTR(d->camera)) return;
+  dt_gphoto_set_setting(d->camera, DT_GPHOTO_SILENT, gtk_toggle_button_get_active(button) ? "1" : "0");
+}
+
+static void _autofocus_clicked(__attribute__((unused)) GtkButton *button, dt_lib_studio_camera_t *d)
+{
+  if(d->camera) dt_gphoto_autofocus(d->camera);
+}
+
+static void _focus_drive_clicked(GtkButton *button, dt_lib_studio_camera_t *d)
+{
+  if(d->camera) dt_gphoto_drive_focus(d->camera, GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "focus-step")));
 }
 
 static void _delete_toggled(GtkToggleButton *button, __attribute__((unused)) dt_lib_studio_camera_t *d)
@@ -514,7 +578,7 @@ static gboolean _liveview_poll(gpointer user_data)
       else
       {
         // A frame cut short, or in a format the loaders do not know: the next one may do.
-        dt_print(DT_DEBUG_CONTROL, "[studio camera] live view frame %u not decoded: %s\n", serial,
+        dt_print(DT_DEBUG_CAMCTL, "[studio camera] live view frame %u not decoded: %s\n", serial,
                  error ? error->message : "no image");
         gdk_pixbuf_loader_close(loader, NULL);
         d->frame_serial = serial;
@@ -631,18 +695,9 @@ static void _liveview_window_new(dt_lib_studio_camera_t *d)
   gtk_widget_add_events(d->liveview_area, GDK_BUTTON_PRESS_MASK);
   g_signal_connect(G_OBJECT(d->liveview_area), "button-press-event", G_CALLBACK(_liveview_pressed), d);
 
-  // The toolbar, under the frame.
+  // The toolbar, under the frame, styled as the toolbox at the bottom of the left panel.
   GtkWidget *toolbar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, DT_GUI_BOX_SPACING);
-  // The camera's own choices of size, filled at the next poll like the module's settings.
-  GtkWidget *size = dt_bauhaus_combobox_new(dt_bauhaus_get_global(), DT_GUI_MODULE(NULL));
-  d->setting[DT_GPHOTO_LIVEVIEW_SIZE] = size;
-  dt_bauhaus_widget_set_label(size, _("Size"));
-  gtk_widget_set_tooltip_text(size, _("The size of the frames the camera sends"));
-  g_object_set_data(G_OBJECT(size), "camera-setting", GINT_TO_POINTER(DT_GPHOTO_LIVEVIEW_SIZE));
-  g_signal_connect(G_OBJECT(size), "value-changed", G_CALLBACK(_setting_changed), d);
-  gtk_widget_set_no_show_all(size, TRUE);
-  gtk_widget_set_size_request(size, DT_PIXEL_APPLY_DPI(160), -1);
-  gtk_box_pack_start(GTK_BOX(toolbar), size, FALSE, FALSE, 0);
+  gtk_style_context_add_class(gtk_widget_get_style_context(toolbar), "dt-module-toolbox");
   d->zoom_out = _zoom_button(d, dtgtk_cairo_paint_minus_simple, -1, _("Show more of the frame"));
   d->zoom_in = _zoom_button(d, dtgtk_cairo_paint_plus_simple, 1, _("Zoom in on the focus point"));
   gtk_box_pack_start(GTK_BOX(toolbar), d->zoom_out, FALSE, FALSE, 0);
@@ -665,7 +720,7 @@ static void _liveview_window_new(dt_lib_studio_camera_t *d)
   gtk_container_add(GTK_CONTAINER(window), box);
   g_signal_connect(G_OBJECT(window), "delete-event", G_CALLBACK(_liveview_delete), d);
   d->liveview_window = window;
-  // Fill the size and the zoom at the next poll.
+  // Fill the zoom at the next poll.
   d->settings_shown = 0;
 }
 
@@ -723,23 +778,52 @@ void gui_init(dt_lib_module_t *self)
   d->controls = gtk_box_new(GTK_ORIENTATION_VERTICAL, DT_GUI_BOX_SPACING);
   gtk_box_pack_start(GTK_BOX(self->widget), d->controls, FALSE, FALSE, 0);
 
-  /* The settings, with the camera's own choices: each one hidden until the camera shows it has it. */
+  /* The settings, with the camera's own choices: each one hidden until the camera shows it has it.
+   * The exposure's on one tab, the file a shot gives and what depends on it on another. */
+  GtkNotebook *notebook = dt_ui_notebook_new();
+  gtk_box_pack_start(GTK_BOX(d->controls), GTK_WIDGET(notebook), FALSE, FALSE, 0);
+  GtkWidget *exposure = dt_ui_notebook_page(notebook, _("Exposure"), _("How each shot is exposed, and where "
+                                                                        "the camera keeps it"));
+  GtkWidget *file = dt_ui_notebook_page(notebook, _("File options"), _("The file each shot gives, and the "
+                                                                       "settings that depend on it"));
+  GtkWidget *focusing = gtk_box_new(GTK_ORIENTATION_VERTICAL, DT_GUI_BOX_SPACING);
   const char *const labels[DT_GPHOTO_MODULE_SETTINGS] = {
     [DT_GPHOTO_ISO] = _("ISO"),
     [DT_GPHOTO_SHUTTER] = _("Shutter speed"),
     [DT_GPHOTO_APERTURE] = _("Aperture"),
-    [DT_GPHOTO_QUALITY] = _("Image quality"),
     [DT_GPHOTO_TARGET] = _("Kept on"),
+    [DT_GPHOTO_FOCUS_AREA] = _("AF-area mode"),
+    [DT_GPHOTO_QUALITY] = _("Image quality"),
+    [DT_GPHOTO_RAW_COMPRESSION] = _("Raw compression"),
+    [DT_GPHOTO_RAW_BITS] = _("Raw bit depth"),
+    [DT_GPHOTO_RAW_SIZE] = _("Raw size"),
+    [DT_GPHOTO_JPEG_SIZE] = _("JPEG size"),
+    [DT_GPHOTO_COLOR_SPACE] = _("JPEG color space"),
   };
   for(int s = 0; s < DT_GPHOTO_MODULE_SETTINGS; s++)
   {
+    // On or off: a box rather than a list of two.
+    if(s == DT_GPHOTO_SILENT)
+    {
+      d->setting[s] = gtk_check_button_new_with_label(_("Silent photography"));
+      gtk_widget_set_tooltip_text(d->setting[s],
+                                  _("Expose with an electronic shutter: nothing moves in the camera, so no "
+                                    "vibration and no shutter wear. The camera may give no flash and fewer ISO, "
+                                    "and a flickering light may show as bands."));
+      g_signal_connect(G_OBJECT(d->setting[s]), "toggled", G_CALLBACK(_silent_toggled), d);
+      gtk_widget_set_no_show_all(d->setting[s], TRUE);
+      gtk_box_pack_start(GTK_BOX(exposure), d->setting[s], FALSE, FALSE, 0);
+      continue;
+    }
     // No module, as in the other utility modules: a module would make it a processing module's control.
     d->setting[s] = dt_bauhaus_combobox_new(dt_bauhaus_get_global(), DT_GUI_MODULE(NULL));
     dt_bauhaus_widget_set_label(d->setting[s], labels[s]);
     g_object_set_data(G_OBJECT(d->setting[s]), "camera-setting", GINT_TO_POINTER(s));
     g_signal_connect(G_OBJECT(d->setting[s]), "value-changed", G_CALLBACK(_setting_changed), d);
     gtk_widget_set_no_show_all(d->setting[s], TRUE);
-    gtk_box_pack_start(GTK_BOX(d->controls), d->setting[s], FALSE, FALSE, 0);
+    // The enum lists the file's settings from the image quality on.
+    GtkWidget *page = s >= DT_GPHOTO_QUALITY ? file : s == DT_GPHOTO_FOCUS_AREA ? focusing : exposure;
+    gtk_box_pack_start(GTK_BOX(page), d->setting[s], FALSE, FALSE, 0);
   }
 
   d->delete_after = gtk_check_button_new_with_label(_("Delete from the camera once copied"));
@@ -747,7 +831,41 @@ void gui_init(dt_lib_module_t *self)
                                                  "the import folder. Unchecked, the card keeps a copy."));
   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(d->delete_after), dt_conf_get_bool("studio_capture/camera/delete"));
   g_signal_connect(G_OBJECT(d->delete_after), "toggled", G_CALLBACK(_delete_toggled), d);
-  gtk_box_pack_start(GTK_BOX(d->controls), d->delete_after, FALSE, FALSE, 0);
+  gtk_box_pack_start(GTK_BOX(exposure), d->delete_after, FALSE, FALSE, 0);
+
+  /* Focusing, under the exposure: the AF-area mode, then the lens driven from here. */
+  gtk_box_pack_start(GTK_BOX(exposure), dt_ui_section_label_new(_("Focusing")), FALSE, FALSE, 0);
+  gtk_box_pack_start(GTK_BOX(exposure), focusing, FALSE, FALSE, 0);
+  d->autofocus = gtk_button_new_with_label(_("Autofocus"));
+  gtk_widget_set_tooltip_text(d->autofocus, _("Let the camera focus by itself, as a half-press of the shutter "
+                                              "button would"));
+  g_signal_connect(G_OBJECT(d->autofocus), "clicked", G_CALLBACK(_autofocus_clicked), d);
+  gtk_widget_set_no_show_all(d->autofocus, TRUE);
+  gtk_box_pack_start(GTK_BOX(focusing), d->autofocus, FALSE, FALSE, 0);
+  d->focus_drive = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, DT_GUI_BOX_SPACING);
+  gtk_box_set_homogeneous(GTK_BOX(d->focus_drive), TRUE);
+  gtk_widget_set_no_show_all(d->focus_drive, TRUE);
+  const struct
+  {
+    const char *label;
+    int step;  // see dt_gphoto_drive_focus()
+    const char *tooltip;
+  } drives[] = {
+    { "«", -2, N_("Move the focus closer, by a large step") },
+    { "‹", -1, N_("Move the focus closer, by a small step") },
+    { "›", 1, N_("Move the focus towards infinity, by a small step") },
+    { "»", 2, N_("Move the focus towards infinity, by a large step") },
+  };
+  for(size_t k = 0; k < G_N_ELEMENTS(drives); k++)
+  {
+    GtkWidget *button = gtk_button_new_with_label(drives[k].label);
+    gtk_widget_set_tooltip_text(button, _(drives[k].tooltip));
+    g_object_set_data(G_OBJECT(button), "focus-step", GINT_TO_POINTER(drives[k].step));
+    g_signal_connect(G_OBJECT(button), "clicked", G_CALLBACK(_focus_drive_clicked), d);
+    gtk_box_pack_start(GTK_BOX(d->focus_drive), button, TRUE, TRUE, 0);
+    gtk_widget_show(button);
+  }
+  gtk_box_pack_start(GTK_BOX(focusing), d->focus_drive, FALSE, FALSE, 0);
 
   d->capture = gtk_button_new_with_label(_("Take a picture"));
   gtk_widget_set_tooltip_text(d->capture, _("Fire the camera over USB. Shots fired from the camera itself, or "

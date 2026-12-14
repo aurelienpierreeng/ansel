@@ -67,24 +67,66 @@ returns the file's path, and the file is downloaded from there.
 **Deleting from the camera.** Off by default (`studio_capture/camera/delete`), so the card keeps a
 copy. libgphoto2's tether example deletes every file after downloading it. Whether a camera set to
 keep its shots in internal memory fills up when they are not deleted has not been measured, nor
-whether such a shot can be deleted at all: the delete's result is only logged under `-d control`
+whether such a shot can be deleted at all: the delete's result is only logged under `-d camctl`
 (`[gphoto] <file> deleted from the camera: yes`, or libgphoto2's error), never raised, since the
 copy is in.
 
-**The settings** are read with `gp_camera_get_single_config()`, under the first name the driver
-answers to:
+**Any camera libgphoto2 drives.** The module names no maker. A setting is an entry of the driver's
+configuration, found by its name, and shown only when the camera has it. Where makers differ, the
+code follows what the driver says of the entry, never the camera's maker:
+- **One setting, several names.** The table lists each name a driver gives the setting, and the
+  first the camera answers to is used.
+- **A PTP property ptp2 knows only by its number** (`d149`, `d1ad`) may be another setting on
+  another maker's camera. ptp2 labels such an entry from the table of the camera's own maker
+  (`ptp_get_property_description()` in `camlibs/ptp2/ptp.c`), and leaves an unknown one as
+  `PTP Property 0x…`. So the entry is taken only under the label given in the table; on another
+  camera, the setting is hidden.
+- **One name, several types.** `_write_entry()` takes every value as text and writes it as the entry's
+  type asks: an int for a toggle, a float for a range, the text for a list or a text. The lens drive
+  is a range on Nikon and a list on Canon.
 
-| Setting | Names tried |
+The settings are read with `gp_camera_get_single_config()`:
+
+| Setting | Entries tried |
 |---|---|
 | ISO | `iso` |
 | Shutter speed | `shutterspeed2` (ptp2 on Nikon), `shutterspeed` |
 | Aperture | `f-number` (ptp2 on Nikon and Sony), `aperture` (Canon) |
-| Image quality | `imagequality`, `imageformat` |
+| Silent photography | `d1ad` labelled `LiveViewPhotography` (Nikon) |
 | Where shots are kept | `capturetarget` |
+| AF-area mode | `focusmetermode`, `focusarea` (Sony), `afmethod` (Canon) |
+| Image quality | `imagequality`, `imageformat` |
+| Raw compression | `rawcompression` |
+| Raw bit depth | `d149` labelled `Raw Bit Mode` (Nikon) |
+| Raw size | `rawimagesize` |
+| JPEG size | `imagesize` |
+| JPEG color space | `colorspace` |
 | Battery | `batterylevel` (text) |
 
+The names, labels and types were read in libgphoto2 2.5.31's `camlibs/ptp2/config.c` and `ptp.c`
+(2026-12-15, on top of `c5a6410f8e`). Only the Nikon Z6's were tried on a camera: in its
+`gphoto2 --list-all-config`, under a French locale, `d1ad` and `d149` carry the labels of the table,
+untranslated.
+
 Only choice entries (radio, menu) are shown. A setting the camera lacks is hidden. Each entry keeps
-the driver's own name, which is what is set; only its label may differ.
+the driver's own name, which is what is set; only its label may differ (`dt_gphoto_choice_label()`).
+
+The raw's settings are hidden while the image quality gives no raw, and the JPEG's while it gives
+no JPEG (`dt_gphoto_quality_files()`, covered by `test_gphoto`). A quality gives a raw when it says
+`RAW` or `NEF`, and a processed file when it says nothing of a raw or adds one with `+` or `&`.
+
+**Nikon's silent photography** (an electronic shutter) has no name in ptp2 either: it is the PTP
+property `0xd1ad`, listed as `d1ad` with the label `LiveViewPhotography`, and the choices `0` and
+`1`. Measured on the Z6 on 2026-12-15, on top of `c5a6410f8e`, by comparing `gphoto2
+--list-all-config` before and after turning it on in the camera's menu: `d1ad` went from 0 to 1, the
+flash and the highest sensitivities went away, and writing 0 over USB brought them back. Shots taken
+with it on still read 14 in exiftool's `BitsPerSample` (lossless NEF, ISO 100, 0.4 s and 0.6 s,
+`SilentPhotography: On`), and reached the import folder.
+
+**Nikon's raw bit depth** has no name in ptp2: it is the PTP property `0xd149`, listed as `d149` with
+the label `Raw Bit Mode`, and the choices `0` and `1`. On the Z6, with `1`, three NEFs read 14 in exiftool's `BitsPerSample`
+(on top of `c5a6410f8e`, 2026-12-14), so `1` is shown as 14 bits and `0` as 12. The 12 was not
+measured.
 
 **Shutter speeds** are shown as `1/250 s` below a second and `1.3 s` from one
 (`dt_gphoto_shutter_label()`, covered by `test_gphoto`). Measured on the Z6 on 2026-12-10 with
@@ -175,8 +217,12 @@ that `fire` waits on, so that the frame of a sequence knows its files before the
 
 What it shows:
 - **Connect**, then the model and the battery.
-- The five settings, with the camera's own choices. A value set by a dial is shown greyed out.
-- **Delete from the camera once copied**.
+- Two tabs of settings, with the camera's own choices. A value set by a dial is shown greyed out.
+  - **Exposure**: ISO, shutter speed, aperture, **Silent photography**, where shots are kept, and
+    **Delete from the camera once copied**. Under it, **Focusing**: the AF-area mode, **Autofocus**,
+    and four buttons that move the focus closer or towards infinity, by a small or a large step
+    ([Driving the focus](#live-view)).
+  - **File options**: the image quality, then the raw's and the JPEG's settings it calls for.
 - **Take a picture**. It is greyed out from the click until the camera answers, or for 60 s, so a
   second click cannot queue a second shot.
 - **Live view**, in a window of its own ([Live view](#live-view)).
@@ -208,7 +254,7 @@ a camera in a mode that forbids live view answers, every time.
 **Turning it off.** On the Z6, the camera's screen and sensor stay in live view after the last frame,
 until the `viewfinder` setting is cleared. So the thread clears it when frames are no longer wanted,
 and before it closes the camera. A driver without that setting stops by itself, and the failure is
-only logged (`[gphoto] live view off: …` under `-d control`). On the Z6, `PTP Property d1a2 changed,
+only logged (`[gphoto] live view off: …` under `-d camctl`). On the Z6, `PTP Property d1a2 changed,
 "Live View Status"` goes to `0` within a second of each `live view off: done`.
 
 **The module.** **Live view**, under **Take a picture**, opens a window kept above Ansel's only
@@ -228,16 +274,43 @@ the view it is in, Studio Capture: guide type and flip are stored per view
 shared by every view. Only the on/off state is the window's own
 (`studio_capture/camera/liveview_guides`).
 
-**Size and zoom** are two more settings, read and set like the module's, under the names the drivers
-give them, and shown in the window's toolbar rather than the module (`DT_GPHOTO_MODULE_SETTINGS`
-counts the module's):
-- **Size** is `liveviewsize`, a combobox with the camera's own choices. ptp2 gives that name on
-  Nikon, Canon, Sony, Fujifilm, Olympus and Panasonic, read in its `camlibs/ptp2/config.c`.
-- **Zoom** is Nikon's `liveviewzoomarea`, stepped by **−** and **+** (`dt_gphoto_zoom_next()`, covered
-  by `test_gphoto`). Its choices name the width shown in the sensor's pixels, 0 the whole frame. A
-  zoom whose choices are not all numbers is not offered: Olympus's `liveviewzoom` (3x to 14x) has no
-  choice for the whole frame, and Canon's `eoszoom` is a text whose values ptp2 does not list. Neither
-  was tried.
+**The zoom** is one more setting, read and set like the module's, under the name the driver gives
+it, and shown in the window's toolbar rather than the module (`DT_GPHOTO_MODULE_SETTINGS` counts the
+module's). It is Nikon's `liveviewzoomarea`, stepped by **−** and **+** (`dt_gphoto_zoom_next()`,
+covered by `test_gphoto`). Its choices name the width shown in the sensor's pixels, 0 the whole frame.
+A zoom whose choices are not all numbers is not offered: Olympus's `liveviewzoom` (3x to 14x) has no
+choice for the whole frame, and Canon's `eoszoom` is a text whose values ptp2 does not list. Neither
+was tried.
+
+The frame's size (`liveviewsize`) is left as the camera has it: at every size measured below, the
+Z6 sends about as many new frames a second (on top of `c5a6410f8e`, 2026-12-14).
+
+**Focus peaking** is not offered: the camera's own does not reach the frames. On the Z6, Nikon's PTP
+property `0xd1b9` (`d1b9` in ptp2, choices 0 to 3) sets it, but in one `gphoto2` session, five
+previews taken with it at 0, 0, 3, 3 then 1 differed by at most 41 of 255 on one pixel, and otherwise
+by at most 35: no more between levels than between two frames at one level, where peaking would
+paint the edges (on top of `c5a6410f8e`, 2026-12-14).
+
+**Driving the focus.** Two entries, found when the camera opens (`state.can_autofocus`,
+`state.can_drive_focus`); a camera without them shows neither:
+- `autofocusdrive`, a toggle set to 1: the camera focuses by itself. ptp2 has it for Nikon (PTP
+  `AfDrive`, 0x90c1), Canon and Fujifilm.
+- `manualfocusdrive`, the lens drive, of two kinds (`dt_gphoto_focus_drive_value()`, covered by
+  `test_gphoto`):
+  - **A range** of ±32767 on Nikon: the lens's motor moves by that many steps (PTP `MfDrive`,
+    0x9204), 50 for a small step and 500 for a large one (`FOCUS_STEPS_FINE`, `FOCUS_STEPS_COARSE`,
+    not measured). ptp2 passes the sign on as the direction: 200 went out as direction 2 and 200
+    steps. Positive is taken as towards infinity; which way is closer was not measured.
+  - **A list** on Canon, Olympus and Panasonic: `Near 1`, `Near 2`, `Near 3`, `None`, `Far 1`,
+    `Far 2`, `Far 3` (two of each on Panasonic). The names are translated by libgphoto2, so only
+    their places are used: the first and the one before the middle are the small and the large step
+    closer, the one after the middle and the last the small and the large step towards infinity. A
+    list not laid out around one middle choice is not driven. Not tried on a camera.
+
+On the Z6 with a manual lens (f/0, focus mode `Manual`), with live view on, `AfDrive` was answered
+without error and `MfDrive` with `Invalid Status` (0xa004), for both directions and both step sizes
+(on top of `c5a6410f8e`, 2026-12-15, libgphoto2's debug log while the module drove the camera). A
+refusal counts in `state.focus_refused`, and the module says so in a toast.
 
 **The focus point.** A click on the frame sets the camera's focus point
 (`dt_gphoto_set_focus_point()`, in fractions of the whole frame). Each driver takes it its own way,

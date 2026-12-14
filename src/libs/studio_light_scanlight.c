@@ -52,6 +52,9 @@
 #define LIGHT_POLL_MS 200
 // Above this the web app warns of the heat (config.js), a little under the firmware's cutoff.
 #define LIGHT_HOT_MDEGC 77000
+// Start and Cancel share a button: after a click it waits this long, so a double click starts no
+// sequence it would at once cancel, nor cancels one to start the next.
+#define LIGHT_START_COOLDOWN_MS 500
 
 // What the web app's buttons light, in the order of a colour packet: R, G, B, W, IR.
 typedef enum dt_lib_scanlight_mask_t
@@ -125,14 +128,14 @@ typedef struct dt_lib_scanlight_t
   GtkWidget *focus;
   GtkWidget *merge;
   GtkWidget *merge_remove;
-  GtkWidget *sequence_button[LIGHT_SEQUENCES];
+  GtkWidget *sequence_button[LIGHT_SEQUENCES];  // which sequence Start runs, one active at a time
   GtkWidget *test_shutter;
   GtkWidget *normalize;
   GtkWidget *normalize_white;
-  GtkWidget *cancel_control;  // the same as cancel, among the controls
-  GtkWidget *cancel;
+  GtkWidget *cancel_control;  // cancels as start does while a run is going, among the controls
+  GtkWidget *start;           // starts the chosen sequence, and cancels what runs
   GtkWidget *progress;
-  GtkWidget *fired_by;  // says when the Camera module fires the sequences instead of the jack
+  GtkWidget *fired_by;  // says, over Start, whether the jack or the Camera module fires the sequences
 
   // GUI thread only.
   dt_scanlight_t *light;
@@ -142,6 +145,8 @@ typedef struct dt_lib_scanlight_t
   char *problem;                // why there is no light, shown until the next attempt
   dt_lib_scanlight_mask_t mask;  // what the buttons last lit; LIGHT_OFF before any
   int running;                  // the index of the running sequence in _sequences, or -1
+  int chosen;                   // the index in _sequences of the sequence Start runs
+  guint start_cooldown;         // the timer that gives the start button back after a click, or 0
   gboolean trim_shown;          // the light's trim was put in the sliders
 
   // The connection attempt: the thread reads hint, then writes the rest before it sets done.
@@ -341,8 +346,13 @@ static void _update_sensitivity(dt_lib_scanlight_t *d)
   gtk_widget_set_sensitive(d->test_shutter, idle);
   gtk_widget_set_sensitive(d->normalize, idle && dt_camera_trigger_available());
   gtk_widget_set_sensitive(d->normalize_white, idle && dt_camera_trigger_available());
-  gtk_widget_set_sensitive(d->cancel, !idle);
   gtk_widget_set_sensitive(d->cancel_control, !idle);
+  // Idle, the button starts the chosen sequence; otherwise it cancels what runs, the normalization
+  // included, as the one among the controls does.
+  gtk_button_set_label(GTK_BUTTON(d->start), idle ? _("Start") : _("Cancel"));
+  gtk_widget_set_tooltip_text(d->start, idle ? _("Run the chosen sequence")
+                                             : _("Stop the sequence or the normalization before its next shot"));
+  gtk_widget_set_sensitive(d->start, !d->start_cooldown);
 
   g_signal_handlers_block_matched(d->connect, G_SIGNAL_MATCH_DATA, 0, 0, NULL, NULL, d);
   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(d->connect), connected || d->connector);
@@ -350,6 +360,19 @@ static void _update_sensitivity(dt_lib_scanlight_t *d)
   gtk_button_set_label(GTK_BUTTON(d->connect), connected ? _("Disconnect") : _("Connect"));
   // An open in progress cannot be stopped: it ends within 1.5 s a port.
   gtk_widget_set_sensitive(d->connect, !d->connector);
+}
+
+static void _sequence_toggled(GtkToggleButton *button, dt_lib_scanlight_t *d);
+
+/** One sequence button active, the chosen one: a click on it again leaves it active. */
+static void _show_chosen(dt_lib_scanlight_t *d)
+{
+  for(int k = 0; k < LIGHT_SEQUENCES; k++)
+  {
+    g_signal_handlers_block_by_func(d->sequence_button[k], _sequence_toggled, d);
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(d->sequence_button[k]), k == d->chosen);
+    g_signal_handlers_unblock_by_func(d->sequence_button[k], _sequence_toggled, d);
+  }
 }
 
 /** Show what the light can do, once it has said what it is. */
@@ -365,6 +388,11 @@ static void _show_features(dt_lib_scanlight_t *d)
   for(int k = 0; k < LIGHT_SEQUENCES; k++)
     gtk_widget_set_visible(d->sequence_button[k], !_sequences[k].ir || (features & DT_SCANLIGHT_FEATURE_IR));
   gtk_widget_set_visible(d->trim_section.expander, features & DT_SCANLIGHT_FEATURE_TRIM);
+  // A sequence chosen on a light with infrared needs it: on one without, Start runs R, G, B. What
+  // is stored is left as it is, and chosen again on the next light that has it.
+  d->chosen = CLAMP(dt_conf_get_int("studio_capture/light/scanlight/sequence"), 0, LIGHT_SEQUENCES - 1);
+  if(!gtk_widget_get_visible(d->sequence_button[d->chosen])) d->chosen = 0;
+  _show_chosen(d);
 }
 
 /** A widget that _show_features() hides on some boards: shown now, then out of reach of the
@@ -387,7 +415,7 @@ static void _update_labels(dt_lib_scanlight_t *d)
     const char *fw = dt_scanlight_firmware_name(d->state.fw_version);
     gchar *hw_text = hw ? g_strdup(hw) : g_strdup_printf(_("unknown light %d"), d->state.hw_version);
     gchar *fw_text = fw ? g_strdup(fw) : g_strdup_printf("%d", d->state.fw_version);
-    gchar *text = g_strdup_printf(_("%s, firmware %s, on %s"), hw_text, fw_text, d->path);
+    gchar *text = g_strdup_printf(_("%s, firmware %s\non %s"), hw_text, fw_text, d->path);
     gtk_label_set_text(GTK_LABEL(d->status), text);
     dt_free(text);
     dt_free(fw_text);
@@ -446,7 +474,12 @@ static void _update_labels(dt_lib_scanlight_t *d)
   gtk_widget_set_visible(d->progress, d->running >= 0 || d->normalization);
 
   const gboolean usb = dt_camera_trigger_available();
-  gtk_widget_set_visible(d->fired_by, usb);
+  gtk_label_set_text(GTK_LABEL(d->fired_by), usb ? _("Camera fired by: USB") : _("Camera fired by: Scanlight"));
+  gtk_widget_set_tooltip_text(d->fired_by,
+                              usb ? _("The light will not fire the camera: the Camera module holds it and fires it "
+                                      "over USB, each colour waiting for its picture")
+                                  : _("The light fires the camera through the cable from its shutter jack, with the "
+                                      "timings above"));
   // The pulse and the half-press are the jack's: unused while the camera is fired over USB.
   gtk_widget_set_sensitive(d->pulse, !usb);
   gtk_widget_set_sensitive(d->focus, !usb);
@@ -690,10 +723,19 @@ static int _ms(GtkWidget *slider)
   return (int)(dt_bauhaus_slider_get(slider) * 1000.f + 0.5f);
 }
 
-static void _sequence_clicked(GtkButton *button, dt_lib_scanlight_t *d)
+static void _sequence_toggled(GtkToggleButton *button, dt_lib_scanlight_t *d)
 {
-  if(IS_NULL_PTR(d->light) || d->running >= 0) return;
-  const int k = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "light-sequence"));
+  if(gtk_toggle_button_get_active(button))
+  {
+    d->chosen = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "light-sequence"));
+    dt_conf_set_int("studio_capture/light/scanlight/sequence", d->chosen);
+  }
+  _show_chosen(d);
+}
+
+static void _run_sequence(dt_lib_scanlight_t *d, const int k)
+{
+  if(IS_NULL_PTR(d->light) || d->running >= 0 || d->normalization) return;
   const dt_lib_scanlight_sequence_t *s = &_sequences[k];
 
   uint8_t steps[4][DT_SCANLIGHT_CHANNELS];
@@ -757,6 +799,24 @@ static void _cancel_clicked(__attribute__((unused)) GtkButton *button, dt_lib_sc
   // The normalization stops its shot, sets the shutter speed back, and the poll picks it up.
   if(d->normalization) dt_scanlight_normalize_cancel(d->normalization);
   if(d->light) dt_scanlight_cancel_sequence(d->light);
+}
+
+static gboolean _start_cooldown_over(gpointer user_data)
+{
+  dt_lib_scanlight_t *d = (dt_lib_scanlight_t *)user_data;
+  d->start_cooldown = 0;
+  _update_sensitivity(d);
+  return G_SOURCE_REMOVE;
+}
+
+static void _start_clicked(__attribute__((unused)) GtkButton *button, dt_lib_scanlight_t *d)
+{
+  if(d->running >= 0 || d->normalization)
+    _cancel_clicked(NULL, d);
+  else
+    _run_sequence(d, d->chosen);
+  d->start_cooldown = g_timeout_add(LIGHT_START_COOLDOWN_MS, _start_cooldown_over, d);
+  _update_sensitivity(d);
 }
 
 static GtkWidget *_slider(const char *label, const float min, const float max, const float step,
@@ -879,6 +939,7 @@ static void *_gui_init(GtkWidget *page)
     { LIGHT_BLUE, _("B"), NULL },
     { LIGHT_IR, _("IR"), _("The infrared LEDs, always at full power") },
   };
+  gtk_box_pack_start(GTK_BOX(control), dt_ui_section_label_new(_("LEDs switches")), FALSE, FALSE, 0);
   GtkWidget *mask_rows[2] = { _row(), _row() };
   for(int k = 0; k < LIGHT_MASKS; k++)
   {
@@ -930,20 +991,17 @@ static void *_gui_init(GtkWidget *page)
                                  "brightest colour of the sensor a third to two thirds of a stop under white, with the "
                                  "white LEDs at full power. Needs what Normalize RGB needs."),
                                G_CALLBACK(_normalize_clicked), d);
+  gtk_box_pack_start(GTK_BOX(control), dt_ui_section_label_new(_("Autotuning")), FALSE, FALSE, 0);
   gtk_box_pack_start(GTK_BOX(normalize_row), d->normalize, TRUE, TRUE, 0);
   gtk_box_pack_start(GTK_BOX(normalize_row), d->normalize_white, TRUE, TRUE, 0);
   gtk_box_pack_start(GTK_BOX(control), normalize_row, FALSE, FALSE, 0);
+
   d->cancel_control = _button(_("Cancel"), _("Stop the normalization before its next shot"),
                               G_CALLBACK(_cancel_clicked), d);
   gtk_box_pack_start(GTK_BOX(control), d->cancel_control, FALSE, FALSE, 0);
   gtk_box_reorder_child(GTK_BOX(control), d->trim_section.expander, -1);
 
   /* The capture: the shutter's timing, then the sequences. */
-  d->fired_by = _message_label();
-  gtk_label_set_text(GTK_LABEL(d->fired_by), _("The Camera module fires the camera over USB, and each colour "
-                                               "waits for its picture."));
-  gtk_box_pack_start(GTK_BOX(d->capture), d->fired_by, FALSE, FALSE, 0);
-
   d->pre_delay = _timing(d->capture, _("Before the shot"), 0.01f, 1.f, 0.01f,
                          _("From lighting a colour to firing the camera, for the LEDs to settle"),
                          "studio_capture/light/scanlight/pre_delay");
@@ -953,6 +1011,8 @@ static void *_gui_init(GtkWidget *page)
                           _("From the end of the pulse to the next colour, for the camera to take the picture and "
                             "save it"),
                           "studio_capture/light/scanlight/post_delay");
+
+  gtk_box_pack_start(GTK_BOX(d->capture), dt_ui_section_label_new(_("Sequences")), FALSE, FALSE, 0);
 
   d->keep_on = _check(d->capture, _("Keep the light on"),
                       _("Light RGB, or white after W, IR, once a sequence ends, instead of switching the LEDs off"),
@@ -973,25 +1033,36 @@ static void *_gui_init(GtkWidget *page)
                              "stay on disk."),
                            "studio_capture/light/scanlight/merge_remove");
 
+  // The sequence Start runs, one button a sequence, the chosen one kept active.
+  d->chosen = CLAMP(dt_conf_get_int("studio_capture/light/scanlight/sequence"), 0, LIGHT_SEQUENCES - 1);
   GtkWidget *sequence_rows[2] = { _row(), _row() };
   for(int k = 0; k < LIGHT_SEQUENCES; k++)
   {
-    d->sequence_button[k] = _button(_(_sequences[k].label), _("Light each colour in turn and fire the camera once for "
-                                                              "each"),
-                                    G_CALLBACK(_sequence_clicked), d);
+    d->sequence_button[k] = gtk_toggle_button_new_with_label(_(_sequences[k].label));
+    gtk_widget_set_tooltip_text(d->sequence_button[k], _("The sequence Start runs: it lights each colour in turn and "
+                                                         "fires the camera once for each"));
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(d->sequence_button[k]), k == d->chosen);
     g_object_set_data(G_OBJECT(d->sequence_button[k]), "light-sequence", GINT_TO_POINTER(k));
+    g_signal_connect(G_OBJECT(d->sequence_button[k]), "toggled", G_CALLBACK(_sequence_toggled), d);
     gtk_box_pack_start(GTK_BOX(sequence_rows[k / 2]), d->sequence_button[k], TRUE, TRUE, 0);
   }
   gtk_box_pack_start(GTK_BOX(d->capture), sequence_rows[0], FALSE, FALSE, 0);
   gtk_box_pack_start(GTK_BOX(d->capture), sequence_rows[1], FALSE, FALSE, 0);
 
-  GtkWidget *shutter_row = _row();
-  d->test_shutter = _button(_("Test the shutter"), _("Fire the camera once, without changing the light"),
+  d->test_shutter = _button(_("Test the light's shutter cable"),
+                            _("Fire the camera once through the cable from the light's shutter jack, without "
+                              "changing the light"),
                             G_CALLBACK(_test_shutter_clicked), d);
-  d->cancel = _button(_("Cancel"), _("Stop the sequence before its next shot"), G_CALLBACK(_cancel_clicked), d);
-  gtk_box_pack_start(GTK_BOX(shutter_row), d->test_shutter, TRUE, TRUE, 0);
-  gtk_box_pack_start(GTK_BOX(shutter_row), d->cancel, TRUE, TRUE, 0);
-  gtk_box_pack_start(GTK_BOX(d->capture), shutter_row, FALSE, FALSE, 0);
+  gtk_box_pack_start(GTK_BOX(d->capture), d->test_shutter, FALSE, FALSE, 0);
+
+  // At the bottom, on a row of its own under a section's rule with no title: Start, which turns
+  // into Cancel while a sequence runs.
+  gtk_box_pack_start(GTK_BOX(d->capture), dt_ui_section_label_new(""), FALSE, FALSE, 0);
+  // Over Start, where it is read before a run: what fires the camera, the light's jack or USB.
+  d->fired_by = dt_ui_wrapping_label_new(NULL);
+  gtk_box_pack_start(GTK_BOX(d->capture), d->fired_by, FALSE, FALSE, 0);
+  d->start = _button(_("Start"), NULL, G_CALLBACK(_start_clicked), d);
+  gtk_box_pack_start(GTK_BOX(d->capture), d->start, FALSE, FALSE, 0);
 
   // Under the tabs: the progress of a sequence or of a normalization, whichever tab is up.
   d->progress = _message_label();
@@ -1036,6 +1107,7 @@ static void _gui_cleanup(void *data)
   // Frames still waiting for their imports are not merged once the page is gone.
   dt_capture_frame_set_merge_handler(NULL);
   if(d->poll) g_source_remove(d->poll);
+  if(d->start_cooldown) g_source_remove(d->start_cooldown);
   if(d->connector)
   {
     g_thread_join(d->connector);

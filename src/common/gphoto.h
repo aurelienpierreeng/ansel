@@ -52,16 +52,23 @@ typedef enum dt_gphoto_setting_t
   DT_GPHOTO_ISO = 0,
   DT_GPHOTO_SHUTTER,
   DT_GPHOTO_APERTURE,
-  DT_GPHOTO_QUALITY,  // raw, JPEG, both
-  DT_GPHOTO_TARGET,   // where the camera keeps a shot: its memory card or its internal memory
+  DT_GPHOTO_SILENT,           // "1": an electronic shutter, nothing moves in the camera; "0": not
+  DT_GPHOTO_TARGET,           // where the camera keeps a shot: its memory card or its internal memory
+  DT_GPHOTO_FOCUS_AREA,       // the AF-area mode: single point, wide area, auto…
+  // The file a shot gives, then what depends on it: see dt_gphoto_quality_files().
+  DT_GPHOTO_QUALITY,          // raw, JPEG, both
+  DT_GPHOTO_RAW_COMPRESSION,  // lossless, lossy…
+  DT_GPHOTO_RAW_BITS,         // 12 or 14 bits a sample: see dt_gphoto_choice_label()
+  DT_GPHOTO_RAW_SIZE,
+  DT_GPHOTO_JPEG_SIZE,
+  DT_GPHOTO_COLOR_SPACE,      // the JPEG's, sRGB or Adobe RGB
   // The live view window's own, after the module's.
-  DT_GPHOTO_LIVEVIEW_SIZE,  // the size of the frames it sends
   DT_GPHOTO_LIVEVIEW_ZOOM,  // how much of the frame they show: see dt_gphoto_zoom_next()
   DT_GPHOTO_SETTINGS
 } dt_gphoto_setting_t;
 
 /** The settings the module itself shows: those before the live view window's. */
-#define DT_GPHOTO_MODULE_SETTINGS DT_GPHOTO_LIVEVIEW_SIZE
+#define DT_GPHOTO_MODULE_SETTINGS DT_GPHOTO_LIVEVIEW_ZOOM
 
 /** Why a shot did not reach the folder, for dt_gphoto_pop_failure(). */
 typedef enum dt_gphoto_failure_t
@@ -91,6 +98,9 @@ typedef struct dt_gphoto_state_t
   char liveview_error[256]; // why live view stopped by itself; empty while it runs or was not asked
   gboolean can_focus_point; // dt_gphoto_set_focus_point() knows how to tell this camera
   gboolean focus_known;     // focus_x, focus_y were set from here: the camera's own is not known
+  gboolean can_autofocus;   // dt_gphoto_autofocus() has an entry to drive
+  gboolean can_drive_focus; // dt_gphoto_drive_focus() has an entry to drive
+  guint focus_refused;      // changes each time the camera refuses to focus: with a manual lens, say
   double focus_x;  // the focus point last set, in fractions of the whole frame
   double focus_y;
   double zoom_width;        // the share of the frame's width a zoomed frame shows: 1 when it is whole,
@@ -141,6 +151,21 @@ GBytes *dt_gphoto_get_preview(dt_gphoto_t *camera, guint *serial);
  * whole frame's width and height, from its top left corner. Only when can_focus_point. */
 void dt_gphoto_set_focus_point(dt_gphoto_t *camera, const double x, const double y);
 
+/** @brief Ask the camera to focus by itself, as a half-press would. Only when can_autofocus. */
+void dt_gphoto_autofocus(dt_gphoto_t *camera);
+
+/** @brief Ask the camera to move its lens's focus by @p step: 1 or 2 towards infinity, -1 or -2 closer,
+ * 2 and -2 by a large step. Only when can_drive_focus. */
+void dt_gphoto_drive_focus(dt_gphoto_t *camera, const int step);
+
+/** @brief The value the driver's lens drive takes for @p step (see dt_gphoto_drive_focus()), among its
+ * @p choices when it lists them, as Canon, Olympus and Panasonic do: near steps, the choice that does
+ * not move, far steps, each side from the smallest. NULL @p choices for a drive that takes a number of
+ * motor steps, as Nikon does, positive towards infinity: ptp2 passes the sign on as the direction, and
+ * which way is closer was not measured.
+ * @return newly allocated, free with g_free(); NULL when the choices are not laid out so. */
+char *dt_gphoto_focus_drive_value(const char *const *choices, const int step);
+
 /** @brief The zoom choice one step from @p value among the driver's @p choices: closer in when
  * @p direction is positive, further out otherwise. On Nikon, `liveviewzoomarea` names the width of
  * the area shown, in the sensor's pixels, and 0 the whole frame: the smaller, the closer in.
@@ -157,5 +182,15 @@ char *dt_gphoto_pop_failure(dt_gphoto_t *camera, dt_gphoto_failure_t *kind);
  * nearest nominal speed. A name that is no duration (`Bulb`, `Time`) is returned as it is.
  * @return newly allocated; free with g_free(). */
 char *dt_gphoto_shutter_label(const char *value);
+
+/** @brief How the choice the driver names @p value is shown for @p setting: shutter speeds by
+ * dt_gphoto_shutter_label(), Nikon's raw bit mode (`0`, `1`) as `12 bits`, `14 bits`, any other as it is.
+ * @return newly allocated; free with g_free(). */
+char *dt_gphoto_choice_label(const dt_gphoto_setting_t setting, const char *value);
+
+/** @brief Which files a shot gives, from the image quality the driver names @p quality: a raw when it
+ * says `RAW` or `NEF`, a processed file (JPEG, TIFF, HEIF) when it says nothing of a raw or adds one
+ * with `+` or `&` (`NEF+Fine`, `RAW + Large Fine JPEG`). Both when @p quality is NULL: not known. */
+void dt_gphoto_quality_files(const char *quality, gboolean *raw, gboolean *processed);
 
 #endif

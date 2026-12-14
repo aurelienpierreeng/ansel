@@ -1008,6 +1008,13 @@
     <longdescription>remove the red, green and blue shots of a merged frame from the library, their files staying on disk</longdescription>
   </dtconfig>
   <dtconfig>
+    <name>studio_capture/light/scanlight/sequence</name>
+    <type min="0" max="3">int</type>
+    <default>0</default>
+    <shortdescription>the capture sequence Start runs</shortdescription>
+    <longdescription>0 R, G, B; 1 R, G, B, IR; 2 RGB, IR; 3 W, IR</longdescription>
+  </dtconfig>
+  <dtconfig>
     <name>studio_capture/camera/model</name>
     <type>string</type>
     <default></default>
