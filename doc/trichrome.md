@@ -43,6 +43,9 @@ window; the work is the job `dt_control_merge_rgb()` (`control/jobs/control_jobs
   the merge's path (the NEF's Exif blob in DNG mode, then Exiv2): Exiv2 keeps `II`, the 392 tags
   exiftool lists are those of the old writer but for the byte order, and rawspeed reads the same
   mean (0.4992) from both.
+- **The DNG carries a JPEG preview**, made from the merged mosaic through its own white balance and
+  matrix: the import window and the lighttable show the merged negative before it is developed.
+  See [`src/imageio/README.md`](../src/imageio/README.md).
 
 ## Frames, order and the selection
 
