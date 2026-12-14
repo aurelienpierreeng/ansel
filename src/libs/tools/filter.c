@@ -30,6 +30,7 @@
     Copyright (C) 2022 Nicolas Auffray.
     Copyright (C) 2022 Victor Forsiuk.
     Copyright (C) 2023 Luca Zulberti.
+    Copyright (C) 2026 Guillaume Stutin.
     
     darktable is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -590,7 +591,7 @@ void gui_init(dt_lib_module_t *self)
   gtk_box_pack_start(GTK_BOX(self->widget), GTK_WIDGET(d->refresh), FALSE, FALSE, 0);
 
   gchar *path = dt_accels_build_path(_("Lighttable/Actions"), _("Reload current collection"));
-  dt_accels_new_widget_shortcut(dt_gui_get_accels(), d->refresh, "activate",
+  dt_accels_new_widget_shortcut(dt_gui_get_accels(), d->refresh, "clicked",
                                 dt_gui_get_accels()->lighttable_accels, path, GDK_KEY_r, DT_PRIMARY_MASK,
                                 FALSE);
   dt_free(path);
@@ -695,7 +696,7 @@ void gui_init(dt_lib_module_t *self)
   gtk_widget_set_name(d->culling, "quickfilter-culling");
 
   path = dt_accels_build_path(_("Lighttable/Actions"), _("Toggle culling mode"));
-  dt_accels_new_widget_shortcut(dt_gui_get_accels(), d->culling, "activate",
+  dt_accels_new_widget_shortcut(dt_gui_get_accels(), d->culling, "clicked",
                                 dt_gui_get_accels()->lighttable_accels, path, GDK_KEY_s, DT_PRIMARY_MASK,
                                 FALSE);
   dt_free(path);

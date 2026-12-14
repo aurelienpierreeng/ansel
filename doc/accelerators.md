@@ -50,6 +50,30 @@ shortcut type already uses. Any future direct caller of `gtk_widget_add_accelera
 keyboard shortcut in this codebase has the same problem: it needs a closure the internal
 dispatcher can invoke, not just a GTK-level accelerator that no window will ever activate.
 
+## A widget shortcut on a button emits `clicked`: GTK drops `activate` on a button never shown
+
+*Measured on top of `5113329b24`, 2026-12-14.*
+
+GTK 3's `GtkButton` handler for `activate` does nothing unless the button is *realized*, and a
+button is realized only once it has been shown. A panel that is hidden when Ansel starts has
+never been shown, so `activate` emitted on a button inside it is dropped without a word. A panel
+hidden during a session was shown before, its widgets stay realized, and `activate` works. That
+was the whole of the "Ctrl+S works or not depending on the top panel" report: the culling button
+of `src/libs/tools/filter.c` sits in the top panel.
+
+Method: a standalone GTK 3 program on Xephyr, two toggle buttons in two boxes, one box hidden
+before the window was first shown and the other hidden after, then `g_signal_emit_by_name()` on
+both:
+
+| signal | hidden from the start | hidden after being shown |
+|---|---|---|
+| `activate` | realized 0, not toggled | realized 1, toggled |
+| `clicked` | realized 0, **toggled** | realized 1, toggled |
+
+So a button registered with `dt_accels_new_widget_shortcut()` names `"clicked"`, as the culling
+(Ctrl+S) and reload (Ctrl+R) buttons of `filter.c` do. `activate` stays right for a
+`GtkMenuItem`, whose handler has no such condition (the two select entries of the same file).
+
 ## An accel path absent from the user's config is not a shortcut the user cleared
 
 *Found `81cae9d54a`, 2026-09-05.*
