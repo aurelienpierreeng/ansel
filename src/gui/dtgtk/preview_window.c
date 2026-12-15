@@ -39,6 +39,50 @@
 #include "osx/osx.h" // conditional-ok: only dt_osx_disallow_fullscreen(), called under the same #ifdef
 #endif
 
+#ifdef GDK_WINDOWING_WIN32
+#include <gdk/gdkwin32.h>
+#include <windows.h>
+
+#ifndef DWMWA_CLOAK
+#define DWMWA_CLOAK 13
+#endif
+
+typedef HRESULT (WINAPI *PFN_DwmSetWindowAttribute)(HWND, DWORD, LPCVOID, DWORD);
+
+static void _win32_set_cloak(GtkWidget *dialog, BOOL cloak)
+{
+  GdkWindow *gdk_win = gtk_widget_get_window(dialog);
+  if(IS_NULL_PTR(gdk_win)) return;
+
+  HMODULE dwm = GetModuleHandleA("dwmapi.dll");
+  if(IS_NULL_PTR(dwm)) dwm = LoadLibraryA("dwmapi.dll");
+  if(IS_NULL_PTR(dwm)) return;
+
+  PFN_DwmSetWindowAttribute set_attr =
+      (PFN_DwmSetWindowAttribute)GetProcAddress(dwm, "DwmSetWindowAttribute");
+  if(!IS_NULL_PTR(set_attr))
+  {
+    HWND hwnd = GDK_WINDOW_HWND(gdk_win);
+    set_attr(hwnd, DWMWA_CLOAK, &cloak, sizeof(cloak));
+  }
+}
+
+static void _win32_uncloak_after_paint(GdkFrameClock *clock, gpointer user_data)
+{
+  GtkWidget *dialog = GTK_WIDGET(user_data);
+  _win32_set_cloak(dialog, FALSE);
+  g_signal_handlers_disconnect_by_func(clock, _win32_uncloak_after_paint, user_data);
+}
+
+static void _win32_cloak_on_realize(GtkWidget *dialog, gpointer user_data __attribute__((unused)))
+{
+  _win32_set_cloak(dialog, TRUE);
+  GdkFrameClock *clock = gtk_widget_get_frame_clock(dialog);
+  if(!IS_NULL_PTR(clock))
+    g_signal_connect(clock, "after-paint", G_CALLBACK(_win32_uncloak_after_paint), dialog);
+}
+#endif
+
 /* Return TRUE if the active GDK display uses the Wayland backend. */
 static gboolean _preview_backend_is_wayland(void)
 {
@@ -134,7 +178,7 @@ static void _center_default_window(GtkWindow *window, const GdkRectangle *geomet
 {
   int def_w = 0;
   int def_h = 0;
-   _preview_get_default_size(&def_w, &def_h);
+  _preview_get_default_size(&def_w, &def_h);
 
   const int center_x = geometry->x + (geometry->width - def_w) / 2;
   const int center_y = geometry->y + (geometry->height - def_h) / 2;
@@ -336,6 +380,11 @@ static void _preview_image_removed(gpointer instance __attribute__((unused)),
 static void _preview_window_destroy(GtkWidget *dialog, gpointer user_data)
 {
   dt_preview_window_t *preview = (dt_preview_window_t *)user_data;
+#ifdef GDK_WINDOWING_WIN32
+  GdkFrameClock *clock = gtk_widget_get_frame_clock(dialog);
+  if(!IS_NULL_PTR(clock))
+    g_signal_handlers_disconnect_by_func(clock, _win32_uncloak_after_paint, dialog);
+#endif
   // Disconnect from DARKROOM_UI_CHANGED before freeing: otherwise the handler keeps
   // firing with a dangling `preview` pointer and crashes on the next UI change
   // (e.g. moving the border-size slider).
@@ -425,7 +474,7 @@ _thumb_draw_image(GtkWidget *widget, cairo_t *cr, gpointer user_data)
   // Paint background
   dt_aligned_pixel_t bg_color;
   _colormanage_ui_color((float)dt_conf_get_int("display/brightness"), 0.f, 0.f, bg_color);
-
+  
   cairo_set_source_rgb(cr, (double)bg_color[0], (double)bg_color[1], (double)bg_color[2]);
   cairo_paint(cr);
 
@@ -477,7 +526,7 @@ _thumb_draw_image(GtkWidget *widget, cairo_t *cr, gpointer user_data)
   return TRUE;
 }
 
-/* Definition, compatible with VOID__VOID*/
+/* Definition, compatible with VOID__VOID */
 static void _preview_redraw(gpointer instance __attribute__((unused)), gpointer user_data)
 {
   dt_preview_window_t *preview = (dt_preview_window_t *)user_data;
@@ -587,6 +636,9 @@ void dt_preview_window_spawn(const int32_t imgid)
   g_signal_connect(G_OBJECT(dialog), "window-state-event", G_CALLBACK(_preview_window_state_changed), preview);
   g_signal_connect(G_OBJECT(dialog), "configure-event", G_CALLBACK(_preview_window_configure), preview);
   g_signal_connect(G_OBJECT(dialog), "key-press-event", G_CALLBACK(_preview_key_press_handler), preview);
+#ifdef GDK_WINDOWING_WIN32
+  g_signal_connect(G_OBJECT(dialog), "realize", G_CALLBACK(_win32_cloak_on_realize), NULL);
+#endif
 
   GdkDisplay *display = gtk_widget_get_display(dialog);
   /* Split handlers: added re-maximizes, removed nullifies the stale monitor pointer. */
