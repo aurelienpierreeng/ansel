@@ -954,6 +954,31 @@ void dt_dev_start_all_pipelines(dt_develop_t *dev)
   dev->pipelines_started = TRUE;
 }
 
+void dt_dev_stop_all_pipelines(dt_develop_t *dev)
+{
+  dev->exit = 1;
+  dt_atomic_set_int(&dev->pipe->shutdown, TRUE);
+  dt_atomic_set_int(&dev->preview_pipe->shutdown, TRUE);
+  dev->pipelines_started = FALSE;
+
+  /* dev->exit / the shutdown atomics above are only checked by the worker thread
+   * (dt_dev_darkroom_pipeline(), running in the DT_CTL_WORKER_DARKROOM job) between loop
+   * iterations and between servicing each pipe -- they do not preempt it mid-flight. The callers
+   * then tear down dev->pipe/preview_pipe nodes, dev->iop and dev->history straight from the GUI
+   * thread. Proceeding before that worker thread has actually returned races it:
+   * dt_dev_pixelpipe_set_input() and the history-hash resync in _resync_pipe_with_history() touch
+   * pipe->nodes and pipe->dev->iop without holding busy_mutex, so the worker can still be
+   * mid-access on structures about to be freed, corrupting unrelated heap state (observed as
+   * a crash inside an IOP module's cleanup_pipe() far away from the actual race).
+   * A caller that starts the pipelines again right after must wait too: dt_dev_start_all_pipelines()
+   * clears nothing, but the caller resets dev->exit, and a worker that had not looked at it yet
+   * then never stops, while the job queued for the new image waits behind it in the reserved
+   * slot until Ansel quits (the quit window counts it as a task not started). */
+  while((dt_atomic_get_int(&dev->pipe->running) || dt_atomic_get_int(&dev->preview_pipe->running))
+        && dt_control_running())
+    dt_iop_nap(10000); // 10 ms
+}
+
 static gboolean _dt_dev_mipmap_prefetch_full(dt_develop_t *dev, const int32_t imgid)
 {
   dt_mipmap_buffer_t buf;

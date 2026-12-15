@@ -180,5 +180,7 @@ remain right for what is fine to miss: progress, confirmation, a passing state.
 | [`doc/telemetry.md`](doc/telemetry.md) | what is collected |
 | [`doc/static-iop.md`](doc/static-iop.md) | static IOP linking |
 | [`doc/exiv2.md`](doc/exiv2.md) | the bundled Exiv2 |
+| [`doc/scanlight.md`](doc/scanlight.md) | the RGB scanning light over USB serial: its protocol, the capture sequence, the port on each system, and its page in Studio Capture's Light module |
+| [`doc/camera-control.md`](doc/camera-control.md) | the camera on USB through libgphoto2: one thread owns it, every file it adds lands in the folder Studio Capture's import watches |
 
 The full index, including everything not listed here, is [`doc/README.md`](doc/README.md).

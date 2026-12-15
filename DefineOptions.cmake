@@ -18,6 +18,7 @@ option(BUILD_CMSTEST "Build a test program to check your system's color manageme
 option(USE_OPENEXR "Enable OpenEXR support." ON)
 option(USE_CMARK "Enable CommonMark Markdown parser for text notes." ON)
 option(BUILD_PRINT "Enable the print module." ON)
+option(USE_GPHOTO2 "Enable camera control in Studio Capture, through libgphoto2." ON)
 option(BUILD_RS_IDENTIFY "Build the ansel-rs-identify debug aid." ON)
 option(VALIDATE_APPDATA_FILE "Use appstream-util (if found) to validate the appdata file." OFF)
 option(BUILD_MSYS2_INSTALL "Build an MSYS2 version of the install, aka for Windows platform, but without dependency installs." OFF)
