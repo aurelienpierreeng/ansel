@@ -184,7 +184,7 @@ const char *dt_imageio_trichrome_measure_spot(const char *path, const double x, 
         sum[c] += v - black;
         range[c] += white - black;
         count[c]++;
-        if(v >= white - 1e-3f * (white - black)) at_white[c]++;
+        at_white[c] += v >= white - 1e-3f * (white - black);
       }
 
     for(int c = 0; c < 3; c++)

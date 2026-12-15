@@ -1120,6 +1120,7 @@ static gboolean dt_bauhaus_popup_button_press(GtkWidget *widget, GdkEventButton 
       const dt_bauhaus_combobox_data_t *d = &w->data.combobox;
       dt_bauhaus_combobox_set(GTK_WIDGET(w), d->defpos);
       dt_bauhaus_widget_reject(w);
+      bh->popup_arrow = 0;
     }
     else
     {
@@ -1150,11 +1151,11 @@ static gboolean dt_bauhaus_popup_button_press(GtkWidget *widget, GdkEventButton 
       else
       {
         _bh_combobox_get_hovered_entry(w);
-        if(bh->popup_arrow) return TRUE;
-        dt_bauhaus_widget_accept(w);
+        // On an arrow of a scrolling list, nothing is chosen and the popup stays.
+        if(!bh->popup_arrow) dt_bauhaus_widget_accept(w);
       }
     }
-    bh->hiding = TRUE;
+    bh->hiding = !bh->popup_arrow;
   }
   else if(event->button == 2 && w->type == DT_BAUHAUS_SLIDER)
   {
@@ -2883,29 +2884,26 @@ static gboolean dt_bauhaus_popup_draw(GtkWidget *widget, cairo_t *crf, gpointer 
 
       // The arrows of a list that scrolls, over the entries they cover, where the list stands still.
       cairo_translate(cr, 0., w->bauhaus->popup_scroll);
-      if(w->bauhaus->popup_view_height > 0.f)
+      const double arrow_height = _bh_get_row_height(w);
+      const double half = 0.25 * arrow_height;
+      const int arrows[2] = { -1, +1 };
+      for(int k = 0; k < 2 && w->bauhaus->popup_view_height > 0.f; k++)
       {
-        const double arrow_height = _bh_get_row_height(w);
-        const double half = 0.25 * arrow_height;
-        const int arrows[2] = { -1, +1 };
-        for(int k = 0; k < 2; k++)
-        {
-          const double top = arrows[k] < 0 ? 0. : w->bauhaus->popup_view_height - arrow_height;
-          if(_combobox_popup_arrow_at(w, top + 0.5 * arrow_height) != arrows[k]) continue;
-          cairo_save(cr);
-          gdk_cairo_set_source_rgba(cr, bg_color);
-          cairo_rectangle(cr, 0., top, main_width, arrow_height);
-          cairo_fill(cr);
-          set_color(cr, w->bauhaus->popup_arrow == arrows[k] ? text_color_hover : text_color);
-          const double cx = 0.5 * main_width;
-          const double cy = top + 0.5 * arrow_height;
-          cairo_move_to(cr, cx - half, cy - arrows[k] * 0.5 * half);
-          cairo_line_to(cr, cx + half, cy - arrows[k] * 0.5 * half);
-          cairo_line_to(cr, cx, cy + arrows[k] * 0.5 * half);
-          cairo_close_path(cr);
-          cairo_fill(cr);
-          cairo_restore(cr);
-        }
+        const double top = arrows[k] < 0 ? 0. : w->bauhaus->popup_view_height - arrow_height;
+        if(_combobox_popup_arrow_at(w, top + 0.5 * arrow_height) != arrows[k]) continue;
+        cairo_save(cr);
+        gdk_cairo_set_source_rgba(cr, bg_color);
+        cairo_rectangle(cr, 0., top, main_width, arrow_height);
+        cairo_fill(cr);
+        set_color(cr, w->bauhaus->popup_arrow == arrows[k] ? text_color_hover : text_color);
+        const double cx = 0.5 * main_width;
+        const double cy = top + 0.5 * arrow_height;
+        cairo_move_to(cr, cx - half, cy - arrows[k] * 0.5 * half);
+        cairo_line_to(cr, cx + half, cy - arrows[k] * 0.5 * half);
+        cairo_line_to(cr, cx, cy + arrows[k] * 0.5 * half);
+        cairo_close_path(cr);
+        cairo_fill(cr);
+        cairo_restore(cr);
       }
     }
     break;

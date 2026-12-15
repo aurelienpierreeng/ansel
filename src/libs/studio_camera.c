@@ -237,39 +237,35 @@ static void _show_settings(dt_lib_studio_camera_t *d)
     GtkWidget *combo = d->setting[s];
     // The zoom has buttons, not a combobox.
     if(IS_NULL_PTR(combo)) continue;
-    if(_applies(s, raw, processed) && dt_gphoto_get_setting(d->camera, s, &value, &choices, &readonly)
-       && choices && choices[0])
+    const gboolean shown = _applies(s, raw, processed)
+                           && dt_gphoto_get_setting(d->camera, s, &value, &choices, &readonly) && choices
+                           && choices[0];
+    gtk_widget_set_visible(combo, shown);
+    gtk_widget_set_sensitive(combo, !readonly);
+    // Silent photography is a checkbox, the others are comboboxes.
+    if(!shown || s == DT_GPHOTO_SILENT)
     {
-      if(s == DT_GPHOTO_SILENT)
-      {
-        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(combo), !g_strcmp0(value, "1"));
-        gtk_widget_set_sensitive(combo, !readonly);
-        gtk_widget_show(combo);
-        g_strfreev(choices);
-        dt_free(value);
-        continue;
-      }
-      dt_bauhaus_combobox_clear(combo);
-      // Each entry shows a label and keeps the driver's own name, which is what is sent back.
-      int current = -1;
-      for(int k = 0; choices[k]; k++)
-      {
-        _add_choice(combo, s, choices[k]);
-        if(value && !g_strcmp0(choices[k], value)) current = k;
-      }
-      // A value the driver does not list, a code it cannot name, is shown as it is.
-      if(value && current < 0)
-      {
-        _add_choice(combo, s, value);
-        current = dt_bauhaus_combobox_length(combo) - 1;
-      }
-      if(current >= 0) dt_bauhaus_combobox_set(combo, current);
-      gtk_widget_set_sensitive(combo, !readonly);
-      gtk_widget_set_tooltip_text(combo, readonly ? _("Set on the camera: a dial or its mode decides it") : NULL);
-      gtk_widget_show(combo);
+      if(shown) gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(combo), !g_strcmp0(value, "1"));
+      g_strfreev(choices);
+      dt_free(value);
+      continue;
     }
-    else
-      gtk_widget_hide(combo);
+    dt_bauhaus_combobox_clear(combo);
+    // Each entry shows a label and keeps the driver's own name, which is what is sent back.
+    int current = -1;
+    for(int k = 0; choices[k]; k++)
+    {
+      _add_choice(combo, s, choices[k]);
+      if(value && !g_strcmp0(choices[k], value)) current = k;
+    }
+    // A value the driver does not list, a code it cannot name, is shown as it is.
+    if(value && current < 0)
+    {
+      _add_choice(combo, s, value);
+      current = dt_bauhaus_combobox_length(combo) - 1;
+    }
+    if(current >= 0) dt_bauhaus_combobox_set(combo, current);
+    gtk_widget_set_tooltip_text(combo, readonly ? _("Set on the camera: a dial or its mode decides it") : NULL);
     g_strfreev(choices);
     dt_free(value);
   }
@@ -554,39 +550,31 @@ static gboolean _liveview_poll(gpointer user_data)
     return G_SOURCE_REMOVE;
   }
   dt_gphoto_get_state(d->camera, &d->state);
-  if(d->state.preview_serial != d->frame_serial)
+  guint serial = 0;
+  GBytes *bytes = d->state.preview_serial != d->frame_serial ? dt_gphoto_get_preview(d->camera, &serial) : NULL;
+  if(bytes)
   {
-    guint serial = 0;
-    GBytes *bytes = dt_gphoto_get_preview(d->camera, &serial);
-    if(bytes)
+    GdkPixbufLoader *loader = gdk_pixbuf_loader_new();
+    gsize size = 0;
+    const guchar *data = g_bytes_get_data(bytes, &size);
+    GError *error = NULL;
+    const gboolean decoded = gdk_pixbuf_loader_write(loader, data, size, &error)
+                             && gdk_pixbuf_loader_close(loader, &error);
+    GdkPixbuf *pixbuf = decoded ? gdk_pixbuf_loader_get_pixbuf(loader) : NULL;
+    cairo_surface_t *frame = pixbuf ? _frame_for_display(pixbuf) : NULL;
+    if(frame && d->frame) cairo_surface_destroy(d->frame);
+    if(frame) d->frame = frame;
+    if(!decoded)
     {
-      GdkPixbufLoader *loader = gdk_pixbuf_loader_new();
-      gsize size = 0;
-      const guchar *data = g_bytes_get_data(bytes, &size);
-      GError *error = NULL;
-      if(gdk_pixbuf_loader_write(loader, data, size, &error) && gdk_pixbuf_loader_close(loader, &error))
-      {
-        GdkPixbuf *pixbuf = gdk_pixbuf_loader_get_pixbuf(loader);
-        cairo_surface_t *frame = pixbuf ? _frame_for_display(pixbuf) : NULL;
-        if(frame)
-        {
-          if(d->frame) cairo_surface_destroy(d->frame);
-          d->frame = frame;
-        }
-        d->frame_serial = serial;
-      }
-      else
-      {
-        // A frame cut short, or in a format the loaders do not know: the next one may do.
-        dt_print(DT_DEBUG_CAMCTL, "[studio camera] live view frame %u not decoded: %s\n", serial,
-                 error ? error->message : "no image");
-        gdk_pixbuf_loader_close(loader, NULL);
-        d->frame_serial = serial;
-      }
-      if(error) g_error_free(error);
-      g_object_unref(loader);
-      g_bytes_unref(bytes);
+      // A frame cut short, or in a format the loaders do not know: the next one may do.
+      dt_print(DT_DEBUG_CAMCTL, "[studio camera] live view frame %u not decoded: %s\n", serial,
+               error ? error->message : "no image");
+      gdk_pixbuf_loader_close(loader, NULL);
     }
+    d->frame_serial = serial;
+    if(error) g_error_free(error);
+    g_object_unref(loader);
+    g_bytes_unref(bytes);
   }
   gtk_widget_queue_draw(d->liveview_area);
   return G_SOURCE_CONTINUE;
@@ -822,7 +810,9 @@ void gui_init(dt_lib_module_t *self)
     g_signal_connect(G_OBJECT(d->setting[s]), "value-changed", G_CALLBACK(_setting_changed), d);
     gtk_widget_set_no_show_all(d->setting[s], TRUE);
     // The enum lists the file's settings from the image quality on.
-    GtkWidget *page = s >= DT_GPHOTO_QUALITY ? file : s == DT_GPHOTO_FOCUS_AREA ? focusing : exposure;
+    GtkWidget *page = exposure;
+    if(s == DT_GPHOTO_FOCUS_AREA) page = focusing;
+    if(s >= DT_GPHOTO_QUALITY) page = file;
     gtk_box_pack_start(GTK_BOX(page), d->setting[s], FALSE, FALSE, 0);
   }
 

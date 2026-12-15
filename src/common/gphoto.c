@@ -312,7 +312,8 @@ void dt_gphoto_quality_files(const char *quality, gboolean *raw, gboolean *proce
 {
   if(IS_NULL_PTR(quality))
   {
-    *raw = *processed = TRUE;
+    *raw = TRUE;
+    *processed = TRUE;
     return;
   }
   gchar *lower = g_ascii_strdown(quality, -1);
@@ -415,24 +416,24 @@ static gboolean _read_entry(dt_gphoto_t *cam, const _entry_t *entry, const gbool
     const char *current = NULL;
     gp_widget_get_value(widget, &current);
     *value = g_strdup(current);
-    if(choices)
+  }
+  if(ok && choices)
+  {
+    const int n = choice ? MAX(gp_widget_count_choices(widget), 0) : 0;
+    char **list = g_new0(char *, n + 1);
+    int kept = 0;
+    for(int k = 0; k < n; k++)
     {
-      const int n = choice ? MAX(gp_widget_count_choices(widget), 0) : 0;
-      char **list = g_new0(char *, n + 1);
-      int kept = 0;
-      for(int k = 0; k < n; k++)
-      {
-        const char *option = NULL;
-        if(gp_widget_get_choice(widget, k, &option) >= GP_OK && option) list[kept++] = g_strdup(option);
-      }
-      *choices = list;
+      const char *option = NULL;
+      if(gp_widget_get_choice(widget, k, &option) >= GP_OK && option) list[kept++] = g_strdup(option);
     }
-    if(readonly)
-    {
-      int locked = 0;
-      gp_widget_get_readonly(widget, &locked);
-      *readonly = locked != 0;
-    }
+    *choices = list;
+  }
+  if(ok && readonly)
+  {
+    int locked = 0;
+    gp_widget_get_readonly(widget, &locked);
+    *readonly = locked != 0;
   }
   gp_widget_free(widget);
   return ok;
@@ -474,31 +475,25 @@ char *dt_gphoto_zoom_next(const char *const *choices, const char *value, const i
 {
   if(IS_NULL_PTR(choices) || IS_NULL_PTR(value)) return NULL;
   // Each choice's place from the whole frame in: 0 first, then the widest area to the narrowest. A
-  // choice that is no number leaves the order unknown.
-  int n = 0;
-  while(choices[n]) n++;
+  // choice that is no number leaves the order unknown. Further out is the same search on the negated
+  // areas.
+  const int n = (int)g_strv_length((gchar **)choices);
   double *area = g_new(double, n);
   gboolean known = TRUE;
-  for(int k = 0; k < n; k++)
+  int current = -1;
+  for(int k = 0; k < n && known; k++)
   {
     char *end = NULL;
     area[k] = g_ascii_strtod(choices[k], &end);
     known = end != choices[k] && *end == '\0' && area[k] >= 0.;
-    if(!known) break;
     if(area[k] == 0.) area[k] = G_MAXDOUBLE;
-  }
-  int current = -1;
-  for(int k = 0; k < n && known; k++)
+    if(direction <= 0) area[k] = -area[k];
     if(!g_strcmp0(choices[k], value)) current = k;
+  }
+  // The nearest choice on the side asked for: the largest of those below the current one.
   int next = -1;
-  if(known && current >= 0)
-    for(int k = 0; k < n; k++)
-    {
-      // The nearest choice on the side asked for: closer in, the widest of the narrower areas;
-      // further out, the narrowest of the wider ones.
-      if(direction > 0 && area[k] < area[current] && (next < 0 || area[k] > area[next])) next = k;
-      if(direction <= 0 && area[k] > area[current] && (next < 0 || area[k] < area[next])) next = k;
-    }
+  for(int k = 0; known && current >= 0 && k < n; k++)
+    if(area[k] < area[current] && (next < 0 || area[k] > area[next])) next = k;
   dt_free(area);
   return next >= 0 ? g_strdup(choices[next]) : NULL;
 }
@@ -1033,6 +1028,80 @@ static const dt_camera_trigger_t _trigger = {
   .set_shutter_speed = _set_shutter_speed,
 };
 
+/** Do what the GUI or a sequence asked, and free the command. */
+static void _run_command(dt_gphoto_t *cam, _command_t *command, const gboolean can_trigger)
+{
+  switch(command->type)
+  {
+    case COMMAND_CAPTURE:
+      _capture(cam, can_trigger);
+      break;
+    case COMMAND_SET:
+      _set_setting(cam, command->setting, command->value);
+      break;
+    case COMMAND_FOCUS_POINT:
+      _set_focus_point(cam, command->x, command->y);
+      break;
+    case COMMAND_AUTOFOCUS:
+    case COMMAND_FOCUS_DRIVE:
+      _drive_focus(cam, command);
+      break;
+  }
+  _command_free(command);
+}
+
+/** Serve the open camera until told to quit, or until it stops answering: the commands first, then
+ * the live view's frames and the camera's events. */
+static void _serve(dt_gphoto_t *cam, const gboolean can_trigger)
+{
+  int errors = 0;
+  gint64 battery_read = g_get_monotonic_time();
+  while(!g_atomic_int_get(&cam->quit))
+  {
+    _command_t *command = (_command_t *)g_async_queue_try_pop(cam->commands);
+    if(command)
+    {
+      _run_command(cam, command, can_trigger);
+      continue;
+    }
+
+    // Live view: a frame when one is due, unless a shot is being taken, then only the events
+    // waiting already. Otherwise a tenth of a second for the camera to say something.
+    g_mutex_lock(&cam->lock);
+    const gboolean liveview = cam->liveview_wanted && cam->state.can_preview;
+    const gboolean capturing = cam->state.capturing;
+    g_mutex_unlock(&cam->lock);
+    int wait_ms = EVENT_WAIT_MS;
+    if(liveview && !capturing)
+    {
+      const gint64 due = cam->preview_last + PREVIEW_EVERY_US - g_get_monotonic_time();
+      if(due <= 0)
+      {
+        _preview(cam);
+        continue;
+      }
+      wait_ms = MAX((int)(due / 1000), 1);
+    }
+    else if(!liveview)
+      _liveview_off(cam);
+
+    if(!_wait_for_event(cam, &errors, wait_ms))
+    {
+      dt_print(DT_DEBUG_CAMCTL, "[gphoto] %s stopped answering\n", cam->state.model);
+      _set_status(cam, DT_GPHOTO_LOST, DT_GPHOTO_OK);
+      break;
+    }
+
+    const gint64 now = g_get_monotonic_time();
+    if(cam->capture_deadline && now > cam->capture_deadline) _set_capturing(cam, FALSE);
+    if(now - battery_read > BATTERY_EVERY_US)
+    {
+      battery_read = now;
+      cam->settings_dirty = TRUE;
+    }
+  }
+}
+
 static gpointer _worker(gpointer user_data)
 {
   dt_gphoto_t *cam = (dt_gphoto_t *)user_data;
@@ -1062,60 +1131,7 @@ static gpointer _worker(gpointer user_data)
     _set_status(cam, DT_GPHOTO_READY, DT_GPHOTO_OK);
     if(cam->state.can_capture) dt_camera_trigger_offer(&_trigger, cam);
 
-    int errors = 0;
-    gint64 battery_read = g_get_monotonic_time();
-    while(!g_atomic_int_get(&cam->quit))
-    {
-      _command_t *command = (_command_t *)g_async_queue_try_pop(cam->commands);
-      if(command)
-      {
-        if(command->type == COMMAND_CAPTURE)
-          _capture(cam, can_trigger);
-        else if(command->type == COMMAND_FOCUS_POINT)
-          _set_focus_point(cam, command->x, command->y);
-        else if(command->type == COMMAND_AUTOFOCUS || command->type == COMMAND_FOCUS_DRIVE)
-          _drive_focus(cam, command);
-        else
-          _set_setting(cam, command->setting, command->value);
-        _command_free(command);
-        continue;
-      }
-
-      // Live view: a frame when one is due, unless a shot is being taken, then only the events
-      // waiting already. Otherwise a tenth of a second for the camera to say something.
-      g_mutex_lock(&cam->lock);
-      const gboolean liveview = cam->liveview_wanted && cam->state.can_preview;
-      const gboolean capturing = cam->state.capturing;
-      g_mutex_unlock(&cam->lock);
-      int wait_ms = EVENT_WAIT_MS;
-      if(liveview && !capturing)
-      {
-        const gint64 due = cam->preview_last + PREVIEW_EVERY_US - g_get_monotonic_time();
-        if(due <= 0)
-        {
-          _preview(cam);
-          continue;
-        }
-        wait_ms = MAX((int)(due / 1000), 1);
-      }
-      else if(!liveview)
-        _liveview_off(cam);
-
-      if(!_wait_for_event(cam, &errors, wait_ms))
-      {
-        dt_print(DT_DEBUG_CAMCTL, "[gphoto] %s stopped answering\n", cam->state.model);
-        _set_status(cam, DT_GPHOTO_LOST, DT_GPHOTO_OK);
-        break;
-      }
-
-      const gint64 now = g_get_monotonic_time();
-      if(cam->capture_deadline && now > cam->capture_deadline) _set_capturing(cam, FALSE);
-      if(now - battery_read > BATTERY_EVERY_US)
-      {
-        battery_read = now;
-        cam->settings_dirty = TRUE;
-      }
-    }
+    _serve(cam, can_trigger);
     // A shot a sequence waits for gave up when the status or quit changed: this returns at once.
     dt_camera_trigger_withdraw(cam);
     if(g_atomic_int_get(&cam->quit)) _liveview_off(cam);

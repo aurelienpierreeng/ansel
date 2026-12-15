@@ -76,7 +76,7 @@ static int _find_device(const char *name)
 static void _show_device(dt_lib_studio_light_t *d, const int k)
 {
   if(k < 0 || k >= LIGHT_DEVICES || k == d->current) return;
-  if(d->current >= 0) _devices[d->current]->release(d->data[d->current]);
+  if(d->current >= 0 && d->current < LIGHT_DEVICES) _devices[d->current]->release(d->data[d->current]);
   d->current = k;
   gtk_stack_set_visible_child_name(GTK_STACK(d->stack), _devices[k]->name);
   dt_conf_set_string("studio_capture/light/device", _devices[k]->name);
