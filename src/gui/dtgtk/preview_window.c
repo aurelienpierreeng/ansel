@@ -132,8 +132,9 @@ static GdkMonitor *_preview_geometry_update_monitor(GtkWidget *widget)
 static void _center_default_window(GtkWindow *window, const GdkRectangle *geometry,
                                    const gboolean is_wayland, const gboolean resize_mapped)
 {
-  int def_w = 0, def_h = 0;
-  _preview_get_default_size(&def_w, &def_h);
+  int def_w = 0;
+  int def_h = 0;
+   _preview_get_default_size(&def_w, &def_h);
 
   const int center_x = geometry->x + (geometry->width - def_w) / 2;
   const int center_y = geometry->y + (geometry->height - def_h) / 2;
@@ -170,7 +171,10 @@ static void _preview_window_store_geometry(GtkWidget *dialog, const dt_preview_w
     return;
   }
 
-  int x = 0, y = 0, width = 0, height = 0;
+  int x = 0;
+  int y = 0;
+  int width = 0;
+  int height = 0;
   gtk_window_get_position(GTK_WINDOW(dialog), &x, &y);
   gtk_window_get_size(GTK_WINDOW(dialog), &width, &height);
 
@@ -187,7 +191,8 @@ static void _preview_window_store_geometry(GtkWidget *dialog, const dt_preview_w
     }
   }
 
-  int def_w = 0, def_h = 0;
+  int def_w = 0;
+  int def_h = 0;
   _preview_get_default_size(&def_w, &def_h);
 
   _preview_geometry.x = x;
