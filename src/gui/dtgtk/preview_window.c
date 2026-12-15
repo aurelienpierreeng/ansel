@@ -65,7 +65,7 @@ static void _preview_window_configure_win32(GdkWindow *gdk_win __attribute__((un
   gdk_window_set_decorations(gdk_win,
       GDK_DECOR_BORDER | GDK_DECOR_TITLE | GDK_DECOR_RESIZEH
 
-  |   GDK_DECOR_MENU   | GDK_DECOR_MAXIMIZE);
+    | GDK_DECOR_MENU   | GDK_DECOR_MAXIMIZE);
 #endif
 }
 
@@ -102,7 +102,11 @@ static int _preview_count = 0;
  * Forward declaration*/
 static void _preview_redraw(gpointer instance, gpointer user_data);
 
-static void _preview_window_store_geometry(GtkWidget *dialog, const dt_preview_window_t *preview);
+static inline void _preview_get_default_size(int *width, int *height)
+{
+  *width = DT_PIXEL_APPLY_DPI(420);
+  *height = DT_PIXEL_APPLY_DPI(420);
+}
 
 /* Return the GdkMonitor currently hosting widget, or NULL if unrealized. */
 static GdkMonitor *_preview_get_window_monitor(GtkWidget *widget)
@@ -115,13 +119,46 @@ static GdkMonitor *_preview_get_window_monitor(GtkWidget *widget)
   return IS_NULL_PTR(display) ? NULL : gdk_display_get_monitor_at_window(display, gdk_win);
 }
 
-/* Record the window's monitor identity, plus position and size when not maximized. */
+/* Update session_monitor to the monitor currently hosting widget, if valid. */
+static GdkMonitor *_preview_geometry_update_monitor(GtkWidget *widget)
+{
+  GdkMonitor *mon = _preview_get_window_monitor(widget);
+  if(!IS_NULL_PTR(mon))
+    _preview_geometry.session_monitor = mon;
+  return mon;
+}
+
+/* Center window on monitor geometry at the default 420x420 size. */
+static void _center_default_window(GtkWindow *window, const GdkRectangle *geometry,
+                                   const gboolean is_wayland, const gboolean resize_mapped)
+{
+  int def_w = 0, def_h = 0;
+  _preview_get_default_size(&def_w, &def_h);
+
+  const int center_x = geometry->x + (geometry->width - def_w) / 2;
+  const int center_y = geometry->y + (geometry->height - def_h) / 2;
+
+  if(resize_mapped)
+    gtk_window_resize(window, def_w, def_h);
+  else
+    gtk_window_set_default_size(window, def_w, def_h);
+
+  if(!is_wayland)
+    gtk_window_move(window, center_x, center_y);
+
+  if(resize_mapped)
+  {
+    _preview_geometry.x = center_x;
+    _preview_geometry.y = center_y;
+    _preview_geometry.width = def_w;
+    _preview_geometry.height = def_h;
+  }
+}
+
 /* Record the window's monitor identity, plus position and size when not maximized. */
 static void _preview_window_store_geometry(GtkWidget *dialog, const dt_preview_window_t *preview)
 {
-  GdkMonitor *mon = _preview_get_window_monitor(dialog);
-  if(!IS_NULL_PTR(mon))
-    _preview_geometry.session_monitor = mon;
+  GdkMonitor *mon = _preview_geometry_update_monitor(dialog);
 
   GdkWindow *gdk_win = gtk_widget_get_window(dialog);
   const gboolean live_maximized = !IS_NULL_PTR(gdk_win)
@@ -133,11 +170,7 @@ static void _preview_window_store_geometry(GtkWidget *dialog, const dt_preview_w
     return;
   }
 
-  int x = 0;
-  int y = 0;
-  int width = 0;
-  int height = 0;
-
+  int x = 0, y = 0, width = 0, height = 0;
   gtk_window_get_position(GTK_WINDOW(dialog), &x, &y);
   gtk_window_get_size(GTK_WINDOW(dialog), &width, &height);
 
@@ -154,8 +187,8 @@ static void _preview_window_store_geometry(GtkWidget *dialog, const dt_preview_w
     }
   }
 
-  const int def_w = DT_PIXEL_APPLY_DPI(420);
-  const int def_h = DT_PIXEL_APPLY_DPI(420);
+  int def_w = 0, def_h = 0;
+  _preview_get_default_size(&def_w, &def_h);
 
   _preview_geometry.x = x;
   _preview_geometry.y = y;
@@ -165,7 +198,6 @@ static void _preview_window_store_geometry(GtkWidget *dialog, const dt_preview_w
   if(width != def_w || height != def_h)
     _preview_geometry.has_custom_bounds = TRUE;
 }
-static gboolean _preview_backend_is_wayland(void);
 
 static gboolean _preview_window_state_changed(GtkWidget *dialog, GdkEventWindowState *event, gpointer user_data)
 {
@@ -178,9 +210,7 @@ static gboolean _preview_window_state_changed(GtkWidget *dialog, GdkEventWindowS
   if(preview != _last_opened_preview)
     return FALSE;
 
-  GdkMonitor *mon = _preview_get_window_monitor(dialog);
-  if(!IS_NULL_PTR(mon))
-    _preview_geometry.session_monitor = mon;
+  GdkMonitor *mon = _preview_geometry_update_monitor(dialog);
 
   if(event->changed_mask & GDK_WINDOW_STATE_MAXIMIZED)
   {
@@ -195,17 +225,7 @@ static gboolean _preview_window_state_changed(GtkWidget *dialog, GdkEventWindowS
     {
       GdkRectangle geometry;
       gdk_monitor_get_geometry(mon, &geometry);
-      const int def_w = DT_PIXEL_APPLY_DPI(420);
-      const int def_h = DT_PIXEL_APPLY_DPI(420);
-      const int center_x = geometry.x + (geometry.width - def_w) / 2;
-      const int center_y = geometry.y + (geometry.height - def_h) / 2;
-      gtk_window_resize(GTK_WINDOW(dialog), def_w, def_h);
-      if(!_preview_backend_is_wayland())
-        gtk_window_move(GTK_WINDOW(dialog), center_x, center_y);
-      _preview_geometry.x = center_x;
-      _preview_geometry.y = center_y;
-      _preview_geometry.width = def_w;
-      _preview_geometry.height = def_h;
+      _center_default_window(GTK_WINDOW(dialog), &geometry, _preview_backend_is_wayland(), TRUE);
     }
   }
 
@@ -228,8 +248,8 @@ static gboolean _preview_window_configure(GtkWidget *dialog,
 }
 
 /* Re-maximize a maximized preview window when a monitor is connected. */
-static void _preview_window_monitor_added(__attribute__((unused)) GdkDisplay *display,
-                                          __attribute__((unused)) GdkMonitor *monitor,
+static void _preview_window_monitor_added(GdkDisplay *display __attribute__((unused)),
+                                          GdkMonitor *monitor __attribute__((unused)),
                                           gpointer user_data)
 {
   dt_preview_window_t *preview = (dt_preview_window_t *)user_data;
@@ -237,22 +257,18 @@ static void _preview_window_monitor_added(__attribute__((unused)) GdkDisplay *di
     gtk_window_maximize(GTK_WINDOW(preview->dialog));
 }
 
-/* Clear stale session_monitor reference and re-maximize if needed on monitor unplug. */
-static void _preview_window_monitor_removed(__attribute__((unused)) GdkDisplay *display,
-                                            GdkMonitor *monitor,
+/* Re-maximize the preview window on the fallback monitor if needed on monitor unplug. */
+static void _preview_window_monitor_removed(GdkDisplay *display __attribute__((unused)),
+                                            GdkMonitor *monitor __attribute__((unused)),
                                             gpointer user_data)
 {
   dt_preview_window_t *preview = (dt_preview_window_t *)user_data;
-
-  if(_preview_geometry.session_monitor == monitor)
-    _preview_geometry.session_monitor = NULL;
-
   if(preview->maximized)
     gtk_window_maximize(GTK_WINDOW(preview->dialog));
 }
 
 /* Global handler: clears the stored monitor pointer if it matches the removed one.
- * Active for the entire lifetime of the preview subsystem (first spawn → last close). */
+ * Active for the entire lifetime of the preview subsystem (first spawn -> last close). */
 static void _preview_global_monitor_removed(GdkDisplay *display __attribute__((unused)),
                                             GdkMonitor *monitor,
                                             gpointer user_data __attribute__((unused)))
@@ -267,14 +283,13 @@ static void _preview_window_prepare_close(GtkWidget *dialog, dt_preview_window_t
 
   if(preview == _last_opened_preview)
   {
-    GdkMonitor *mon = _preview_get_window_monitor(dialog);
-    if(!IS_NULL_PTR(mon))
-      _preview_geometry.session_monitor = mon;
+    _preview_geometry_update_monitor(dialog);
 
-    if(_preview_geometry.is_maximized)
+    if(preview->maximized || _preview_geometry.is_maximized)
     {
       /* Closed while maximized: preserve is_maximized = TRUE and session_monitor,
        * but clear unmaximized bounds so unmaximizing later centers at 420x420. */
+      _preview_geometry.is_maximized = TRUE;
       _preview_geometry.width = 0;
       _preview_geometry.height = 0;
       _preview_geometry.has_custom_bounds = FALSE;
@@ -334,10 +349,10 @@ static void _preview_window_destroy(GtkWidget *dialog, gpointer user_data)
   if(_preview_count == 0)
   {
     g_signal_handlers_disconnect_by_func(display,
-                                        G_CALLBACK(_preview_global_monitor_removed), NULL);
-   /* Redundant with prepare_close (head is always the last alive), but guards
-    * against a dangling pointer if close/destroy ordering ever changes. */
-   _last_opened_preview = NULL;
+                                         G_CALLBACK(_preview_global_monitor_removed), NULL);
+    /* Redundant with prepare_close (head is always the last alive), but guards
+     * against a dangling pointer if close/destroy ordering ever changes. */
+    _last_opened_preview = NULL;
   }
 }
 
@@ -456,6 +471,7 @@ _thumb_draw_image(GtkWidget *widget, cairo_t *cr, gpointer user_data)
 
   return TRUE;
 }
+
 /* Definition, compatible with VOID__VOID*/
 static void _preview_redraw(gpointer instance __attribute__((unused)), gpointer user_data)
 {
@@ -492,19 +508,6 @@ static GdkMonitor *_resolve_target_monitor(GtkWidget *window, const dt_preview_w
   return gdk_display_get_primary_monitor(display);
 }
 
-static void _center_default_window(GtkWindow *window, const GdkRectangle *geometry, const gboolean is_wayland)
-{
-  const int def_w = DT_PIXEL_APPLY_DPI(420);
-  const int def_h = DT_PIXEL_APPLY_DPI(420);
-  if(!is_wayland)
-  {
-    const int center_x = geometry->x + (geometry->width - def_w) / 2;
-    const int center_y = geometry->y + (geometry->height - def_h) / 2;
-    gtk_window_move(window, center_x, center_y);
-  }
-  gtk_window_set_default_size(window, def_w, def_h);
-}
-
 /* Apply initial window position and default size before mapping (maximize is deferred until after mapping). */
 static void _apply_window_placement(GtkWindow *window, const dt_preview_window_geometry_t *geo)
 {
@@ -531,7 +534,7 @@ static void _apply_window_placement(GtkWindow *window, const dt_preview_window_g
   else
   {
     /* Default placement or X11/Win32 unmaximize fallback: centered 420x420. */
-    _center_default_window(window, &geometry, is_wayland);
+    _center_default_window(window, &geometry, is_wayland, FALSE);
   }
 }
 
@@ -604,33 +607,25 @@ void dt_preview_window_spawn(const int32_t imgid)
 
   gtk_widget_set_visible(preview->area, TRUE);
 
-  /* Captures the restore state BEFORE displaying the window (mapping signals*/
+  /* Captures the restore state BEFORE displaying the window (mapping signals) */
   const gboolean restore_maximized = (_preview_geometry.valid && _preview_geometry.is_maximized);
   preview->maximized = restore_maximized;
 
   gtk_widget_show_all(dialog);
 
-/* After mapping, update the monitor identity from the realized window. */
+  /* After mapping, update the monitor identity from the realized window. */
   GdkWindow *gdk_win = gtk_widget_get_window(dialog);
   if(!IS_NULL_PTR(gdk_win))
     _preview_window_configure_win32(gdk_win);
 
   if(IS_NULL_PTR(_preview_geometry.session_monitor))
-    _preview_geometry.session_monitor = _preview_get_window_monitor(dialog);
+    _preview_geometry_update_monitor(dialog);
 
   gdk_display_flush(display);
-
-  /* Maximize after mapping so the WM/compositor assigns the target monitor. */
-  if(restore_maximized)
-  {
-    gtk_window_maximize(GTK_WINDOW(dialog));
-  }
 
   gtk_window_present(GTK_WINDOW(dialog));
 
   /* Maximize after presenting so the WM/compositor assigns the target monitor and honors maximize. */
   if(restore_maximized)
-  {
     gtk_window_maximize(GTK_WINDOW(dialog));
-  }
 }
