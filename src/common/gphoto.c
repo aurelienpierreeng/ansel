@@ -451,9 +451,9 @@ static int _write_entry(dt_gphoto_t *cam, const char *name, const char *value)
   if(result >= GP_OK) gp_widget_get_type(widget, &type);
   const int toggle = atoi(value);
   const float range = (float)g_ascii_strtod(value, NULL);
-  const void *typed = type == GP_WIDGET_TOGGLE  ? (const void *)&toggle
-                      : type == GP_WIDGET_RANGE ? (const void *)&range
-                                                : (const void *)value;
+  const void *typed = value;
+  if(type == GP_WIDGET_TOGGLE) typed = &toggle;
+  if(type == GP_WIDGET_RANGE) typed = &range;
   if(result >= GP_OK) result = gp_widget_set_value(widget, typed);
   if(result >= GP_OK) result = gp_camera_set_single_config(cam->camera, name, widget, cam->context);
   if(widget) gp_widget_free(widget);
@@ -477,15 +477,17 @@ char *dt_gphoto_zoom_next(const char *const *choices, const char *value, const i
   // Each choice's place from the whole frame in: 0 first, then the widest area to the narrowest. A
   // choice that is no number leaves the order unknown. Further out is the same search on the negated
   // areas.
-  const int n = (int)g_strv_length((gchar **)choices);
+  int n = 0;
+  while(choices[n]) n++;
   double *area = g_new(double, n);
   gboolean known = TRUE;
   int current = -1;
-  for(int k = 0; k < n && known; k++)
+  for(int k = 0; k < n; k++)
   {
     char *end = NULL;
     area[k] = g_ascii_strtod(choices[k], &end);
     known = end != choices[k] && *end == '\0' && area[k] >= 0.;
+    if(!known) break;
     if(area[k] == 0.) area[k] = G_MAXDOUBLE;
     if(direction <= 0) area[k] = -area[k];
     if(!g_strcmp0(choices[k], value)) current = k;
@@ -550,10 +552,13 @@ char *dt_gphoto_focus_drive_value(const char *const *choices, const int step)
   // The lists ptp2 gives are the near steps from the smallest, the choice that does not move, then the
   // far steps from the smallest: "Near 1", "Near 2", "Near 3", "None", "Far 1", "Far 2", "Far 3". Their
   // names are translated, so only their places are used.
-  const int n = (int)g_strv_length((gchar **)choices);
+  int n = 0;
+  while(choices[n]) n++;
   if(n < 3 || n % 2 == 0) return NULL;
   const int middle = n / 2;
-  const int index = step == -2 ? middle - 1 : step == -1 ? 0 : step == 1 ? middle + 1 : n - 1;
+  // A small step is its side's first choice, a large one its side's last.
+  int index = step < 0 ? 0 : middle + 1;
+  if(abs(step) > 1) index = step < 0 ? middle - 1 : n - 1;
   return g_strdup(choices[index]);
 }
 

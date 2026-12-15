@@ -1142,18 +1142,16 @@ static gboolean dt_bauhaus_popup_button_press(GtkWidget *widget, GdkEventButton 
       bh->end_mouse_x = bh->mouse_x = event_x;
       bh->end_mouse_y = bh->mouse_y = event_y;
 
-      if(w->type == DT_BAUHAUS_SLIDER)
+      const gboolean slider = w->type == DT_BAUHAUS_SLIDER;
+      if(slider)
       {
         dt_bauhaus_slider_data_t *d = &w->data.slider;
         d->is_dragging = TRUE;
         dt_bauhaus_slider_set_normalized(w, d->pos, TRUE);
       }
-      else
-      {
-        _bh_combobox_get_hovered_entry(w);
-        // On an arrow of a scrolling list, nothing is chosen and the popup stays.
-        if(!bh->popup_arrow) dt_bauhaus_widget_accept(w);
-      }
+      if(!slider) _bh_combobox_get_hovered_entry(w);
+      // On an arrow of a scrolling list, nothing is chosen and the popup stays.
+      if(!slider && !bh->popup_arrow) dt_bauhaus_widget_accept(w);
     }
     bh->hiding = !bh->popup_arrow;
   }
