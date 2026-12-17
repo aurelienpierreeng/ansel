@@ -40,8 +40,15 @@ more than recursion here.
 **The image cache entry lock.** `dt_image_cache_get(imgid, 'w')` guards *this image's
 database rows and its XMP sidecar together* — it is the per-image critical section for all
 of an image's persistent state, not just for one library. `dt_image_write_sidecar_file()`
-takes it before writing, so two threads cannot write the same sidecar: the second gets
-`DT_IMAGE_WRITE_SIDECAR_CACHE_BUSY`.
+takes it before writing, so two threads cannot write the same sidecar: the second waits until
+the first is done.
+
+*Corrected 2026-12-17 against `e5bb4969fd`.* This used to say that the second writer gets
+`DT_IMAGE_WRITE_SIDECAR_CACHE_BUSY`. It does not: `dt_cache_get()` retries the lock every 5 µs
+until it is free. `dt_image_cache_get()` answers NULL, and the job then reports `CACHE_BUSY`,
+only when the entry cannot be allocated or the image's row is gone. The wait is real for the GUI
+thread too: on a 45-item history, a sidecar write holds the lock for about 60 ms, and a slider
+drag writes the sidecar about once a second. See [`slider-drag-stalls.md`](slider-drag-stalls.md).
 
 This matters because it is the reason several *global* locks turned out to be redundant.
 A global lock that exists to stop two threads touching the same file is solving, badly, a
