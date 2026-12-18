@@ -297,18 +297,16 @@ static gboolean _sync_focused_in_place(dt_dev_pixelpipe_t *pipe, const dt_dev_hi
   dt_iop_commit_params(focus, params, hist->blend_params, pipe, piece);
   dt_free(tbuf);
 
-  /* `dt_iop_commit_params()` hands the params we pass to `module->commit_params()`, so the piece
-   * PROCESSES the transient blob -- but it derives the piece's identity from
-   * `dt_iop_compute_module_hash()`, which hashes `module->params`. That function says so itself:
-   * "WARNING: doesn't take into account parameters dynamically set at runtime". So a transient
-   * edit changed the pixels a recompute would produce without changing the hash that decides
-   * whether to recompute at all, and `dt_dev_pixelpipe_process()` exact-hit the cache and
-   * republished the previous frame. Drawlayer used to hide this by bumping `module->params`
+  /* `dt_iop_commit_params()` derives the piece's identity from the params it commits, so a
+   * transient blob that differs from the history's re-keys the piece by itself. A publish that
+   * leaves the blob unchanged still changes the pixels: a drawlayer stroke lives in the module's
+   * own buffers, not in its params. Without more, `dt_dev_pixelpipe_process()` would exact-hit the
+   * cache and republish the previous frame. Drawlayer used to hide this by bumping `module->params`
    * from its paint worker -- which is the very cross-thread write on GUI-owned state that the
    * transient channel exists to avoid.
    *
    * The transient serial advances once per publish and is fetched under the same lock as the
-   * blob, so folding it in makes the piece's identity describe exactly the params it committed.
+   * blob, so folding it in makes the piece's identity describe exactly what it committed.
    * Do this BEFORE `dt_pixelpipe_get_global_hash()` below, which folds the piece hashes into the
    * cumulative pipe hash the cache is probed with. */
   if(used_transient)
@@ -2033,10 +2031,13 @@ void dt_dev_pixelpipe_change(dt_dev_pixelpipe_t *pipe)
 
 gboolean dt_dev_pixelpipe_is_backbufer_valid(dt_dev_pixelpipe_t *pipe)
 {
+  /* Against the history the pipe is synced to, not the live one. A slider drag moves the live
+   * history several times during each run, so compared to it no run of the drag would ever be
+   * valid, and none would be shown until the drag ends. Whether the image is also the current one
+   * is dt_dev_pixelpipe_is_pipeline_valid()'s question. */
   return dt_dev_backbuf_get_hash(&pipe->backbuf) != DT_PIXELPIPE_CACHE_HASH_INVALID
          && dt_dev_pixelpipe_get_hash(pipe) == dt_dev_backbuf_get_hash(&pipe->backbuf)
-         && dt_dev_get_history_hash(pipe->dev) == dt_dev_backbuf_get_history_hash(&pipe->backbuf)
-         && dt_dev_backbuf_get_history_hash(&pipe->backbuf) == dt_dev_get_history_hash(pipe->dev);
+         && dt_dev_pixelpipe_get_history_hash(pipe) == dt_dev_backbuf_get_history_hash(&pipe->backbuf);
 }
 
 gboolean dt_dev_pixelpipe_is_pipeline_valid(dt_dev_pixelpipe_t *pipe)

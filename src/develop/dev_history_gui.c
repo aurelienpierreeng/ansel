@@ -124,10 +124,10 @@ void dt_dev_history_gui_update(dt_develop_t *dev)
  *
  * A history commit is not cheap: it records an undo step, takes history_mutex as writer,
  * rehashes the whole history, writes the image cache, rebuilds the masks list, schedules a
- * DB+XMP write, and finally tells the pipes their history changed -- which also raises their
- * `shutdown` atomic, so the worker abandons the frame it is rendering. Running that per step
- * of a slider drag or a combobox scroll blocks the GUI thread often enough that the widget
- * cannot even repaint its own value, and aborts each render before it can finish.
+ * DB+XMP write, and finally tells the pipes their history changed -- which, unless the commit
+ * changes only a module's params, also raises their `shutdown` atomic, so the worker abandons
+ * the frame it is rendering. Running that per step of a slider drag or a combobox scroll blocks
+ * the GUI thread often enough that the widget cannot even repaint its own value.
  *
  * Widgets used to dodge that by deferring their own `value-changed` emission through
  * gui_throttle (bauhaus, and a copy of the same dance in nine curve modules). That put the
