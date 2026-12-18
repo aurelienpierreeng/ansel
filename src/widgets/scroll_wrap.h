@@ -63,6 +63,7 @@ typedef struct dt_gui_widget_auto_height_t
   gulong model_row_expanded;
   gulong model_row_collapsed;
   gulong buffer_changed;
+  guint update_idle;  // queued measure after a batch of model or buffer changes, 0 when none
 } dt_gui_widget_auto_height_t;
 
 /**
