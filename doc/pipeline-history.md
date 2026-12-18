@@ -199,7 +199,8 @@ modules only, the exposure slider dragged by hand, `-d perf`): over 34 s of inte
 runs and 35 main runs completed, 50 to 90 ms each, about one image every 0.7 s. What bounds that
 rate is the resync, not the run: 170 to 230 ms per pipe per pass (`pipeline resync with history
 took`), about one CPU-second each, and the preview pipe is resynced before the main one at every
-iteration.
+iteration. What the GUI thread still waits for during such a drag is in
+[`slider-drag-stalls.md`](slider-drag-stalls.md).
 
 Exports are unchanged. Checked 2026-12-18 with `ansel-cli` built from `e5bb4969fd` with and without
 these rules, `--disable-opencl`, 1200x1600 `.ppm`, on two of a user's raws: one with 62 history
