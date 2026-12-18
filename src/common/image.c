@@ -56,6 +56,7 @@
   Copyright (C) 2022 Victor Forsiuk.
   Copyright (C) 2023 Ricky Moon.
   Copyright (C) 2024-2026 Guillaume Stutin.
+  Copyright (C) 2026 Roland Sahli.
   
   darktable is free software: you can redistribute it and/or modify
   it under the terms of the GNU General Public License as published by
@@ -1510,6 +1511,13 @@ static void _remove_undo_data_free(gpointer data)
   dt_free(undo);
 }
 
+static dt_image_removed_handler_t _image_removed_handler = NULL;
+
+void dt_image_set_removed_handler(dt_image_removed_handler_t handler)
+{
+  _image_removed_handler = handler;
+}
+
 static void _image_remove(const int32_t imgid, const gboolean undo)
 {
   // if a local copy exists, remove it
@@ -1549,6 +1557,9 @@ static void _image_remove(const int32_t imgid, const gboolean undo)
    * pipeline slices through basebuffer when the image comes back on Ctrl+Z, and a stale entry
    * there renders as a husk that no later pass replaces. */
   dt_mipmap_cache_remove_all_sizes(imgid, TRUE);
+
+  if(_image_removed_handler)
+    _image_removed_handler(imgid);
 }
 
 void dt_image_remove(const int32_t imgid)
