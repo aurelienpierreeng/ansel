@@ -252,6 +252,28 @@ pump the main loop, then compare the scrolled window's vadjustment `page_size` a
 A scrollbar that appears for a couple of pixels looks like a content-height miscount and is
 usually a frame the request forgot.
 
+## A list sized to its content measures once per batch of rows, not once per row
+
+*Written 2026-12-18, on top of `e5bb4969fd`.* A `GtkTreeModel` emits one `row-inserted`,
+`row-deleted` or `row-changed` per row it touches, and measuring the list walks every visible row
+(`_treeview_visible_height()`, `gtk_tree_view_get_background_area()` per row). Measuring in each
+handler would cost N² row measures to refill a list of N rows, and the darkroom refills the history
+list at each history commit, folded or not, which is each step of a slider drag.
+
+So the model and buffer handlers of `dt_ui_scroll_wrap()` queue one measure,
+`_widget_auto_queue_update()`, in an idle at `G_PRIORITY_HIGH_IDLE`. It runs after the last row of
+the batch and before GTK's own resize pass (`G_PRIORITY_HIGH_IDLE + 10`), so the size it requests is
+laid out in the same frame. Realize, the drag handle and `dt_ui_scroll_wrap_reserve_trailing_row()`
+measure at once. A caller that reads the list's height right after changing the model sees the
+previous one; none of the 27 callers of `dt_ui_scroll_wrap()` does (their files read no size
+request or preferred height of a wrapped list).
+
+Measured on the Linux machine on 2026-12-17, on `361784a8de` with a first implementation of this,
+a 10 s drag over a 45-item history: the GUI thread was frozen 6.3 s with a measure per row and
+2.5 s with one per batch, with 21 stalls over 100 ms against 0 or 1, the worst 190 ms against
+110 ms. The expanded history list was identical to the pixel either way, with a row added and on an
+image whose list grows by one row.
+
 ## A conf key with a default is never unset, so a STATIC area's default is its height
 
 *Found `96a9bd1299`, 2026-10-18.*
