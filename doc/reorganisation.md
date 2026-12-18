@@ -140,13 +140,12 @@ This new pipeline architecture allows for fully asynchronous pipelines, where IO
 The protocol creation of the `dt_dev_pixelpipe_iop_t.global_hash` hash is detailed in the sequence of functions that create it:
 
 - For IOP modules :
-  - `dt_iop_compute_blendop_hash()`, writing `dt_iop_module_t.blendop_hash` from internal blending and masking parameters,
-  - `dt_iop_compute_module_hash()`, writing `dt_iop_module_t.hash` from internal parameters,
+  - `dt_iop_compute_module_hash()`, writing `dt_iop_module_t.hash` from internal parameters, and `dt_iop_module_t.blendop_hash` from internal blending and masking parameters,
 - For histories :
   - `dt_dev_history_item_update_from_params()` and `dt_dev_read_history_ext()`, initing `dt_dev_history_item_t.hash` with `dt_iop_module_t.hash`,
   - `dt_dev_set_history_hash()` aggregating all the history items `dt_dev_history_item_t.hash` over the whole history stack to produce one single integrity checksum for the current history. Note: that checksum is used by the darkroom [pipelines](@ref dt_dev_darkroom_pipeline()) to trigger new recomputations if needed (aka checksum changed)
 - For pipelines :
-  - `dt_iop_commit_params()`, writing the piece-wise (pipeline node) `dt_dev_pixelpipe_iop_t.hash` and `dt_dev_pixelpipe_iop_t.blendop_hash` aggregating both the static hashes `dt_iop_module_t.hash` and `dt_iop_module_t.blendop_hash`, with dynamic, runtime-defined parameters inited at `commit_params()` time.
+  - `dt_iop_commit_params()`, writing the piece-wise (pipeline node) `dt_dev_pixelpipe_iop_t.hash` and `dt_dev_pixelpipe_iop_t.blendop_hash`, the same two hashes computed over the params and blend params it commits instead of `dt_iop_module_t.params`, which belongs to the GUI thread, with dynamic, runtime-defined parameters inited at `commit_params()` time.
   - `dt_pixelpipe_get_global_hash()`, writing the `dt_dev_pixelpipe_iop_t.global_hash` from `dt_dev_pixelpipe_iop_t.hash` and the `dt_dev_pixelpipe_t` states (mask preview mode, cache bypass modes, etc.), finally used as cacheline ID.
 
 So the application doesn't have explicit pipeline rendering triggers anymore or invalidation flags, checksums/hashes track the internal states of all data structures across the software, and GUI updating functions as well as pipeline rendering functions keep track of the checksum of the objects they are interested in, use them to fetch the associated pixel buffers from the pipeline cache, or to trigger internal updates/renderings if they are not available on the cache.

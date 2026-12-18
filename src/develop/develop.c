@@ -578,12 +578,24 @@ gboolean _resync_pipe_with_history(dt_develop_t *dev, dt_dev_pixelpipe_t *pipe, 
   // Commit history to pipeline.
   // This can take 40-80 ms or much more with masks on weak hardware,
   // so user may have changed the history again during that lapse.
+  //
+  // Resync again only for a change that came with the killswitch: what is synced is dead, and
+  // rendering it would be wasted. A change that came without it (a params-only commit, a
+  // realtime or transient publish) is left for the next iteration, after this state has been
+  // rendered. Looping on those too would keep the pipe from ever starting while a slider is
+  // dragged: a commit lands during every resync, so the loop would never run out of work.
+  //
+  // The killswitch is lowered before each pass, so the one tested after it was raised during
+  // it. One raised between the lowering and dt_dev_pixelpipe_change()'s exchange of the flags
+  // has its flag consumed by that very pass: the loop then runs once more for nothing, or
+  // exits on the cleared flags, which is harmless either way.
   gboolean pipe_resynced = FALSE;
-  while(dt_dev_pixelpipe_get_changed(pipe) != DT_DEV_PIPE_UNCHANGED)
+  do
   {
+    dt_atomic_set_int(&pipe->shutdown, FALSE);
     dt_dev_pixelpipe_change(pipe);
     pipe_resynced = TRUE;
-  }
+  } while(dt_dev_pixelpipe_get_changed(pipe) != DT_DEV_PIPE_UNCHANGED && dt_atomic_get_int(&pipe->shutdown));
 
   // Plan the ROI for this run and finalize the cumulative global hash now, while the pipe is
   // settled and not yet publishing pixels. dt_dev_pixelpipe_process() recomputes both at its
@@ -688,7 +700,9 @@ void dt_dev_darkroom_pipeline(dt_develop_t *dev)
       // carries the hash already announced to GUI consumers. A change that lands after this point
       // raises the killswitch together with its changed flag (`_change_pipe()`, and
       // dt_dev_roi_request_publish() does the same on a payload change), so the run below aborts
-      // and the next loop iteration resyncs, re-advertises and reprocesses the new state. We must
+      // and the next loop iteration resyncs, re-advertises and reprocesses the new state. A
+      // params-only commit (dt_dev_history_commit_item_now()) raises the flag alone: the run
+      // finishes, is shown, and the next iteration renders the new state. We must
       // NOT skip on a set changed flag here: every darkroom configure-event flags the preview pipe
       // ZOOMED, so on an image switch (which re-lays-out the view) skipping would starve the
       // preview and leave navigation/scopes blank.
@@ -898,10 +912,15 @@ void dt_dev_darkroom_pipeline(dt_develop_t *dev)
          * pipe has just written with clipping marks or a soft-proofed render.
          * Skipped, the thumbnail keeps the preview pipe's.
          *
+         * Nor a render the history has moved past while it ran, which a
+         * slider drag produces at every step: the thumbnail would be written
+         * at each of them, and the last one may still not be the final state.
+         *
          * This resamples non-linear uint8 at the end of the pipeline and is
          * therefore a low-quality resampling path.
          */
         if(!dt_dev_pixelpipe_get_realtime(pipe)
+           && dt_dev_pixelpipe_is_pipeline_valid(pipe)
            && has_preview_size
            && !requested_mask_preview
            && !requested_overlay

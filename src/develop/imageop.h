@@ -34,7 +34,7 @@
     Copyright (C) 2022 Philipp Lutz.
     Copyright (C) 2023 Luca Zulberti.
     Copyright (C) 2024-2025 Alynx Zhou.
-    Copyright (C) 2025 Guillaume Stutin.
+    Copyright (C) 2025-2026 Guillaume Stutin.
     
     darktable is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -713,6 +713,8 @@ void dt_bauhaus_value_changed_default_callback(GtkWidget *widget);
 
 /** Uniform way of getting the full state hash of user-defined parameters, including masks and blending.
  * Writes the value in module->hash, also writes the module->blendop_hash for masking and blending.
+ * Hashes module->params and module->blend_params, which the GUI thread owns: the pipe's
+ * dt_iop_commit_params() keys a piece from the params it commits instead.
  *
  * WARNING: doesn't take into account parameters dynamically set at runtime.
  *

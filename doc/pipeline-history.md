@@ -148,6 +148,66 @@ cost of one top resync, 70-100 ms of which ~25 ms is `dt_dev_pixelpipe_sync_no_h
 ~50 ms the commit of the edited module (filmic here): it bounds the gesture's frame rate, and has
 not been investigated.
 
+## A params-only commit lets the runs in flight finish, and they are shown
+
+*Written 2026-12-18, on top of `e5bb4969fd`.* A slider drag commits a history item several times a
+second, more often than a run takes. Three rules let an image reach the screen during the drag;
+each of them, broken alone, leaves nothing on screen until the drag ends.
+
+- **A commit that changes a module's params and nothing else does not raise the killswitch.**
+  `dt_dev_history_commit_item_now()` sets the same `TOP_CHANGED` or `SYNCH` flag as
+  `update_history_all`/`resync_history_all`, without `_change_pipe()`'s `shutdown`. Every other
+  commit still aborts the runs in flight.
+- **`_resync_pipe_with_history()` resyncs again only for a change that came with the killswitch.**
+  It lowers the killswitch before each pass and loops while one was raised during it: a killed
+  state is dead, rendering it would be wasted. A change without the killswitch waits for the next
+  iteration. Looping on every flag never lets the pipe start, since a resync takes longer than the
+  interval between two commits.
+- **`dt_dev_pixelpipe_is_backbufer_valid()` compares the backbuffer with the history the pipe is
+  synced to** (`dt_dev_pixelpipe_get_history_hash()`), not with the live one, which a drag moves
+  during every run. Whether that is also the current history is
+  `dt_dev_pixelpipe_is_pipeline_valid()`, which gates the thumbnail written from the preview, so a
+  drag does not write one at every step.
+
+"Nothing else" is: a module (not the mask manager), no change in the set of pipe nodes
+(`add_new_pipe_node`), not marked `switched`, no raster mask, and forms unchanged since the history
+last recorded them. That last test compares `dev->forms` with the snapshot of the last item that
+carries one, by pointer, which is exact: a recorded form is shared by that snapshot, so
+`dt_masks_cow_touch()` clones it before any edit. A form change must abort, because
+`dt_dev_pixelpipe_process()` reads the forms afresh at its entry while the pieces were keyed at the
+resync before it. A slider of a module with a drawn mask is therefore a params-only commit; drawing
+the mask is not.
+
+**A run that finishes must key its pieces from the params it commits.** `dt_iop_commit_params()`
+keys the piece with `_iop_state_hash()` over the params and blend params it was handed.
+`dt_iop_compute_module_hash()` hashes the GUI-owned `module->params`, which the slider has already
+moved by the time the pipe commits its snapshot: a run keyed that way stores the render of an older
+position under the key of a newer one, and every later lookup of that key -- preview, scopes,
+thumbnail -- returns the older image. It stays the GUI thread's way to fill `module->hash`. The
+transient serial that `_sync_focused_in_place()` folds into the piece hash is still needed: a
+drawlayer stroke changes the pixels without changing the params.
+
+What still aborts at once: enabling or disabling a module, a module's first history item, any edit
+of the forms, a raster mask, the mask manager, and every caller of `update_history_*` or
+`resync_history_*` other than the commit. Sliders that change the image's geometry (crop, borders,
+rotation) were not measured.
+
+**Measured.** A first implementation of these rules, on the Linux machine on 2026-12-17 (10 s drag
+of exposure on a 24 Mpx raw): 0 images shown during the drag without them, 24 with them on GPU, 13
+on CPU. This implementation, on Windows on 2026-12-18 (GTX 1050 Ti, a Nikon Z 6II raw with default
+modules only, the exposure slider dragged by hand, `-d perf`): over 34 s of interaction, 53 preview
+runs and 35 main runs completed, 50 to 90 ms each, about one image every 0.7 s. What bounds that
+rate is the resync, not the run: 170 to 230 ms per pipe per pass (`pipeline resync with history
+took`), about one CPU-second each, and the preview pipe is resynced before the main one at every
+iteration.
+
+Exports are unchanged. Checked 2026-12-18 with `ansel-cli` built from `e5bb4969fd` with and without
+these rules, `--disable-opencl`, 1200x1600 `.ppm`, on two of a user's raws: one with 62 history
+items came out identical byte for byte, two runs of each. The other, 31 items with drawn masks, does
+not reproduce itself on either binary -- 7 runs each gave 5 distinct outputs with and 5 without, up
+to 10/65535 apart in one area and 1/65535 over about 12 % of the samples -- and one of those
+outputs, bit for bit, came from both binaries.
+
 ## Drawn-mask drags render from the transient slot; history is written once, on release
 
 *Found `532c0c24da`, 2026-08-28.*
@@ -160,7 +220,7 @@ mirroring `_publish_backend_progress()` in `iop/drawlayer/worker.c`): on every d
 every scroll step, publish the owner module's *own, unchanged* params through
 `dt_dev_transient_params_set()` and flag the main pipe `TOP_CHANGED`. That is only a ticket onto
 `_sync_focused_in_place()`, which re-commits the one focused piece against the **live**
-`dev->forms` — `dt_iop_compute_blendop_hash()` folds the group's geometry in, and
+`dev->forms` — `dt_iop_commit_params()` folds the group's geometry into its blendop hash, and
 `dt_dev_pixelpipe_process()` re-snapshots `pipe->forms` on every recompute — so the piece re-keys
 from the moved shape and only it and its downstream recompute. Nothing about the shape lives in
 params; the geometry is in `dev->forms`, which is why publishing unchanged params works.
