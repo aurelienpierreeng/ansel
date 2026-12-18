@@ -1,6 +1,7 @@
 /*
     This file is part of the Ansel project.
     Copyright (C) 2026 Aurélien PIERRE.
+    Copyright (C) 2026 Guillaume Stutin.
     
     Ansel is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -284,7 +285,8 @@ void dt_dev_pixelpipe_propagate_formats(struct dt_dev_pixelpipe_t *pipe);
 // Need to run after dt_dev_pixelpipe_get_roi_in() has updated processed ROI in/out
 void dt_pixelpipe_get_global_hash(struct dt_dev_pixelpipe_t *pipe);
 
-// Return TRUE if the current backbuffer for the current pipe is in sync with current dev history stack.
+// Return TRUE if the current backbuffer of the pipe is the render of the history the pipe is synced
+// to. That history may be older than the current dev history stack: see is_pipeline_valid.
 gboolean dt_dev_pixelpipe_is_backbufer_valid(struct dt_dev_pixelpipe_t *pipe);
 
 // Return TRUE if the current pipeline (topology and node parameters) is in sync with current dev history stack.

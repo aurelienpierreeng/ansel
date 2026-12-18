@@ -78,6 +78,7 @@
 #include "develop/masks.h"
 #include "develop/supervisor.h"
 #include "develop/gui_throttle.h"
+#include "develop/geometry/geometry.h"
 #include "system/atomic.h"
 
 
@@ -1022,9 +1023,6 @@ void dt_dev_history_commit_item_now(dt_develop_t *dev, dt_iop_module_t *module, 
 {
   gboolean add_new_pipe_node = FALSE;
 
-  dt_atomic_set_int(&dev->pipe->shutdown, TRUE);
-  dt_atomic_set_int(&dev->preview_pipe->shutdown, TRUE);
-
   dt_dev_undo_start_record(dev);
   // Measures time actually spent blocked waiting for the lock (e.g. behind the
   // background dt_dev_write_history() job holding it as reader) -- not time spent
@@ -1036,6 +1034,31 @@ void dt_dev_history_commit_item_now(dt_develop_t *dev, dt_iop_module_t *module, 
     dt_print(DT_DEBUG_HISTORY,
              "[dt_dev_add_history_item_real] tid %lu (GUI thread) blocked %.2f ms acquiring history_mutex\n",
              (unsigned long)pthread_self(), _wrlock_wait_ms);
+
+  /* Whether the forms changed since the history last recorded them: the run in flight must be
+   * aborted for that, since dt_dev_pixelpipe_process() reads the forms afresh at its entry while
+   * the pieces were keyed at the resync before it. The history records them in the last item that
+   * carries a snapshot. Comparing pointers is exact: a recorded form is shared by that snapshot,
+   * so dt_masks_cow_touch() clones it before any edit, and a form created since is a pointer the
+   * snapshot does not hold. */
+  GList *recorded_forms = NULL;
+  const int history_end = dt_dev_get_history_end_ext(dev);
+  int position = 0;
+  for(GList *item = dev->history; item && position < history_end; item = g_list_next(item), position++)
+  {
+    const dt_dev_history_item_t *hist = (const dt_dev_history_item_t *)item->data;
+    if(!IS_NULL_PTR(hist->forms)) recorded_forms = hist->forms;
+  }
+  dt_pthread_rwlock_rdlock(&dev->masks_mutex);
+  GList *current_forms = dev->forms;
+  while(current_forms && recorded_forms && current_forms->data == recorded_forms->data)
+  {
+    current_forms = g_list_next(current_forms);
+    recorded_forms = g_list_next(recorded_forms);
+  }
+  const gboolean forms_unchanged = IS_NULL_PTR(current_forms) && IS_NULL_PTR(recorded_forms);
+  dt_pthread_rwlock_unlock(&dev->masks_mutex);
+
   add_new_pipe_node = dt_dev_add_history_item_ext(dev, module, enable, FALSE);
   dt_pthread_rwlock_unlock(&dev->history_mutex);
   dt_dev_undo_end_record(dev);
@@ -1090,7 +1113,24 @@ void dt_dev_history_commit_item_now(dt_develop_t *dev, dt_iop_module_t *module, 
   }
 
   const gboolean has_raster = module && dt_iop_module_has_raster_mask(module);
-  if(!IS_NULL_PTR(module) && !(has_forms || has_raster) && !add_new_pipe_node)
+
+  // A module's params and nothing else, which each step of a slider drag commits several times a
+  // second: the flags of the two branches below, without the killswitch _change_pipe() raises with
+  // them. The runs in flight finish and are shown, and the next ones render the change; killed at
+  // each step, no run would finish before the drag ends. A run that goes on is safe: it commits
+  // each module from its history snapshot and keys each piece from the params it committed
+  // (dt_iop_commit_params()). Every other commit aborts the runs in flight. Without a GUI there is
+  // no run to keep, and the branches below return at once.
+  const gboolean params_only = dev->gui_attached && !IS_NULL_PTR(module) && !add_new_pipe_node
+                               && !switched && forms_unchanged && !has_raster;
+  if(params_only)
+  {
+    const dt_dev_pixelpipe_change_t flag = has_forms ? DT_DEV_PIPE_SYNCH : DT_DEV_PIPE_TOP_CHANGED;
+    dt_dev_pixelpipe_or_changed(dev->preview_pipe, flag);
+    dt_dev_pixelpipe_or_changed(dev->pipe, flag);
+    dt_geometry_chain_rebuild(dev);
+  }
+  else if(!IS_NULL_PTR(module) && !(has_forms || has_raster) && !add_new_pipe_node)
   {
     // If we have a module and it doesn't use drawn or raster masks,
     // we only need to resync the top-most history item with pipeline
