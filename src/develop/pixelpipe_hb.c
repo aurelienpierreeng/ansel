@@ -256,6 +256,7 @@ gboolean dt_dev_pixelpipe_cache_gpu_device_buffer(const dt_dev_pixelpipe_t *pipe
           || !_bypass_cache(pipe, NULL));
 }
 
+// Not translated: the name goes to logs and to the supervisor's JSON, where it identifies the pipe.
 char *dt_pixelpipe_get_pipe_name(dt_dev_pixelpipe_type_t pipe_type)
 {
   char *r = NULL;
@@ -263,19 +264,19 @@ char *dt_pixelpipe_get_pipe_name(dt_dev_pixelpipe_type_t pipe_type)
   switch(pipe_type)
   {
     case DT_DEV_PIXELPIPE_PREVIEW:
-      r = _("preview");
+      r = "PREVIEW";
       break;
     case DT_DEV_PIXELPIPE_FULL:
-      r = _("full");
+      r = "FULL";
       break;
     case DT_DEV_PIXELPIPE_THUMBNAIL:
-      r = _("thumbnail");
+      r = "THUMBNAIL";
       break;
     case DT_DEV_PIXELPIPE_EXPORT:
-      r = _("export");
+      r = "EXPORT";
       break;
     default:
-      r = _("invalid");
+      r = "INVALID";
   }
   return r;
 }
