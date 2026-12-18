@@ -166,7 +166,7 @@ run.
 
 ## What would remove these waits
 
-None of this is done.
+The scope, item 3, is done. The other two are not.
 
 1. **The sidecar write.** Erase in one pass, by copying the datums that stay into a new
    `XmpData`, once each and in their order. Then add the history keys with `add()` instead of
@@ -178,13 +178,14 @@ None of this is done.
    lock for less time means giving the history rows a critical section of their own, taken by
    every reader and writer of those rows. `dt_dev_read_history_ext()`, for one, reads them under
    the entry's read lock today. At best this takes the stretches over 50 ms from 12 to 6 or 7.
-3. **The scope.** Once the lock is out of the way, the waveform is 37 to 43 % of what remains.
-   `_process_waveform()` bins the preview on the GUI thread at each new image. In a user's own
-   session (real display, `-d perf`) that was 59 redraws, median 15 ms, p90 25 ms, max 32 ms. On
-   Xephyr it was 44 to 51 ms each. Its samples split into binning 62–69 %, smoothing 21–25 %, the
-   maximum 4–10 %, and painting the rest. Binning and smoothing could run in a background job,
-   one at a time, with only the latest request kept while one runs, and the GUI thread painting
-   the result.
+3. **The scope.** Once the lock is out of the way, the waveform was 37 to 43 % of what remained,
+   when it was binned on the GUI thread at each new image. In a user's own session (real display,
+   `-d perf`) that was 59 redraws, median 15 ms, p90 25 ms, max 32 ms. On Xephyr it was 44 to 51 ms
+   each. Its samples split into binning 62–69 %, smoothing 21–25 %, the maximum 4–10 %, and
+   painting the rest. All but the painting now runs in a background job, one at a time, and the
+   GUI thread paints the result ([`gtk-patterns.md`](gtk-patterns.md), "A scope is binned by a
+   background job, and painted by the GUI thread"). The GUI thread now spends under 1 ms on each
+   scope, measured there.
 
 In the two runs with the lock out of the way, the rest of the stretches were the centre's repaint
 (`gtk_container_propagate_draw()`, 42–45 %, of which `dt_control_draw_busy_msg()` 20–22 %) and X

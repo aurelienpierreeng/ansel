@@ -76,6 +76,7 @@
 #include "common/times.h"
 #include "common/conf.h"
 #include "control/control.h"
+#include "control/jobs.h"
 #include "control/signal.h"
 #include "develop/dev_pixelpipe.h"
 #include "develop/develop.h"
@@ -142,6 +143,36 @@ typedef struct dt_lib_histogram_cache_t
   dt_lib_histogram_scope_type_t view;
 } dt_lib_histogram_cache_t;
 
+/**
+ * One scope computation, binned by a background job so that it never holds the GUI thread: a slider
+ * drag brings a new preview every few hundred milliseconds, and binning one for the waveform held the
+ * GUI thread 15 ms at the median and up to 32 ms (doc/slider-drag-stalls.md). Everything the job
+ * reads is copied here on the GUI thread by _trigger_recompute(); what it produces is painted back on
+ * the GUI thread by _scope_job_done().
+ */
+typedef struct dt_lib_histogram_scope_job_t
+{
+  struct dt_lib_histogram_t *d;
+  dt_lib_histogram_cache_t key;         // what the result shows: stage hash, surface size, zoom, scope
+  char op[16];                          // the stage, copied: d->op may point into the config
+  struct dt_pixel_cache_entry_t *entry; // the stage's cacheline, retained until binned
+  const float *data;
+  size_t width;                         // of the stage buffer, as stored
+  size_t height;
+  dt_image_orientation_t orientation;   // to bin the stage as the darkroom shows it
+  const dt_iop_order_iccprofile_info_t *profile; // the display profile, for the vectorscope
+  GArray *regions;                      // restricted scope: picker areas, 4 size_t each (x0, x1, y0, y1)
+                                        // in pixels of the oriented buffer; NULL bins the whole image
+
+  // Filled by the job.
+  uint32_t *bins;                       // histogram: 4 x HISTOGRAM_BINS
+  uint8_t *image;                       // waveform, parade and vectorscope: an ARGB32 raster
+  uint32_t max;                         // the highest bin, 0 when there is nothing to draw
+  size_t img_width;
+  size_t img_height;
+  size_t tone_bins;
+} dt_lib_histogram_scope_job_t;
+
 typedef enum dt_lib_colorpicker_model_t
 {
   DT_LIB_COLORPICKER_MODEL_RGB = 0,
@@ -182,9 +213,9 @@ typedef struct dt_lib_histogram_t
   GtkWidget *display_samples_check_box;
   GtkWidget *restrict_button;
   GtkWidget *display_extremes_check_box;
-  GArray *pending_hashes;
   guint refresh_idle_source;
-  dt_dev_pixelpipe_cache_wait_t scope_wait;
+  gboolean scope_job_busy;             // a scope job is queued or running
+  gboolean scope_job_again;            // asked while it was: asked again once it is done
   dt_dev_pixelpipe_cache_wait_t picker_wait;
   dt_dev_pixelpipe_cache_wait_t module_wait;
 
@@ -200,15 +231,10 @@ typedef struct dt_histogram_pending_module_refresh_t
 
 typedef struct dt_histogram_preview_refresh_state_t
 {
-  uint64_t initialscale_hash;
-  uint64_t colorout_hash;
-  uint64_t gamma_hash;
   GList *module_histograms;
 } dt_histogram_preview_refresh_state_t;
 
-static dt_histogram_preview_refresh_state_t _preview_refresh_state
-    = { DT_PIXELPIPE_CACHE_HASH_INVALID, DT_PIXELPIPE_CACHE_HASH_INVALID,
-        DT_PIXELPIPE_CACHE_HASH_INVALID, NULL };
+static dt_histogram_preview_refresh_state_t _preview_refresh_state = { NULL };
 static void _schedule_histogram_refresh(dt_lib_module_t *self);
 static void _reset_cache(dt_lib_histogram_t *d);
 
@@ -219,31 +245,10 @@ static void _histogram_restart_cache_wait(gpointer user_data)
   _schedule_histogram_refresh(self);
 }
 
-/**
- * @brief Retry a scope render after its source cacheline has been published.
- *
- * The first render attempt stores the current backbuffer hash in the Cairo cache
- * before the non-blocking GUI cache probe can report a miss. Invalidate that
- * rendered-state cache here so the wait-manager wake-up retries pixel binning
- * instead of treating the incomplete surface as current.
- */
-static void _histogram_restart_scope_cache_wait(gpointer user_data)
-{
-  dt_lib_module_t *self = (dt_lib_module_t *)user_data;
-  dt_lib_histogram_t *d = !IS_NULL_PTR(self) ? self->data : NULL;
-  if(IS_NULL_PTR(d)) return;
-
-  _reset_cache(d);
-  _schedule_histogram_refresh(self);
-}
-
 static void _clear_pending_preview_histograms(void)
 {
   g_list_free_full(_preview_refresh_state.module_histograms, g_free);
   _preview_refresh_state.module_histograms = NULL;
-  _preview_refresh_state.initialscale_hash = DT_PIXELPIPE_CACHE_HASH_INVALID;
-  _preview_refresh_state.colorout_hash = DT_PIXELPIPE_CACHE_HASH_INVALID;
-  _preview_refresh_state.gamma_hash = DT_PIXELPIPE_CACHE_HASH_INVALID;
 }
 
 /* `roi` and `cst` are the caller's SNAPSHOT of `piece->roi_in`/`piece->dsc_in.cst`, not the live
@@ -289,98 +294,6 @@ static dt_backbuf_t *_get_histogram_backbuf(dt_develop_t *dev, const char *op)
     return &dev->display_histogram;
   else
     return NULL;
-}
-
-static void _clear_histogram_backbuf(dt_backbuf_t *backbuf)
-{
-  if(IS_NULL_PTR(backbuf)) return;
-
-  /* Global histogram backbuffers keep one structural ref on top of the module-output lifetime.
-   * Clearing that published view therefore means releasing the extra GUI-side keepalive ref here. */
-  dt_dev_backbuf_release_keepalive(backbuf);
-  dt_dev_set_backbuf(backbuf, 0, 0, 0, DT_PIXELPIPE_CACHE_HASH_INVALID, DT_PIXELPIPE_CACHE_HASH_INVALID);
-}
-
-static gboolean _refresh_global_histogram_backbuf_for_hash(dt_develop_t *dev, const char *op,
-                                                           const uint64_t expected_hash)
-{
-  dt_backbuf_t *const backbuf = _get_histogram_backbuf(dev, op);
-  if(IS_NULL_PTR(backbuf) || IS_NULL_PTR(dev) || IS_NULL_PTR(dev->preview_pipe)) return FALSE;
-
-  const dt_dev_pixelpipe_iop_t *const piece = dt_dev_pixelpipe_get_module_piece(
-      dev->preview_pipe, dt_iop_get_module_by_op_priority(dev->iop, op, 0));
-  if(IS_NULL_PTR(piece))
-  {
-    _clear_histogram_backbuf(backbuf);
-    return FALSE;
-  }
-
-  const dt_dev_pixelpipe_iop_t *const previous_piece
-      = dt_dev_pixelpipe_get_prev_enabled_piece(dev->preview_pipe, piece);
-
-  /* Copies, not pointers into the live piece: the pipeline worker rewrites roi_out/dsc_out on
-   * every ROI-planning pass, and what gets published here is the (geometry, hash) PAIR every
-   * scope later reads the cacheline with. Following the live fields would let the pair drift
-   * apart between the peek below and the publication. */
-  dt_iop_roi_t roi = piece->roi_out;
-  dt_iop_buffer_dsc_t dsc = piece->dsc_out;
-  uint64_t hash = piece->global_hash;
-
-  if(!strcmp(op, "gamma"))
-  {
-    if(IS_NULL_PTR(previous_piece))
-    {
-      _clear_histogram_backbuf(backbuf);
-      return FALSE;
-    }
-
-    roi = previous_piece->roi_out;
-    dsc = previous_piece->dsc_out;
-    hash = previous_piece->global_hash;
-  }
-
-  if(expected_hash != DT_PIXELPIPE_CACHE_HASH_INVALID && hash != expected_hash) return FALSE;
-
-  /* Retained, because this is where the keepalive every scope later borrows is MINTED. Looking the
-   * entry up and referencing it afterwards would let the worker evict it in between, and the
-   * backbuffer would then publish a hash whose entry is already gone -- with every borrowing
-   * consumer believing a keepalive covers it. */
-  dt_pixel_cache_entry_t *entry = NULL;
-  if(hash == DT_PIXELPIPE_CACHE_HASH_INVALID
-     || !dt_dev_pixelpipe_cache_peek_gui_retained(dev->preview_pipe,
-                                                  !strcmp(op, "gamma") ? previous_piece : piece,
-                                                  NULL, &entry, NULL, NULL, NULL))
-  {
-    _clear_histogram_backbuf(backbuf);
-    return FALSE;
-  }
-
-  /* The scopes read `backbuf->width * height * bpp` bytes out of this cacheline. Publish the pair
-   * only once the cache confirms it reserved at least that much, so a plan that moved between the
-   * hash and the geometry above cannot hand the drawing code an over-long buffer. */
-  if(roi.width <= 0 || roi.height <= 0 || dsc.bpp < 1
-     || dt_pixel_cache_entry_get_size(entry) < (size_t)roi.width * (size_t)roi.height * (size_t)dsc.bpp)
-  {
-    dt_dev_pixelpipe_cache_ref_count_entry(FALSE, entry);
-    return FALSE;
-  }
-
-  /* The module output already owns its producer ref. Tagging it as a global histogram backbuffer
-   * reserves one additional consumer ref so GUI readers only need `peek()` and read locks later.
-   *
-   * The retained lookup above is already holding that reference, so give the backbuffer its own
-   * and then drop ours. The helper is idempotent, which collapses the two cases this used to
-   * branch on: a different cacheline leaves the backbuffer holding exactly one reference, and
-   * re-publishing the one it already holds leaves that one untouched while our extra goes.
-   *
-   * Keyed on the ENTRY throughout. Releasing the previous keepalive by its hash was correct only
-   * while an entry's hash could not move under its holder, which rekey reuse does not promise --
-   * see dt_dev_pixelpipe_cache_unref_entry(). */
-  dt_dev_backbuf_take_keepalive(backbuf, entry);
-  dt_dev_pixelpipe_cache_unref_entry(entry);
-
-  dt_dev_set_backbuf(backbuf, roi.width, roi.height, dsc.bpp, hash, DT_PIXELPIPE_CACHE_HASH_INVALID);
-  return TRUE;
 }
 
 static gboolean _refresh_preview_module_histogram_for_hash(dt_develop_t *dev, dt_iop_module_t *module,
@@ -489,49 +402,8 @@ static void _refresh_preview_histograms(dt_develop_t *dev)
    * the pipeline worker for long recomputations and would freeze the UI.
    * We rely on non-blocking cache probes and the cache-wait manager instead. */
 
-  const char *ops[] = { "initialscale", "colorout", "gamma" };
-  uint64_t *pending_hashes[] = {
-    &_preview_refresh_state.initialscale_hash,
-    &_preview_refresh_state.colorout_hash,
-    &_preview_refresh_state.gamma_hash
-  };
-
-  for(size_t i = 0; i < G_N_ELEMENTS(ops); i++)
-  {
-    const dt_dev_pixelpipe_iop_t *piece = dt_dev_pixelpipe_get_module_piece(
-        dev->preview_pipe, dt_iop_get_module_by_op_priority(dev->iop, ops[i], 0));
-    if(IS_NULL_PTR(piece))
-    {
-      _clear_histogram_backbuf(_get_histogram_backbuf(dev, ops[i]));
-      continue;
-    }
-
-    uint64_t hash = piece->global_hash;
-    if(!strcmp(ops[i], "gamma"))
-    {
-      const dt_dev_pixelpipe_iop_t *const previous_piece
-          = dt_dev_pixelpipe_get_prev_enabled_piece(dev->preview_pipe, piece);
-      hash = previous_piece ? previous_piece->global_hash : DT_PIXELPIPE_CACHE_HASH_INVALID;
-    }
-
-    if(hash == DT_PIXELPIPE_CACHE_HASH_INVALID)
-    {
-      _clear_histogram_backbuf(_get_histogram_backbuf(dev, ops[i]));
-      *pending_hashes[i] = DT_PIXELPIPE_CACHE_HASH_INVALID;
-      continue;
-    }
-
-    // Avoid re-requesting the same cacheline on every history resync.
-    // While the same hash is pending, we wait for DT_SIGNAL_CACHELINE_READY
-    // to complete the refresh instead of feeding CACHE_REQUEST in a loop.
-    if(*pending_hashes[i] == hash) continue;
-
-    if(_refresh_global_histogram_backbuf_for_hash(dev, ops[i], hash))
-      *pending_hashes[i] = DT_PIXELPIPE_CACHE_HASH_INVALID;
-    else
-      *pending_hashes[i] = hash;
-  }
-
+  /* The modules' own histograms. The three stages the scopes read are published by the darkroom
+   * worker at the end of each preview pass (_publish_scope_backbufs() in develop/develop.c). */
   GHashTable *seen_modules = g_hash_table_new(g_direct_hash, g_direct_equal);
   for(GList *node = g_list_first(dev->preview_pipe->nodes); node; node = g_list_next(node))
   {
@@ -610,29 +482,12 @@ static void _preview_cacheline_ready_callback(gpointer instance, const guint64 h
                                               const guint64 producer_node_key, gpointer user_data)
 {
   (void)instance;
-  (void)producer_node_key; // scope/module/picker buffer fetches match by producer node through
-                           // the cache-wait manager; this backbuf-hash refresh trigger is exact-hash.
+  (void)producer_node_key; // module/picker buffer fetches match by producer node through the
+                           // cache-wait manager; this module-histogram refresh trigger is exact-hash.
   (void)user_data;
 
   dt_develop_t *const dev = dt_dev_get_global();
   if(IS_NULL_PTR(dev) || !dev->gui_attached || IS_NULL_PTR(dev->preview_pipe)) return;
-  if(_preview_refresh_state.initialscale_hash == hash)
-  {
-    _refresh_global_histogram_backbuf_for_hash(dev, "initialscale", hash);
-    _preview_refresh_state.initialscale_hash = DT_PIXELPIPE_CACHE_HASH_INVALID;
-  }
-
-  if(_preview_refresh_state.colorout_hash == hash)
-  {
-    _refresh_global_histogram_backbuf_for_hash(dev, "colorout", hash);
-    _preview_refresh_state.colorout_hash = DT_PIXELPIPE_CACHE_HASH_INVALID;
-  }
-
-  if(_preview_refresh_state.gamma_hash == hash)
-  {
-    _refresh_global_histogram_backbuf_for_hash(dev, "gamma", hash);
-    _preview_refresh_state.gamma_hash = DT_PIXELPIPE_CACHE_HASH_INVALID;
-  }
 
   for(GList *l = _preview_refresh_state.module_histograms; l;)
   {
@@ -768,63 +623,22 @@ static void _reset_cache(dt_lib_histogram_t *d)
   d->cache.zoom = -1.;
 }
 
-static void _clear_pending_hashes(dt_lib_histogram_t *d)
-{
-  if(IS_NULL_PTR(d) || !d->pending_hashes) return;
-  g_array_set_size(d->pending_hashes, 0);
-}
-
-static gboolean _has_pending_hash(const dt_lib_histogram_t *d, const uint64_t hash)
-{
-  if(IS_NULL_PTR(d) || !d->pending_hashes || hash == DT_PIXELPIPE_CACHE_HASH_INVALID) return FALSE;
-
-  for(guint i = 0; i < d->pending_hashes->len; i++)
-    if(g_array_index(d->pending_hashes, uint64_t, i) == hash) return TRUE;
-
-  return FALSE;
-}
-
-static void _add_pending_hash(dt_lib_histogram_t *d, const uint64_t hash)
-{
-  if(IS_NULL_PTR(d) || !d->pending_hashes || hash == DT_PIXELPIPE_CACHE_HASH_INVALID || _has_pending_hash(d, hash)) return;
-  g_array_append_val(d->pending_hashes, hash);
-}
-
-static gboolean _remove_pending_hash(dt_lib_histogram_t *d, const uint64_t hash)
-{
-  if(IS_NULL_PTR(d) || !d->pending_hashes || hash == DT_PIXELPIPE_CACHE_HASH_INVALID) return FALSE;
-
-  for(guint i = 0; i < d->pending_hashes->len; i++)
-  {
-    if(g_array_index(d->pending_hashes, uint64_t, i) == hash)
-    {
-      g_array_remove_index(d->pending_hashes, i);
-      return TRUE;
-    }
-  }
-
-  return FALSE;
-}
-
-static uint64_t _get_live_histogram_hash(const char *op)
+/**
+ * @brief The live preview piece whose output a scope stage reads: initialscale, colorout, or the
+ * piece before gamma, whose output gamma only encodes.
+ *
+ * Read on the GUI thread without the pipe's busy_mutex, which the worker holds for whole passes:
+ * what it says holds until the worker's next resync, so the callers check it against a published
+ * hash before trusting it.
+ */
+static const dt_dev_pixelpipe_iop_t *_get_stage_piece(const char *op)
 {
   dt_develop_t *const dev = dt_dev_get_global();
-  dt_dev_pixelpipe_t *const pipe = dev ? dev->preview_pipe : NULL;
-  if(IS_NULL_PTR(dev) || IS_NULL_PTR(pipe) || IS_NULL_PTR(op)) return DT_PIXELPIPE_CACHE_HASH_INVALID;
-  /* Avoid taking `pipe->busy_mutex` on the GUI thread: read the live module
-   * hashes without the mutex and rely on the cache peek manager to handle
-   * synchronization and retries for missing cachelines. */
-  dt_iop_module_t *const module = dt_iop_get_module_by_op_priority(dev->iop, op, 0);
-  if(IS_NULL_PTR(module)) return DT_PIXELPIPE_CACHE_HASH_INVALID;
-
-  const dt_dev_pixelpipe_iop_t *piece = dt_dev_pixelpipe_get_module_piece(pipe, module);
-  if(IS_NULL_PTR(piece)) return DT_PIXELPIPE_CACHE_HASH_INVALID;
-
-  if(!strcmp(op, "gamma"))
-    piece = dt_dev_pixelpipe_get_prev_enabled_piece(pipe, piece);
-
-  const uint64_t hash = piece ? piece->global_hash : DT_PIXELPIPE_CACHE_HASH_INVALID;
-  return hash;
+  dt_dev_pixelpipe_t *const pipe = dev->preview_pipe;
+  const dt_dev_pixelpipe_iop_t *piece
+      = dt_dev_pixelpipe_get_module_piece(pipe, dt_iop_get_module_by_op_priority(dev->iop, op, 0));
+  if(!IS_NULL_PTR(piece) && !strcmp(op, "gamma")) piece = dt_dev_pixelpipe_get_prev_enabled_piece(pipe, piece);
+  return piece;
 }
 
 static gboolean _histogram_refresh_idle(gpointer user_data)
@@ -846,43 +660,15 @@ static void _schedule_histogram_refresh(dt_lib_module_t *self)
   d->refresh_idle_source = g_idle_add(_histogram_refresh_idle, self);
 }
 
-static void _sync_pending_histogram_hashes(dt_lib_module_t *self)
-{
-  dt_lib_histogram_t *d = (dt_lib_histogram_t *)self->data;
-  if(IS_NULL_PTR(d)) return;
-
-  _clear_pending_hashes(d);
-  _add_pending_hash(d, _get_live_histogram_hash(d->op));
-
-  for(GSList *samples = dt_dev_get_global()->color_picker.samples; samples; samples = g_slist_next(samples))
-  {
-    dt_colorpicker_sample_t *sample = samples->data;
-    if(sample->locked) continue;
-    _add_pending_hash(d, _get_live_histogram_hash(sample->backbuf_op[0] ? sample->backbuf_op : d->op));
-  }
-
-  if(dt_dev_get_global()->color_picker.picker)
-    _add_pending_hash(d, _get_live_histogram_hash(d->op));
-
-  d->backbuf = _get_histogram_backbuf(dt_dev_get_global(), d->op);
-  _update_everything(self);
-}
-
 
 static const dt_dev_pixelpipe_iop_t *_get_backbuf_source_piece(const dt_backbuf_t *backbuf, const char *op);
 
 /**
  * @brief Check that the selected histogram backbuffer belongs to the current preview graph.
  *
- * Global histogram stages are independent published cachelines. Their
- * `CACHELINE_READY` signal is raised while the preview pipeline is still
- * processing, before its final backbuffer becomes valid. Requiring that final
- * backbuffer here would discard the only refresh scheduled for the newly
- * published histogram stage after a module parameter change.
- *
- * Matching the stage hash against the current piece is sufficient: the
- * histogram backbuffer owns its cache reference, and the piece hash proves
- * that its pixels and geometry belong to the synchronized preview graph.
+ * The darkroom worker publishes it at the end of each preview pass. Matching its hash against the
+ * live piece tells that the pipe has not been resynced since, so the live geometry the picker maps
+ * its area through still describes the published pixels.
  */
 static gboolean _is_backbuf_ready(dt_lib_histogram_t *d)
 {
@@ -948,33 +734,6 @@ __OMP_PARALLEL_FOR__(shared(bins)  collapse(3))
 }
 
 
-static inline void _bin_pickers_histogram(const float *const restrict image,
-                                          const size_t width, const size_t height,
-                                          uint32_t *bins,
-                                          dt_colorpicker_sample_t *sample)
-{
-  if(sample->size == DT_LIB_COLORPICKER_SIZE_BOX)
-  {
-    float image_box[4] = { 0.0f };
-    _sample_raw_box_to_image_norm(sample, image_box);
-    const size_t box[4] = {
-      CLAMP((size_t)roundf(image_box[0] * width), 0, width),
-      CLAMP((size_t)roundf(image_box[1] * height), 0, height),
-      CLAMP((size_t)roundf(image_box[2] * width), 0, width),
-      CLAMP((size_t)roundf(image_box[3] * height), 0, height)
-    };
-    _bin_pixels_histogram_in_roi(image, bins, box[0], box[2], box[1], box[3], width);
-  }
-  else
-  {
-    float image_point[2] = { 0.0f };
-    _sample_raw_point_to_image_norm(sample, image_point);
-    const size_t x = CLAMP((size_t)roundf(image_point[0] * width), 0, width - 1);
-    const size_t y = CLAMP((size_t)roundf(image_point[1] * height), 0, height - 1);
-    _bin_pixels_histogram_in_roi(image, bins, x, x + 1, y, y + 1, width);
-  }
-}
-
 static gboolean _is_restricted(dt_lib_histogram_t *d)
 {
   if(IS_NULL_PTR(d)) return FALSE;
@@ -993,7 +752,10 @@ static gboolean _is_restricted(dt_lib_histogram_t *d)
  * Only "initialscale" (the "Raw image" scope stage) lives upstream of the flip module in
  * iop_order; "colorout" and "gamma" already sit downstream of it, i.e. already in the same
  * orientation the darkroom view shows -- so those are always a passthrough regardless of the
- * image's own orientation. */
+ * image's own orientation.
+ *
+ * `data` is NULL when the oriented copy cannot be allocated: the restricted scope's picker areas
+ * are in oriented pixels, which the unoriented buffer does not have. */
 typedef struct dt_histogram_scope_buf_t
 {
   const float *data;
@@ -1002,24 +764,22 @@ typedef struct dt_histogram_scope_buf_t
   gboolean owned;
 } dt_histogram_scope_buf_t;
 
-static dt_histogram_scope_buf_t _orient_scope_buf(const void *data, const dt_backbuf_t *backbuf,
-                                                   const char *op)
+static dt_histogram_scope_buf_t _orient_scope_buf(const float *data, const size_t src_w, const size_t src_h,
+                                                   const dt_image_orientation_t orientation)
 {
-  dt_histogram_scope_buf_t result = { .data = (const float *)data, .width = backbuf->width,
-                                       .height = backbuf->height, .owned = FALSE };
-
-  const dt_image_orientation_t orientation = g_strcmp0(op, "initialscale")
-      ? ORIENTATION_NONE : dt_image_get_effective_orientation(&dt_dev_get_global()->image_storage);
+  dt_histogram_scope_buf_t result = { .data = data, .width = src_w, .height = src_h, .owned = FALSE };
   if(orientation == ORIENTATION_NONE) return result;
 
-  const size_t src_w = backbuf->width;
-  const size_t src_h = backbuf->height;
   const size_t dst_w = (orientation & ORIENTATION_SWAP_XY) ? src_h : src_w;
   const size_t dst_h = (orientation & ORIENTATION_SWAP_XY) ? src_w : src_h;
   const size_t bpp = 4 * sizeof(float);
 
   float *const oriented = dt_alloc_align(dst_w * dst_h * bpp);
-  if(IS_NULL_PTR(oriented)) return result;
+  if(IS_NULL_PTR(oriented))
+  {
+    result.data = NULL;
+    return result;
+  }
 
   /* wd/ht and fwd/fht are always the *source* (pre-orientation) dimensions here -- this mirrors
    * iop/flip.c's own process(), the only other real caller of this function with a non-identity
@@ -1035,62 +795,39 @@ static dt_histogram_scope_buf_t _orient_scope_buf(const void *data, const dt_bac
   return result;
 }
 
-static void _process_histogram(dt_backbuf_t *backbuf, const char *op, cairo_t *cr, const int width,
-                               const int height, dt_lib_histogram_t *d)
+// On the scope job's thread.
+static void _compute_histogram(dt_lib_histogram_scope_job_t *job)
 {
-  // Histogram backbuffers already own their keepalive ref in the pipeline state. Drawing only borrows them.
-  struct dt_pixel_cache_entry_t *entry = NULL;
-  void *data = NULL;
-  const dt_dev_pixelpipe_iop_t *const piece = _get_backbuf_source_piece(backbuf, op);
-  if(IS_NULL_PTR(piece)) return;
-  if(!IS_NULL_PTR(d))
-    dt_dev_pixelpipe_cache_wait_set_owner(&d->scope_wait, "histogram-scope", d->module);
-  if(!dt_dev_pixelpipe_cache_peek_gui(dt_dev_get_global()->preview_pipe, piece, &data, &entry,
-                                      !IS_NULL_PTR(d) ? &d->scope_wait : NULL,
-                                      _histogram_restart_scope_cache_wait,
-                                      !IS_NULL_PTR(d) ? d->module : NULL))
+  dt_histogram_scope_buf_t oriented = _orient_scope_buf(job->data, job->width, job->height, job->orientation);
+  if(IS_NULL_PTR(oriented.data)) return;
+
+  job->bins = calloc(4 * HISTOGRAM_BINS, sizeof(uint32_t));
+  if(!IS_NULL_PTR(job->bins))
   {
-    return;
-  }
-
-  dt_dev_pixelpipe_cache_rdlock_entry(TRUE, entry);
-
-  dt_histogram_scope_buf_t oriented = _orient_scope_buf(data, backbuf, op);
-
-  uint32_t *bins = calloc(4 * HISTOGRAM_BINS, sizeof(uint32_t));
-  if(IS_NULL_PTR(bins))
-  {
-    if(oriented.owned) dt_free_align(oriented.data);
-    dt_dev_pixelpipe_cache_rdlock_entry(FALSE, entry);
-    return;
-  }
-
-  const gboolean restrict_mode = _is_restricted(d);
-  if(restrict_mode)
-  {
-    // Bin only areas within color pickers
-    GSList *samples = dt_dev_get_global()->color_picker.samples;
-    while(samples)
+    if(!IS_NULL_PTR(job->regions))
     {
-      dt_colorpicker_sample_t *sample = samples->data;
-      _bin_pickers_histogram(oriented.data, oriented.width, oriented.height,
-                             bins, sample);
-      samples = g_slist_next(samples);
+      // Bin only areas within color pickers
+      for(guint k = 0; k < job->regions->len; k++)
+      {
+        const size_t *const region = &g_array_index(job->regions, size_t, 4 * k);
+        _bin_pixels_histogram_in_roi(oriented.data, job->bins, region[0], region[1], region[2], region[3],
+                                     oriented.width);
+      }
     }
-
-    if(dt_dev_get_global()->color_picker.picker)
-      _bin_pickers_histogram(oriented.data, oriented.width, oriented.height,
-                             bins, dt_dev_get_global()->color_picker.primary_sample);
-  }
-  else
-  {
-    _bin_pixels_histogram_in_roi(oriented.data, bins, 0, oriented.width, 0, oriented.height, oriented.width);
+    else
+    {
+      _bin_pixels_histogram_in_roi(oriented.data, job->bins, 0, oriented.width, 0, oriented.height, oriented.width);
+    }
+    job->max = _find_max_histogram(job->bins, 4 * HISTOGRAM_BINS);
   }
 
   if(oriented.owned) dt_free_align(oriented.data);
-  dt_dev_pixelpipe_cache_rdlock_entry(FALSE, entry);
+}
 
-  uint32_t overall_histogram_max = _find_max_histogram(bins, 4 * HISTOGRAM_BINS);
+static void _paint_histogram(cairo_t *cr, const dt_lib_histogram_scope_job_t *job, const int width, const int height)
+{
+  const uint32_t *const bins = job->bins;
+  const uint32_t overall_histogram_max = job->max;
 
   // Draw thingy
   if(overall_histogram_max > 0)
@@ -1120,8 +857,6 @@ static void _process_histogram(dt_backbuf_t *backbuf, const char *op, cairo_t *c
     cairo_paint_with_alpha(cr, 0.5);
     cairo_restore(cr);
   }
-
-  dt_free(bins);
 }
 
 
@@ -1203,59 +938,24 @@ static inline void _bin_pixels_waveform_in_roi(const float *const restrict image
   }
 }
 
-static inline void _bin_pickers_waveforms(const float *const restrict image, uint32_t *const restrict bins,
-                                          const size_t width, const size_t height,
-                                          const size_t tone_bins, const size_t raster_extent,
-                                          const gboolean vertical, dt_colorpicker_sample_t *sample)
-{
-  if(sample->size == DT_LIB_COLORPICKER_SIZE_BOX)
-  {
-    float image_box[4] = { 0.0f };
-    _sample_raw_box_to_image_norm(sample, image_box);
-    const size_t box[4] = {
-      CLAMP((size_t)roundf(image_box[0] * width), 0, width),
-      CLAMP((size_t)roundf(image_box[1] * height), 0, height),
-      CLAMP((size_t)roundf(image_box[2] * width), 0, width),
-      CLAMP((size_t)roundf(image_box[3] * height), 0, height)
-    };
-    _bin_pixels_waveform_in_roi(image, bins, box[0], box[2], box[1], box[3],
-                                width, height, tone_bins, raster_extent, vertical);
-  }
-  else
-  {
-    float image_point[2] = { 0.0f };
-    _sample_raw_point_to_image_norm(sample, image_point);
-    const size_t x = CLAMP((size_t)roundf(image_point[0] * width), 0, width - 1);
-    const size_t y = CLAMP((size_t)roundf(image_point[1] * height), 0, height - 1);
-    _bin_pixels_waveform_in_roi(image, bins, x, x + 1, y, y + 1,
-                                width, height, tone_bins, raster_extent, vertical);
-  }
-}
-
-
 static inline void _bin_pixels_waveform(const float *const restrict image, uint32_t *const restrict bins,
                                         const size_t width, const size_t height, const size_t binning_size,
                                         const size_t tone_bins, const size_t raster_extent,
-                                        const gboolean vertical, const gboolean restricted)
+                                        const gboolean vertical, const GArray *const regions)
 {
   // Init
   __OMP_FOR_SIMD__(aligned(bins: 64) )
   for(size_t k = 0; k < binning_size; k++) bins[k] = 0;
 
-  if(restricted)
+  if(!IS_NULL_PTR(regions))
   {
     // Bin only areas within color pickers
-    GSList *samples = dt_dev_get_global()->color_picker.samples;
-    while(samples)
+    for(guint k = 0; k < regions->len; k++)
     {
-      dt_colorpicker_sample_t *sample = samples->data;
-      _bin_pickers_waveforms(image, bins, width, height, tone_bins, raster_extent, vertical, sample);
-      samples = g_slist_next(samples);
+      const size_t *const region = &g_array_index(regions, size_t, 4 * k);
+      _bin_pixels_waveform_in_roi(image, bins, region[0], region[1], region[2], region[3],
+                                  width, height, tone_bins, raster_extent, vertical);
     }
-
-    if(dt_dev_get_global()->color_picker.picker)
-      _bin_pickers_waveforms(image, bins, width, height, tone_bins, raster_extent, vertical,
-                             dt_dev_get_global()->color_picker.primary_sample);
   }
   else
   {
@@ -1300,27 +1000,14 @@ static void _paint_waveform(cairo_t *cr, uint8_t *const restrict image, const in
 }
 
 
-static void _process_waveform(dt_backbuf_t *backbuf, const char *op, cairo_t *cr, const int width,
-                              const int height, const gboolean vertical, const gboolean parade,
-                              dt_lib_histogram_t *d)
+// On the scope job's thread.
+static void _compute_waveform(dt_lib_histogram_scope_job_t *job, const gboolean vertical, const gboolean parade)
 {
-  struct dt_pixel_cache_entry_t *entry = NULL;
-  void *data = NULL;
-  const dt_dev_pixelpipe_iop_t *const piece = _get_backbuf_source_piece(backbuf, op);
-  if(IS_NULL_PTR(piece)) return;
-  if(!IS_NULL_PTR(d))
-    dt_dev_pixelpipe_cache_wait_set_owner(&d->scope_wait, "histogram-scope", d->module);
-  if(!dt_dev_pixelpipe_cache_peek_gui(dt_dev_get_global()->preview_pipe, piece, &data, &entry,
-                                      !IS_NULL_PTR(d) ? &d->scope_wait : NULL,
-                                      _histogram_restart_scope_cache_wait,
-                                      !IS_NULL_PTR(d) ? d->module : NULL))
-  {
-    return;
-  }
-
-  dt_dev_pixelpipe_cache_rdlock_entry(TRUE, entry);
-
-  dt_histogram_scope_buf_t oriented = _orient_scope_buf(data, backbuf, op);
+  const char *const op = job->op;
+  const int width = job->key.width;
+  const int height = job->key.height;
+  dt_histogram_scope_buf_t oriented = _orient_scope_buf(job->data, job->width, job->height, job->orientation);
+  if(IS_NULL_PTR(oriented.data)) return;
 
   /* The value axis must match the final drawing axis: widget height for horizontal scopes and
    * widget width for vertical scopes. Keeping it fixed forces Cairo to stretch sparse
@@ -1368,7 +1055,7 @@ static void _process_waveform(dt_backbuf_t *backbuf, const char *op, cairo_t *cr
   uint32_t *const restrict bins = dt_pixelpipe_cache_alloc_align_cache(
       binning_size * sizeof(uint32_t),
       0);
-  uint8_t *const restrict image = dt_pixelpipe_cache_alloc_align_cache(
+  uint8_t *restrict image = dt_pixelpipe_cache_alloc_align_cache(
       image_size * sizeof(uint8_t),
       0);
   if(IS_NULL_PTR(image) || IS_NULL_PTR(bins))
@@ -1383,7 +1070,7 @@ static void _process_waveform(dt_backbuf_t *backbuf, const char *op, cairo_t *cr
 
   // 1. Pixel binning along columns/rows, aka compute a column/row-wise histogram
   _bin_pixels_waveform(oriented.data, bins, oriented.width, oriented.height, binning_size,
-                       tone_bins, raster_extent, vertical, _is_restricted(d));
+                       tone_bins, raster_extent, vertical, job->regions);
 
   const uint32_t *render_bins = bins;
   int smoothing_passes = 0;
@@ -1546,7 +1233,7 @@ static void _process_waveform(dt_backbuf_t *backbuf, const char *op, cairo_t *cr
            empty_axis, min_axis, max_axis, min_axis_peak, max_axis_peak, smoothing_passes,
            (double)width / (double)img_width, (double)height / (double)img_height);
 
-  // 3. Send everything to GUI buffer.
+  // 3. Raster the bins, for the GUI thread to paint.
   if(overall_max_hist > 0)
   {
     if(parade)
@@ -1585,6 +1272,28 @@ static void _process_waveform(dt_backbuf_t *backbuf, const char *op, cairo_t *cr
     else
       _create_waveform_image(render_bins, image, overall_max_hist, img_width, img_height);
 
+    // Handed to _paint_waveform_scope(), on the GUI thread.
+    job->image = image;
+    image = NULL;
+    job->max = overall_max_hist;
+    job->img_width = img_width;
+    job->img_height = img_height;
+    job->tone_bins = tone_bins;
+  }
+
+error:;
+  dt_pixelpipe_cache_free_align(smooth_bins);
+  dt_pixelpipe_cache_free_align(bins);
+  dt_pixelpipe_cache_free_align(image);
+  if(oriented.owned) dt_free_align(oriented.data);
+}
+
+static void _paint_waveform_scope(cairo_t *cr, const dt_lib_histogram_scope_job_t *job, const int width,
+                                  const int height, const gboolean vertical, const gboolean parade)
+{
+  const char *const op = job->op;
+  if(job->max > 0)
+  {
     cairo_save(cr);
 
     // Paint background - Color not exposed to user theme because this is tricky
@@ -1660,17 +1369,10 @@ static void _process_waveform(dt_backbuf_t *backbuf, const char *op, cairo_t *cr
       }
     }
 
-    _paint_waveform(cr, image, width, height, img_width, img_height, tone_bins, vertical);
+    _paint_waveform(cr, job->image, width, height, job->img_width, job->img_height, job->tone_bins, vertical);
 
     cairo_restore(cr);
   }
-
-error:;
-  dt_pixelpipe_cache_free_align(smooth_bins);
-  dt_pixelpipe_cache_free_align(bins);
-  dt_pixelpipe_cache_free_align(image);
-  if(oriented.owned) dt_free_align(oriented.data);
-  dt_dev_pixelpipe_cache_rdlock_entry(FALSE, entry);
 }
 
 static float _Luv_to_vectorscope_coord_zoom(const float value, const float zoom)
@@ -1689,7 +1391,7 @@ static float _vectorscope_coord_zoom_to_Luv(const float value, const float zoom)
 static void _bin_pixels_vectorscope_in_roi(const float *const restrict image, uint32_t *const restrict vectorscope,
                                            const size_t min_x, const size_t max_x, const size_t min_y,
                                            const size_t max_y, const size_t width, const float zoom,
-                                           dt_lib_histogram_t *d)
+                                           const dt_iop_order_iccprofile_info_t *const profile)
 {
 #ifdef _OPENMP
 #ifndef _WIN32
@@ -1706,7 +1408,11 @@ static void _bin_pixels_vectorscope_in_roi(const float *const restrict image, ui
       dt_aligned_pixel_t XYZ_D50 = { 0.f };
       dt_aligned_pixel_t xyY = { 0.f };
       dt_aligned_pixel_t Luv = { 0.f };
-      _scope_pixel_to_xyz(image + (i * width + j) * 4, XYZ_D50, d);
+      // The vectorscope is never shown on the raw stage (_set_stage()): the pixels are display RGB,
+      // as _scope_pixel_to_xyz() takes them on the other stages.
+      dt_ioppr_rgb_matrix_to_xyz(image + (i * width + j) * 4, XYZ_D50, profile->matrix_in_transposed,
+                                 profile->lut_in, profile->unbounded_coeffs_in, profile->lutsize,
+                                 profile->nonlinearlut);
       dt_XYZ_to_xyY(XYZ_D50, xyY);
       dt_xyY_to_Luv(xyY, Luv);
 
@@ -1719,38 +1425,10 @@ static void _bin_pixels_vectorscope_in_roi(const float *const restrict image, ui
     }
 }
 
-static inline void _bin_pickers_vectorscope(const float *const restrict image,
-                                            uint32_t *const restrict vectorscope, const size_t width,
-                                            const size_t height, const float zoom, dt_lib_histogram_t *d,
-                                            const dt_colorpicker_sample_t *const sample)
-{
-  if(sample->size == DT_LIB_COLORPICKER_SIZE_BOX)
-  {
-    float image_box[4] = { 0.0f };
-    _sample_raw_box_to_image_norm(sample, image_box);
-    const size_t box[4] = {
-      CLAMP((size_t)roundf(image_box[0] * width), 0, width),
-      CLAMP((size_t)roundf(image_box[1] * height), 0, height),
-      CLAMP((size_t)roundf(image_box[2] * width), 0, width),
-      CLAMP((size_t)roundf(image_box[3] * height), 0, height)
-    };
-    _bin_pixels_vectorscope_in_roi(image, vectorscope, box[0], box[2], box[1], box[3], width, zoom, d);
-  }
-  else
-  {
-    float image_point[2] = { 0.0f };
-    _sample_raw_point_to_image_norm(sample, image_point);
-    const size_t x = CLAMP((size_t)roundf(image_point[0] * width), 0, width - 1);
-    const size_t y = CLAMP((size_t)roundf(image_point[1] * height), 0, height - 1);
-    _bin_pixels_vectorscope_in_roi(image, vectorscope, x, x + 1, y, y + 1, width, zoom, d);
-  }
-}
-
-
 static void _create_vectorscope_image(const uint32_t *const restrict vectorscope, uint8_t *const restrict image,
-                                      const uint32_t max_hist, const float zoom)
+                                      const uint32_t max_hist, const float zoom,
+                                      const dt_iop_order_iccprofile_info_t *const profile)
 {
-  const dt_iop_order_iccprofile_info_t *const profile = dt_dev_get_global()->preview_pipe->output_profile_info;
   __OMP_PARALLEL_FOR__(collapse(2))
   for(size_t i = 0; i < HISTOGRAM_BINS; i++)
     for(size_t j = 0; j < HISTOGRAM_BINS; j++)
@@ -1782,69 +1460,66 @@ static void _create_vectorscope_image(const uint32_t *const restrict vectorscope
 }
 
 static void _bin_vectorscope(const float *const restrict image, uint32_t *const vectorscope,
-                             const size_t width, const size_t height,
-                             const float zoom, dt_lib_histogram_t *d)
+                             const size_t width, const size_t height, const float zoom,
+                             const dt_iop_order_iccprofile_info_t *const profile, const GArray *const regions)
 {
   __OMP_FOR_SIMD__(aligned(vectorscope: 64) )
   for(size_t k = 0; k < HISTOGRAM_BINS * HISTOGRAM_BINS; k++) vectorscope[k] = 0;
 
-  if(_is_restricted(d))
+  if(!IS_NULL_PTR(regions))
   {
     // Bin only areas within color pickers
-    GSList *samples = dt_dev_get_global()->color_picker.samples;
-    while(samples)
+    for(guint k = 0; k < regions->len; k++)
     {
-      dt_colorpicker_sample_t *sample = samples->data;
-      _bin_pickers_vectorscope(image, vectorscope, width, height, zoom, d, sample);
-      samples = g_slist_next(samples);
+      const size_t *const region = &g_array_index(regions, size_t, 4 * k);
+      _bin_pixels_vectorscope_in_roi(image, vectorscope, region[0], region[1], region[2], region[3], width,
+                                     zoom, profile);
     }
-
-    if(dt_dev_get_global()->color_picker.picker)
-      _bin_pickers_vectorscope(image, vectorscope, width, height, zoom, d,
-                               dt_dev_get_global()->color_picker.primary_sample);
   }
   else
   {
     // Bin the whole image
-    _bin_pixels_vectorscope_in_roi(image, vectorscope, 0, width, 0, height, width, zoom, d);
+    _bin_pixels_vectorscope_in_roi(image, vectorscope, 0, width, 0, height, width, zoom, profile);
   }
 }
 
 
-static void _process_vectorscope(dt_backbuf_t *backbuf, const char *op, cairo_t *cr, const int width,
-                                 const int height, const float zoom, dt_lib_histogram_t *d)
+// On the scope job's thread.
+static void _compute_vectorscope(dt_lib_histogram_scope_job_t *job)
 {
-  dt_iop_order_iccprofile_info_t *profile = dt_dev_get_global()->preview_pipe->output_profile_info;
-  if(IS_NULL_PTR(profile) || IS_NULL_PTR(d)) return;
-
-  struct dt_pixel_cache_entry_t *entry = NULL;
-  void *data = NULL;
-  const dt_dev_pixelpipe_iop_t *const piece = _get_backbuf_source_piece(backbuf, op);
-  if(IS_NULL_PTR(piece)) return;
-  dt_dev_pixelpipe_cache_wait_set_owner(&d->scope_wait, "histogram-scope", d->module);
-  if(!dt_dev_pixelpipe_cache_peek_gui(dt_dev_get_global()->preview_pipe, piece, &data, &entry, &d->scope_wait,
-                                      _histogram_restart_scope_cache_wait, d->module))
-  {
-    return;
-  }
-
-  dt_dev_pixelpipe_cache_rdlock_entry(TRUE, entry);
+  if(IS_NULL_PTR(job->profile)) return;
 
   uint32_t *const restrict vectorscope = dt_pixelpipe_cache_alloc_align_cache(
       HISTOGRAM_BINS * HISTOGRAM_BINS * sizeof(uint32_t),
       0);
-  uint8_t *const restrict image = dt_pixelpipe_cache_alloc_align_cache(
+  uint8_t *restrict image = dt_pixelpipe_cache_alloc_align_cache(
       4 * HISTOGRAM_BINS * HISTOGRAM_BINS * sizeof(uint8_t),
       0);
-  if(IS_NULL_PTR(vectorscope) || IS_NULL_PTR(image)) goto error;
+  if(!IS_NULL_PTR(vectorscope) && !IS_NULL_PTR(image))
+  {
+    _bin_vectorscope(job->data, vectorscope, job->width, job->height, job->key.zoom, job->profile, job->regions);
 
-  _bin_vectorscope(data, vectorscope, backbuf->width, backbuf->height, zoom, d);
+    job->max = _find_max_histogram(vectorscope, HISTOGRAM_BINS * HISTOGRAM_BINS);
+    _create_vectorscope_image(vectorscope, image, job->max, job->key.zoom, job->profile);
 
-  const uint32_t max_hist = _find_max_histogram(vectorscope, HISTOGRAM_BINS * HISTOGRAM_BINS);
-  _create_vectorscope_image(vectorscope, image, max_hist, zoom);
+    // Handed to _paint_vectorscope(), on the GUI thread.
+    job->image = image;
+    image = NULL;
+  }
+
+  dt_pixelpipe_cache_free_align(image);
+  dt_pixelpipe_cache_free_align(vectorscope);
+}
+
+static void _paint_vectorscope(cairo_t *cr, const dt_lib_histogram_scope_job_t *job, const int width,
+                               const int height)
+{
+  const dt_iop_order_iccprofile_info_t *const profile = job->profile;
+  const float zoom = job->key.zoom;
+  uint8_t *const image = job->image;
 
   // 2. Draw
-  if(max_hist > 0)
+  if(job->max > 0)
   {
     const size_t stride = cairo_format_stride_for_width(CAIRO_FORMAT_ARGB32, HISTOGRAM_BINS);
     cairo_surface_t *background = cairo_image_surface_create_for_data(image, CAIRO_FORMAT_ARGB32, HISTOGRAM_BINS, HISTOGRAM_BINS, stride);
@@ -1984,23 +1659,18 @@ static void _process_vectorscope(dt_backbuf_t *backbuf, const char *op, cairo_t 
     cairo_set_source_rgb(cr, 0.2, 0.2, 0.2);
     cairo_stroke(cr);
   }
-
-error:;
-  dt_pixelpipe_cache_free_align(image);
-  dt_pixelpipe_cache_free_align(vectorscope);
-  dt_dev_pixelpipe_cache_rdlock_entry(FALSE, entry);
 }
 
 gboolean _needs_recompute(dt_lib_histogram_t *d, const int width, const int height)
 {
-  // Check if cache is up-to-date
+  // Check if cache is up-to-date. d->cache is what was last asked of the scope job, which may still
+  // be running: a request it already serves is not made again.
   dt_lib_histogram_scope_type_t view = d->scope;
   gboolean hash_match = (d->cache.hash == dt_dev_backbuf_get_hash(d->backbuf));
   gboolean size_match = (d->cache.width == width && d->cache.height == height);
   gboolean zoom_match = (d->cache.zoom == d->zoom);
   gboolean view_match = (d->cache.view == view);
-  gboolean has_surface = (!IS_NULL_PTR(d->cst));
-  return !(hash_match && size_match && zoom_match && view_match && has_surface);
+  return !(hash_match && size_match && zoom_match && view_match);
 }
 
 
@@ -2061,7 +1731,7 @@ static void _draw_picker_extremes(cairo_t *cr, dt_lib_histogram_t *d, const int 
         y = (strip0 + position[1]) * height / strips;
         break;
       case DT_LIB_HISTOGRAM_SCOPE_VECTORSCOPE:
-        // the chain and the square of _process_vectorscope()
+        // the chain of _compute_vectorscope(), the square of _paint_vectorscope()
         _scope_pixel_to_xyz(pixel, XYZ_D50, d);
         dt_XYZ_to_xyY(XYZ_D50, xyY);
         dt_xyY_to_Luv(xyY, Luv);
@@ -2159,9 +1829,9 @@ void _get_allocation_size(dt_lib_histogram_t *d, int *width, int *height)
  * while the module keeps the Cairo operator explicit because it controls how
  * the label is composited with the already-rendered graph pixels.
  */
-static void _process_restricted_text(dt_lib_histogram_t *d, cairo_t *cr, const int height)
+static void _process_restricted_text(cairo_t *cr, const int height, const gboolean restricted)
 {
-  if(_is_restricted(d))
+  if(restricted)
   {
     cairo_save(cr);
     cairo_set_operator(cr, DT_LIB_HISTOGRAM_SCOPE_RESTRICTED_LABEL_OPERATOR);
@@ -2191,114 +1861,257 @@ static void _process_restricted_text(dt_lib_histogram_t *d, cairo_t *cr, const i
   }
 }
 
-gboolean _redraw_surface(dt_lib_histogram_t *d)
-{
-  if(IS_NULL_PTR(d->cst)) return 1;
-
-  dt_times_t start;
-  dt_get_times(&start);
-
-  int width, height;
-  _get_allocation_size(d, &width, &height);
-
-  // Save cache integrity
-  d->cache.hash = dt_dev_backbuf_get_hash(d->backbuf);
-  d->cache.width = width;
-  d->cache.height = height;
-  d->cache.zoom = d->zoom;
-  d->cache.view = d->scope;
-
-  cairo_t *cr = cairo_create(d->cst);
-
-  // Paint background
-  gtk_render_background(gtk_widget_get_style_context(d->scope_draw), cr, 0, 0, width, height);
-  cairo_set_line_width(cr, 1.); // we want exactly 1 px no matter the resolution
-
-  // Paint content
-  switch(d->scope)
-  {
-    case DT_LIB_HISTOGRAM_SCOPE_HISTOGRAM:
-    {
-      _process_histogram(d->backbuf, d->op, cr, width, height, d);
-      break;
-    }
-    case DT_LIB_HISTOGRAM_SCOPE_WAVEFORM_HORIZONTAL:
-    {
-      _process_waveform(d->backbuf, d->op, cr, width, height, FALSE, FALSE, d);
-      break;
-    }
-    case DT_LIB_HISTOGRAM_SCOPE_WAVEFORM_VERTICAL:
-    {
-      _process_waveform(d->backbuf, d->op, cr, width, height, TRUE, FALSE, d);
-      break;
-    }
-    case DT_LIB_HISTOGRAM_SCOPE_PARADE_HORIZONTAL:
-    {
-      _process_waveform(d->backbuf, d->op, cr, width, height, FALSE, TRUE, d);
-      break;
-    }
-    case DT_LIB_HISTOGRAM_SCOPE_PARADE_VERTICAL:
-    {
-      _process_waveform(d->backbuf, d->op, cr, width, height, TRUE, TRUE, d);
-      break;
-    }
-    case DT_LIB_HISTOGRAM_SCOPE_VECTORSCOPE:
-    {
-      _process_vectorscope(d->backbuf, d->op, cr, width, height, d->zoom, d);
-      break;
-    }
-    default:
-      break;
-  }
-
-  _process_restricted_text(d, cr, height);
-
-  cairo_destroy(cr);
-  dt_show_times_f(&start, "[histogram]", "redraw");
-  return 0;
-}
-
 static void _destroy_surface(dt_lib_histogram_t *d)
 {
   if(d->cst && cairo_surface_get_reference_count(d->cst) > 0) cairo_surface_destroy(d->cst);
   if(d->cst && cairo_surface_get_reference_count(d->cst) == 0) d->cst = NULL;
 }
 
-gboolean _trigger_recompute(dt_lib_histogram_t *d)
+static void _scope_job_free(dt_lib_histogram_scope_job_t *job)
+{
+  if(!IS_NULL_PTR(job->entry)) dt_dev_pixelpipe_cache_ref_count_entry(FALSE, job->entry);
+  if(!IS_NULL_PTR(job->regions)) g_array_free(job->regions, TRUE);
+  dt_free(job->bins);
+  dt_pixelpipe_cache_free_align(job->image);
+  dt_free(job);
+}
+
+// On a worker thread: reads only the job.
+static int32_t _scope_job_run(dt_job_t *control_job)
+{
+  dt_lib_histogram_scope_job_t *job = dt_control_job_get_params(control_job);
+  dt_times_t start;
+  dt_get_times(&start);
+
+  dt_dev_pixelpipe_cache_rdlock_entry(TRUE, job->entry);
+  switch(job->key.view)
+  {
+    case DT_LIB_HISTOGRAM_SCOPE_HISTOGRAM:
+      _compute_histogram(job);
+      break;
+    case DT_LIB_HISTOGRAM_SCOPE_WAVEFORM_HORIZONTAL:
+      _compute_waveform(job, FALSE, FALSE);
+      break;
+    case DT_LIB_HISTOGRAM_SCOPE_WAVEFORM_VERTICAL:
+      _compute_waveform(job, TRUE, FALSE);
+      break;
+    case DT_LIB_HISTOGRAM_SCOPE_PARADE_HORIZONTAL:
+      _compute_waveform(job, FALSE, TRUE);
+      break;
+    case DT_LIB_HISTOGRAM_SCOPE_PARADE_VERTICAL:
+      _compute_waveform(job, TRUE, TRUE);
+      break;
+    case DT_LIB_HISTOGRAM_SCOPE_VECTORSCOPE:
+      _compute_vectorscope(job);
+      break;
+    default:
+      break;
+  }
+  dt_dev_pixelpipe_cache_rdlock_entry(FALSE, job->entry);
+
+  // Binned: painting does not read the cacheline, and the pipe may reuse it from now on.
+  dt_dev_pixelpipe_cache_ref_count_entry(FALSE, job->entry);
+  job->entry = NULL;
+
+  dt_show_times_f(&start, "[histogram]", "scope job");
+  return 0;
+}
+
+static void _trigger_recompute(dt_lib_histogram_t *d);
+
+// On the GUI thread, at a priority above GTK's redraw: the result is painted in the frame it lands in.
+static gboolean _scope_job_done(gpointer user_data)
+{
+  dt_lib_histogram_scope_job_t *job = (dt_lib_histogram_scope_job_t *)user_data;
+  dt_lib_histogram_t *d = job->d;
+
+  int width, height;
+  _get_allocation_size(d, &width, &height);
+
+  // A result of an older preview is worth showing while the newer one is binned, but not one drawn
+  // for another scope, size or zoom.
+  if(job->key.view == d->scope && job->key.width == width && job->key.height == height
+     && job->key.zoom == d->zoom)
+  {
+    dt_times_t start;
+    dt_get_times(&start);
+
+    cairo_surface_t *cst = dt_cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height);
+    cairo_t *cr = cairo_create(cst);
+    gtk_render_background(gtk_widget_get_style_context(d->scope_draw), cr, 0, 0, width, height);
+    cairo_set_line_width(cr, 1.); // we want exactly 1 px no matter the resolution
+
+    switch(job->key.view)
+    {
+      case DT_LIB_HISTOGRAM_SCOPE_HISTOGRAM:
+        _paint_histogram(cr, job, width, height);
+        break;
+      case DT_LIB_HISTOGRAM_SCOPE_WAVEFORM_HORIZONTAL:
+        _paint_waveform_scope(cr, job, width, height, FALSE, FALSE);
+        break;
+      case DT_LIB_HISTOGRAM_SCOPE_WAVEFORM_VERTICAL:
+        _paint_waveform_scope(cr, job, width, height, TRUE, FALSE);
+        break;
+      case DT_LIB_HISTOGRAM_SCOPE_PARADE_HORIZONTAL:
+        _paint_waveform_scope(cr, job, width, height, FALSE, TRUE);
+        break;
+      case DT_LIB_HISTOGRAM_SCOPE_PARADE_VERTICAL:
+        _paint_waveform_scope(cr, job, width, height, TRUE, TRUE);
+        break;
+      case DT_LIB_HISTOGRAM_SCOPE_VECTORSCOPE:
+        _paint_vectorscope(cr, job, width, height);
+        break;
+      default:
+        break;
+    }
+    _process_restricted_text(cr, height, !IS_NULL_PTR(job->regions));
+    cairo_destroy(cr);
+
+    _destroy_surface(d);
+    d->cst = cst;
+    _redraw_scopes(d);
+    dt_show_times_f(&start, "[histogram]", "redraw");
+  }
+  _scope_job_free(job);
+
+  // What was asked meanwhile is asked again from the state as it is now: a slider drag shows its
+  // latest preview, not each in turn.
+  d->scope_job_busy = FALSE;
+  if(d->scope_job_again)
+  {
+    d->scope_job_again = FALSE;
+    _trigger_recompute(d);
+  }
+  return G_SOURCE_REMOVE;
+}
+
+/* The job's params destructor, run once for every job, also for one dropped unrun at quit. A result
+ * goes to the GUI thread only while the control runs: dt_cleanup() joins the workers, then drains the
+ * main context before it frees this module, so no idle added here outlives the module. */
+static void _scope_job_handover(void *params)
+{
+  if(dt_control_running())
+    g_idle_add_full(G_PRIORITY_HIGH_IDLE, _scope_job_done, params, NULL);
+  else
+    _scope_job_free(params);
+}
+
+// One picker area of the restricted scope, in pixels of the buffer the job bins: the stage buffer
+// once oriented.
+static void _add_scope_region(dt_lib_histogram_scope_job_t *job, const dt_colorpicker_sample_t *const sample)
+{
+  const gboolean swap = (job->orientation & ORIENTATION_SWAP_XY) != 0;
+  const size_t width = swap ? job->height : job->width;
+  const size_t height = swap ? job->width : job->height;
+  size_t region[4] = { 0 };
+
+  if(sample->size == DT_LIB_COLORPICKER_SIZE_BOX)
+  {
+    float box[4] = { 0.0f };
+    _sample_raw_box_to_image_norm(sample, box);
+    region[0] = CLAMP((size_t)roundf(box[0] * width), 0, width);
+    region[1] = CLAMP((size_t)roundf(box[2] * width), 0, width);
+    region[2] = CLAMP((size_t)roundf(box[1] * height), 0, height);
+    region[3] = CLAMP((size_t)roundf(box[3] * height), 0, height);
+  }
+  else
+  {
+    float point[2] = { 0.0f };
+    _sample_raw_point_to_image_norm(sample, point);
+    region[0] = CLAMP((size_t)roundf(point[0] * width), 0, width - 1);
+    region[1] = region[0] + 1;
+    region[2] = CLAMP((size_t)roundf(point[1] * height), 0, height - 1);
+    region[3] = region[2] + 1;
+  }
+  g_array_append_vals(job->regions, region, 1);
+}
+
+/**
+ * @brief Ask a scope job for the scope of the published stage, unless that was already asked.
+ *
+ * @details
+ * The stage is what the darkroom worker published at the end of the last preview pass
+ * (_publish_scope_backbufs() in develop/develop.c): a hash and the geometry of the pixels it names,
+ * which settle together, so nothing here reads the live pipe. Everything the job reads is copied
+ * here, on the GUI thread: the stage's cacheline, retained so that a newer publication cannot free
+ * it under the job, the stage's orientation, the display profile, and the restricted scope's picker
+ * areas. One job runs at a time. A request made while it runs is made again once it is done, from
+ * the state of that moment, so that a slider drag bins its latest preview rather than each in turn.
+ * The widget keeps showing the previous scope until _scope_job_done() paints the new one.
+ */
+static void _trigger_recompute(dt_lib_histogram_t *d)
 {
   int width, height;
   _get_allocation_size(d, &width, &height);
 
-  if(_is_backbuf_ready(d) && _needs_recompute(d, width, height))
+  if(!_needs_recompute(d, width, height)) return;
+  if(d->scope_job_busy)
   {
-    _destroy_surface(d);
-    // If width and height have changed, we need to recreate the surface.
-    // Recreate it anyway.
-    d->cst = dt_cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height);
-    _redraw_surface(d);
-    // Don't send gtk_queue_redraw event from here, catch the return value and do it in the calling function
-    //fprintf(stdout, "recreate histograms\n");
-    return 1;
+    d->scope_job_again = TRUE;
+    return;
   }
 
-  return 0;
+  // Asked from here on, so that the same request is not made twice.
+  const dt_backbuf_state_t stage = dt_dev_backbuf_snapshot(d->backbuf);
+  d->cache.hash = stage.hash;
+  d->cache.width = width;
+  d->cache.height = height;
+  d->cache.zoom = d->zoom;
+  d->cache.view = d->scope;
+
+  dt_develop_t *const dev = dt_dev_get_global();
+  void *data = NULL;
+  struct dt_pixel_cache_entry_t *entry = NULL;
+  if(!dt_dev_pixelpipe_cache_ref_host_entry_by_hash(stage.hash, &data, &entry))
+  {
+    /* Unpublished: the last preview pass could not keep the stage in RAM, for one served whole from
+     * the cache after the stage was evicted. Ask the pipe for it. The pass that computes it is
+     * followed by one that publishes it, whose PREVIEW_PIPE_FINISHED brings the scope back here; a
+     * stage that cannot be kept is asked for once per state, since d->cache records the request. */
+    const dt_dev_pixelpipe_iop_t *const piece = _get_stage_piece(d->op);
+    if(stage.hash == DT_PIXELPIPE_CACHE_HASH_INVALID && !IS_NULL_PTR(piece))
+      dt_dev_pixelpipe_cache_peek_gui(dev->preview_pipe, piece, NULL, NULL, NULL, NULL, NULL);
+    return;
+  }
+
+  dt_job_t *control_job = dt_control_job_create(&_scope_job_run, "histogram scope");
+  if(IS_NULL_PTR(control_job))
+  {
+    dt_dev_pixelpipe_cache_ref_count_entry(FALSE, entry);
+    _reset_cache(d);
+    return;
+  }
+
+  dt_lib_histogram_scope_job_t *job = g_new0(dt_lib_histogram_scope_job_t, 1);
+  job->d = d;
+  job->key = d->cache;
+  g_strlcpy(job->op, d->op, sizeof(job->op));
+  job->entry = entry;
+  job->data = data;
+  job->width = stage.width;
+  job->height = stage.height;
+  job->orientation = g_strcmp0(d->op, "initialscale")
+                         ? ORIENTATION_NONE
+                         : dt_image_get_effective_orientation(&dev->image_storage);
+  job->profile = dev->preview_pipe->output_profile_info;
+
+  if(_is_restricted(d))
+  {
+    // the areas of the samples, then of the picker that is on
+    job->regions = g_array_new(FALSE, FALSE, 4 * sizeof(size_t));
+    for(const GSList *samples = dev->color_picker.samples; samples; samples = g_slist_next(samples))
+      _add_scope_region(job, samples->data);
+    if(dev->color_picker.picker) _add_scope_region(job, dev->color_picker.primary_sample);
+  }
+
+  d->scope_job_busy = TRUE;
+  dt_control_job_set_params(control_job, job, _scope_job_handover);
+  dt_control_add_job(dt_control_get_global(), DT_JOB_QUEUE_USER_FG, control_job);
 }
 
 static const dt_dev_pixelpipe_iop_t *_get_backbuf_source_piece(const dt_backbuf_t *backbuf, const char *op)
 {
-  dt_develop_t *const dev = dt_dev_get_global();
-  dt_dev_pixelpipe_t *const pipe = dev ? dev->preview_pipe : NULL;
-  if(IS_NULL_PTR(dev) || IS_NULL_PTR(pipe) || IS_NULL_PTR(op) || IS_NULL_PTR(backbuf)) return NULL;
-
-  dt_iop_module_t *const module = dt_iop_get_module_by_op_priority(dev->iop, op, 0);
-  if(IS_NULL_PTR(module)) return NULL;
-
-  const dt_dev_pixelpipe_iop_t *piece = dt_dev_pixelpipe_get_module_piece(pipe, module);
-  if(IS_NULL_PTR(piece)) return NULL;
-
-  if(!strcmp(op, "gamma"))
-    piece = dt_dev_pixelpipe_get_prev_enabled_piece(pipe, piece);
-
+  const dt_dev_pixelpipe_iop_t *const piece = _get_stage_piece(op);
   if(IS_NULL_PTR(piece) || piece->global_hash != dt_dev_backbuf_get_hash(backbuf)) return NULL;
   return piece;
 }
@@ -2538,12 +2351,13 @@ static void _update_everything(dt_lib_module_t *self)
 {
   dt_lib_histogram_t *d = (dt_lib_histogram_t *)self->data;
 
-  const gboolean recomputed = _trigger_recompute(d);
+  // A new scope is painted by its job when it is done.
+  _trigger_recompute(d);
 
   _pixelpipe_pick_samples(d);
 
   // the scope also draws the extremes of the sample just taken, over its cached surface
-  if(recomputed || dt_dev_get_global()->color_picker.picker) _redraw_scopes(d);
+  if(dt_dev_get_global()->color_picker.picker) _redraw_scopes(d);
 
   for(GSList *samples = dt_dev_get_global()->color_picker.samples;
       samples;
@@ -2579,21 +2393,14 @@ static gboolean _refresh_global_picker(dt_lib_module_t *self)
 }
 
 
-static void _lib_histogram_history_resync_callback(gpointer instance, dt_lib_module_t *self)
+/* The darkroom worker publishes the stages the scope and its pickers read at the end of each preview
+ * pass, before it raises this signal: this is when they change. Run here rather than from an idle,
+ * which a slider drag held back 300 to 440 ms. */
+static void _lib_histogram_preview_finished_callback(gpointer instance, dt_lib_module_t *self)
 {
-  (void)instance;
-  _sync_pending_histogram_hashes(self);
-}
-
-static void _lib_histogram_cacheline_ready_callback(gpointer instance, const guint64 hash,
-                                                    const guint64 producer_node_key, dt_lib_module_t *self)
-{
-  (void)instance;
-  (void)producer_node_key;
   dt_lib_histogram_t *d = (dt_lib_histogram_t *)self->data;
-  if(IS_NULL_PTR(d) || !_remove_pending_hash(d, hash)) return;
-
-  _schedule_histogram_refresh(self);
+  d->backbuf = _get_histogram_backbuf(dt_dev_get_global(), d->op);
+  _update_everything(self);
 }
 
 // this is only called in darkroom view when history was resynchronized
@@ -2606,22 +2413,19 @@ void view_enter(struct dt_lib_module_t *self, struct dt_view_t *old_view, struct
                                   G_CALLBACK(_preview_history_resync_callback), NULL);
   DT_DEBUG_CONTROL_SIGNAL_CONNECT(dt_control_signal_get_global(), DT_SIGNAL_CACHELINE_READY,
                                   G_CALLBACK(_preview_cacheline_ready_callback), NULL);
-  DT_DEBUG_CONTROL_SIGNAL_CONNECT(dt_control_signal_get_global(), DT_SIGNAL_HISTORY_RESYNC,
-                                  G_CALLBACK(_lib_histogram_history_resync_callback), self);
-  DT_DEBUG_CONTROL_SIGNAL_CONNECT(dt_control_signal_get_global(), DT_SIGNAL_CACHELINE_READY,
-                                  G_CALLBACK(_lib_histogram_cacheline_ready_callback), self);
+  DT_DEBUG_CONTROL_SIGNAL_CONNECT(dt_control_signal_get_global(), DT_SIGNAL_DEVELOP_PREVIEW_PIPE_FINISHED,
+                                  G_CALLBACK(_lib_histogram_preview_finished_callback), self);
 }
 
 void view_leave(struct dt_lib_module_t *self, struct dt_view_t *old_view, struct dt_view_t *new_view)
 {
   dt_lib_histogram_t *d = self->data;
   _reset_cache(d);
-  dt_dev_pixelpipe_cache_wait_cleanup(&d->scope_wait, "histogram-view-leave-scope");
+  d->scope_job_again = FALSE;
   dt_dev_pixelpipe_cache_wait_cleanup(&d->picker_wait, "histogram-view-leave-picker");
   dt_dev_pixelpipe_cache_wait_cleanup(&d->module_wait, "histogram-view-leave-module");
 
   _clear_pending_preview_histograms();
-  _clear_pending_hashes(d);
   if(d->refresh_idle_source != 0)
   {
     g_source_remove(d->refresh_idle_source);
@@ -2630,8 +2434,7 @@ void view_leave(struct dt_lib_module_t *self, struct dt_view_t *old_view, struct
 
   DT_DEBUG_CONTROL_SIGNAL_DISCONNECT(dt_control_signal_get_global(), G_CALLBACK(_preview_history_resync_callback), NULL);
   DT_DEBUG_CONTROL_SIGNAL_DISCONNECT(dt_control_signal_get_global(), G_CALLBACK(_preview_cacheline_ready_callback), NULL);
-  DT_DEBUG_CONTROL_SIGNAL_DISCONNECT(dt_control_signal_get_global(), G_CALLBACK(_lib_histogram_history_resync_callback), self);
-  DT_DEBUG_CONTROL_SIGNAL_DISCONNECT(dt_control_signal_get_global(), G_CALLBACK(_lib_histogram_cacheline_ready_callback), self);
+  DT_DEBUG_CONTROL_SIGNAL_DISCONNECT(dt_control_signal_get_global(), G_CALLBACK(_lib_histogram_preview_finished_callback), self);
 }
 
 
@@ -2648,8 +2451,8 @@ static void _set_stage(dt_lib_module_t *self, int value)
     dt_conf_set_int(DT_LIB_HISTOGRAM_DISPLAY_CONF, d->scope);
   }
 
-  _refresh_preview_histograms(dt_dev_get_global());
-  _sync_pending_histogram_hashes(self);
+  d->backbuf = _get_histogram_backbuf(dt_dev_get_global(), d->op);
+  _update_everything(self);
 }
 
 static void _set_scope(dt_lib_module_t *self, dt_lib_histogram_scope_type_t scope)
@@ -2657,7 +2460,7 @@ static void _set_scope(dt_lib_module_t *self, dt_lib_histogram_scope_type_t scop
   dt_lib_histogram_t *d = (dt_lib_histogram_t *)self->data;
   d->scope = scope;
   dt_conf_set_int(DT_LIB_HISTOGRAM_DISPLAY_CONF, d->scope);
-  if(_trigger_recompute(d)) _redraw_scopes(d);
+  _trigger_recompute(d);
 }
 
 
@@ -2681,11 +2484,7 @@ static gboolean _area_scrolled_callback(GtkWidget *widget, GdkEventScroll *event
   {
     d->zoom = new_value;
     dt_conf_set_float(DT_LIB_HISTOGRAM_ZOOM_CONF, new_value);
-    if(_is_backbuf_ready(d))
-    {
-      _redraw_surface(d);
-      _redraw_scopes(d);
-    }
+    _trigger_recompute(d);
   }
   return TRUE;
 }
@@ -3272,7 +3071,6 @@ void gui_init(dt_lib_module_t *self)
   self->data = (void *)d;
   d->module = self;
   d->cst = NULL;
-  d->pending_hashes = g_array_new(FALSE, FALSE, sizeof(uint64_t));
   d->refresh_idle_source = 0;
 
   self->widget = gtk_box_new(GTK_ORIENTATION_VERTICAL, DT_GUI_BOX_SPACING);
@@ -3456,17 +3254,14 @@ void gui_cleanup(dt_lib_module_t *self)
   dt_develop_t *const dev = dt_dev_get_global();
   if(IS_NULL_PTR(self->data)) return;
   dt_lib_histogram_t *d = self->data;
-  dt_dev_pixelpipe_cache_wait_cleanup(&d->scope_wait, "histogram-gui-cleanup-scope");
   dt_dev_pixelpipe_cache_wait_cleanup(&d->picker_wait, "histogram-gui-cleanup-picker");
   dt_dev_pixelpipe_cache_wait_cleanup(&d->module_wait, "histogram-gui-cleanup-module");
   _clear_pending_preview_histograms();
-  _clear_pending_hashes(d);
   if(d->refresh_idle_source != 0)
   {
     g_source_remove(d->refresh_idle_source);
     d->refresh_idle_source = 0;
   }
-  if(d->pending_hashes) g_array_free(d->pending_hashes, TRUE);
   _destroy_surface(d);
   dt_iop_color_picker_reset(NULL, FALSE);
 

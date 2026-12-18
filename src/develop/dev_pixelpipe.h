@@ -250,7 +250,7 @@ gboolean dt_dev_pixelpipe_cache_peek_gui(dt_dev_pixelpipe_t *pipe,
  * @details
  * Same lookup and same queue-on-miss behaviour; the difference is ownership. The plain form hands
  * back an unreferenced entry, which is correct only for a consumer covered by somebody else's
- * keepalive reference -- the darkroom surface, the navigation thumbnail and the scopes all borrow
+ * keepalive reference -- the darkroom surface, the navigation thumbnail and the global picker borrow
  * a published backbuffer whose publisher holds one for them.
  *
  * A consumer sampling an INTERMEDIATE module cacheline has no such cover: those entries sit at
