@@ -740,9 +740,10 @@ static void _refresh_active_picker(dt_develop_t *dev)
 
   if(IS_NULL_PTR(dev->color_picker.module))
   {
-    /* The global picker already samples from histogram backbuffers published by preview updates.
-       Refresh it directly from that GUI-owned cache when possible so dragging the picker updates
-       the histogram labels immediately without waiting for another preview completion. */
+    /* The global picker already samples from the histogram backbuffers the darkroom worker
+       publishes at the end of each preview pass. Refresh it directly from them when possible so
+       dragging the picker updates the histogram labels immediately without waiting for another
+       preview completion. */
     if(dev->color_picker.histogram_module
        && dev->color_picker.refresh_global_picker
        && dev->color_picker.refresh_global_picker(dev->color_picker.histogram_module))

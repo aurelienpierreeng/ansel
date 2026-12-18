@@ -616,6 +616,68 @@ gboolean _resync_pipe_with_history(dt_develop_t *dev, dt_dev_pixelpipe_t *pipe, 
 
 
 /**
+ * @brief Publish the three stages of the preview the scopes read, from the preview pass just run.
+ *
+ * @details
+ * The raw, output and display scopes bin the output of initialscale, the output of colorout and
+ * the input of gamma, out of the preview pipe. This runs on the darkroom worker at the end of a
+ * preview pass, under the pipe's busy_mutex, before the main pipe runs: the hash and geometry of
+ * these pieces are those the pass has just rendered, and only this thread changes them, at the
+ * next resync. The stage's cacheline, an intermediate output at refcount 0 once written, is
+ * retained here and given to the backbuffer's keepalive, so nothing evicts or rekeys it before a
+ * scope reads it.
+ *
+ * The GUI thread cannot do this on DT_SIGNAL_CACHELINE_READY: it reads the live pipe after the
+ * fact, and once the worker has started the next resync the hash no longer matches or the
+ * geometry is mid-replan, so that preview gets no scope -- 3 of the 26 new previews of a slider
+ * drag when it did (doc/gtk-patterns.md).
+ *
+ * A stage not in RAM -- a pass served whole from the cache after the stage was evicted, a piece
+ * bypassing the cache -- is unpublished rather than left showing an older state, and the scope
+ * asks the pipe for it. Nothing else publishes these backbuffers: the view releases them on leave,
+ * once this thread has returned.
+ */
+static void _publish_scope_backbufs(dt_develop_t *dev)
+{
+  dt_dev_pixelpipe_t *const pipe = dev->preview_pipe;
+  const char *const ops[] = { "initialscale", "colorout", "gamma" };
+  dt_backbuf_t *const backbufs[] = { &dev->raw_histogram, &dev->output_histogram, &dev->display_histogram };
+
+  // For each stage: its piece in the preview graph -- for the display scope, the one before gamma,
+  // whose output gamma only encodes -- and the cacheline that piece holds in RAM.
+  for(size_t i = 0; i < G_N_ELEMENTS(ops); i++)
+  {
+    const dt_dev_pixelpipe_iop_t *piece
+        = dt_dev_pixelpipe_get_module_piece(pipe, dt_iop_get_module_by_op_priority(dev->iop, ops[i], 0));
+    if(!IS_NULL_PTR(piece) && backbufs[i] == &dev->display_histogram)
+      piece = dt_dev_pixelpipe_get_prev_enabled_piece(pipe, piece);
+
+    dt_pixel_cache_entry_t *entry = NULL;
+    const gboolean found = !IS_NULL_PTR(piece)
+                           && dt_dev_pixelpipe_cache_ref_host_entry_by_hash(piece->global_hash, NULL, &entry);
+
+    // The scopes read width x height x bpp bytes out of it.
+    if(found
+       && dt_pixel_cache_entry_get_size(entry)
+              >= (size_t)piece->roi_out.width * (size_t)piece->roi_out.height * (size_t)piece->dsc_out.bpp)
+    {
+      dt_dev_backbuf_take_keepalive(backbufs[i], entry);
+      dt_dev_set_backbuf(backbufs[i], piece->roi_out.width, piece->roi_out.height, piece->dsc_out.bpp,
+                         piece->global_hash, DT_PIXELPIPE_CACHE_HASH_INVALID);
+    }
+    else
+    {
+      dt_dev_backbuf_release_keepalive(backbufs[i]);
+      dt_dev_set_backbuf(backbufs[i], 0, 0, 0, DT_PIXELPIPE_CACHE_HASH_INVALID, DT_PIXELPIPE_CACHE_HASH_INVALID);
+    }
+
+    // The backbuffer holds its own reference now.
+    if(found) dt_dev_pixelpipe_cache_unref_entry(entry);
+  }
+}
+
+
+/**
  * @brief Run darkroom preview and main pipelines from one background loop.
  *
  * @details
@@ -872,6 +934,9 @@ void dt_dev_darkroom_pipeline(dt_develop_t *dev)
           dt_dev_pixelpipe_set_cache_request(pipe, DT_DEV_PIXELPIPE_CACHE_REQUEST_BACKBUF, NULL);
         dt_dev_pixelpipe_or_changed(pipe, DT_DEV_PIPE_CACHE_REQUEST);
       }
+
+      // Before the main pipe runs, and before PREVIEW_PIPE_FINISHED tells the scopes to read them.
+      if(published_backbuffer && pipe == dev->preview_pipe) _publish_scope_backbufs(dev);
 
       pipe->processing = 0;
       dt_pthread_mutex_unlock(&pipe->busy_mutex);
