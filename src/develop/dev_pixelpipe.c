@@ -304,14 +304,19 @@ static gboolean _sync_focused_in_place(dt_dev_pixelpipe_t *pipe, const dt_dev_hi
   dt_iop_commit_params(focus, params, blend_params, pipe, piece);
   dt_free(tbuf);
 
-  /* commit_params() writes runtime fields of dsc_out (exposure scales processed_maximum), and each
+  /* commit_params() writes runtime fields of dsc_out (exposure scales processed_maximum; the others are
+   * the white balance and the colorspace), compared one by one as the struct has padding. Each
    * module downstream derives its own dsc_out from them in its commit_params(), which
    * dt_dev_pixelpipe_propagate_formats() does not replay. Recommit them from history, as synch_top
    * would: left as they are, they key every step on a contract their commit does not have
    * (measured: the commit of an exposure drag rendered again from the next module down), and a
    * reader of those fields (denoiseprofile, demosaic) renders the steps of a module above it with
    * stale ones. */
-  if(memcmp(&previous_dsc_out, &piece->dsc_out, sizeof(dt_iop_buffer_dsc_t)))
+  const dt_iop_buffer_dsc_t *const dsc_out = &piece->dsc_out;
+  if(memcmp(previous_dsc_out.processed_maximum, dsc_out->processed_maximum, sizeof(dt_aligned_pixel_t))
+     || memcmp(previous_dsc_out.temperature.coeffs, dsc_out->temperature.coeffs, sizeof(dt_aligned_pixel_t))
+     || previous_dsc_out.temperature.enabled != dsc_out->temperature.enabled
+     || previous_dsc_out.cst != dsc_out->cst)
   {
     gchar *type = _get_debug_pipe_name(pipe, dev);
     _sync_pipe_nodes_from_history_from_node(pipe, snap->items, history_end,

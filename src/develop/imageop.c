@@ -1647,7 +1647,8 @@ void dt_iop_commit_params(dt_iop_module_t *module, dt_iop_params_t *params,
   }
 
   piece->global_hash = piece->hash = hash;
-  piece->global_mask_hash = piece->blendop_hash = blendop_hash;
+  piece->blendop_hash = blendop_hash;
+  piece->global_mask_hash = blendop_hash;
 
   /* The upstream chain is a property of the whole plan, not of this commit: only
    * dt_pixelpipe_get_global_hash() can know it, and it runs right after every commit path.
