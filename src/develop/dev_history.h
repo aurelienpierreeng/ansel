@@ -369,7 +369,7 @@ void dt_dev_history_settle_pending_edit(struct dt_develop_t *dev);
  * pixels (IOP_TAG_DISTORT): the GUI's geometry chain is rebuilt from history, at the commit.
  * GUI thread only.
  */
-gboolean dt_dev_history_can_defer_commit(struct dt_develop_t *dev, struct dt_iop_module_t *module);
+gboolean dt_dev_history_can_defer_commit(struct dt_develop_t *dev, struct dt_iop_module_t *iop);
 
 /**
  * @brief Run every history commit still queued for @p dev, now.

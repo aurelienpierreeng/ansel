@@ -594,10 +594,12 @@ void commit_params(struct dt_iop_module_t *self, dt_iop_params_t *p1, dt_dev_pix
   const gboolean keep = !IS_NULL_PTR(previous_conversion) && IS_NULL_PTR(image_output)
                         && request == d->conversion_request;
   if(!keep) dt_colorspaces_free_conversion(&previous_conversion);
-  dt_colorspaces_conversion_t *conversion
-      = keep ? previous_conversion
-             : dt_colorspaces_prepare_conversion(&source, &target, NULL, softproofing ? &proof : NULL,
-                                                 out_intent, flags);
+  dt_colorspaces_conversion_t *conversion = previous_conversion;
+  if(!keep)
+  {
+    const dt_colorspaces_endpoint_t *proof_endpoint = softproofing ? &proof : NULL;
+    conversion = dt_colorspaces_prepare_conversion(&source, &target, NULL, proof_endpoint, out_intent, flags);
+  }
   d->conversion_request = request;
 
   if(IS_NULL_PTR(conversion))

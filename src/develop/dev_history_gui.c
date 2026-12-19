@@ -310,8 +310,11 @@ static gboolean _request_is_gesture(void)
   if(IS_NULL_PTR(widget)) return FALSE;
 
   const dt_bauhaus_t *bauhaus = dt_bauhaus_get_global();
-  const dt_bauhaus_widget_t *slider = (widget == bauhaus->popup_area) ? bauhaus->current
-                                      : DT_IS_BAUHAUS_WIDGET(widget) ? DT_BAUHAUS_WIDGET(widget) : NULL;
+  const dt_bauhaus_widget_t *slider = NULL;
+  if(widget == bauhaus->popup_area)
+    slider = bauhaus->current;
+  else if(DT_IS_BAUHAUS_WIDGET(widget))
+    slider = DT_BAUHAUS_WIDGET(widget);
   return (!IS_NULL_PTR(slider) && slider->type == DT_BAUHAUS_SLIDER)
          || g_object_get_data(G_OBJECT(widget), DT_DEV_HISTORY_GESTURE_WIDGET)
          || (scroll && g_object_get_data(G_OBJECT(widget), DT_DEV_HISTORY_SCROLL_GESTURE_WIDGET));
