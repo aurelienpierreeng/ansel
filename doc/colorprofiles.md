@@ -146,6 +146,21 @@ The cause was read from the source. The fix was confirmed in the darkroom on 202
 profile chosen from the menu now shows at once. The intent was not tried. With `-d dev`, a menu
 change should print `[dt_dev_pixelpipe_change]` for both pipes.
 
+## colorout keeps its conversion while it is asked for the same one
+
+`dt_colorspaces_prepare_conversion()` is the cost of colorout's `commit_params()`: about 76 ms of
+each resync of the darkroom's pipes, on a display profile, measured 2026-12-19 on top of
+`c6f0d01362` from the gaps between the `-d params` commit lines over the 57 resyncs of an exposure
+drag, which recommit every piece below the focused one at each step
+([`pipeline-history.md`](pipeline-history.md)). colorout hashes what it builds the conversion from
+-- both endpoints' type and file name, the soft-proof endpoint, the intent, the flags and the
+settings generation -- into `conversion_request`, kept in its piece data after the hashed prefix,
+and keeps the previous conversion when the hash is the same. The generation stands for the display
+and soft-proof profiles' bytes, as it does in `dt_colorspaces_conversion_identity()`. An image's own
+output profile (an export that names no colour space) is never kept: it belongs to that one export.
+With it, colorout's commit took 3.8 ms on average over 165 commits, and the hash of its piece
+changed three times while the display settings were changed from the GUI in the same session.
+
 ## The derived-profile memo is module-owned; image-derived profiles are not in it
 
 *Found `6bc232ea6f`, 2026-08-09.*

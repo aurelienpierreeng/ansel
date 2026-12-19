@@ -323,6 +323,9 @@ gboolean dt_dev_add_history_item_ext(struct dt_develop_t *dev, struct dt_iop_mod
  * Locks history mutex, invalidates pipelines, triggers recomputation and
  * saves history. This is the typical entry point for GUI actions.
  *
+ * A step of a slider or curve gesture is not committed: the pipes render it from the transient
+ * slot, and history is written once, when the gesture settles (see dev_history_gui.c).
+ *
  * @param dev Develop context.
  * @param module Module instance.
  * @param enable Enable state.
@@ -333,12 +336,48 @@ void dt_dev_add_history_item_real(struct dt_develop_t *dev, struct dt_iop_module
 // Debug helper to follow calls to `dt_dev_add_history_item_real()`, but mostly to follow useless pipe recomputations.
 #define dt_dev_add_history_item(dev, module, enable, redraw) DT_DEBUG_TRACE_WRAPPER(DT_DEBUG_DEV, dt_dev_add_history_item_real, (dev), (module), (enable), (redraw))
 
+/** g_object data key: set it to TRUE on a widget dragged to move a value, a curve's graph, so
+ *  that dt_dev_add_history_item() takes its edits for the steps of a gesture, as it does those of
+ *  a bauhaus slider. */
+#define DT_DEV_HISTORY_GESTURE_WIDGET "dt-history-gesture"
+/** The same, for the scroll events of the widget only: the darkroom's image, where the wheel
+ *  moves a curve or a slider of the focused module (its scrolled()), and a click or a drag does
+ *  not. */
+#define DT_DEV_HISTORY_SCROLL_GESTURE_WIDGET "dt-history-scroll-gesture"
+
+/**
+ * @brief Commit now the edit of a slider or curve gesture that is still settling, if there is one.
+ *
+ * @details dt_dev_add_history_item() shows such an edit from the transient slot and commits it
+ * once the gesture settles: when a mouse button comes up, or 0.5 s after its last step. Anything
+ * else that changes the history must land after it, or an undo would undo the step before it:
+ * dt_dev_undo_start_record() calls this, and so do dt_dev_history_flush_pending_commits() and
+ * dt_iop_request_focus(). GUI thread only.
+ *
+ * @param dev the develop context, or NULL for any.
+ */
+void dt_dev_history_settle_pending_edit(struct dt_develop_t *dev);
+
+/**
+ * @brief Whether an edit of @p module can be shown from the transient slot until it is committed.
+ *
+ * @details The pipes render the slot through _sync_focused_in_place(), which needs the focused
+ * module, the one the slot serves, and an enabled history item of its own, which gives the piece
+ * its enable state: the first edit of a module, or one that enables it, changes the pipe's nodes.
+ * The edit must also be one that lets the runs in flight finish (dt_dev_history_commit_item_now()):
+ * no raster mask, and the forms as the history last recorded them. And the module must not move
+ * pixels (IOP_TAG_DISTORT): the GUI's geometry chain is rebuilt from history, at the commit.
+ * GUI thread only.
+ */
+gboolean dt_dev_history_can_defer_commit(struct dt_develop_t *dev, struct dt_iop_module_t *module);
+
 /**
  * @brief Run every history commit still queued for @p dev, now.
  *
  * dt_dev_add_history_item_real() queues its commit rather than running it, so that a slider
  * drag or a combobox scroll does not run one per step. A queued request IS the user's last
- * edit, so it is run here, not discarded.
+ * edit, so it is run here, not discarded. The edit of a gesture still settling is committed
+ * first (dt_dev_history_settle_pending_edit()).
  *
  * Any code about to tear down @p dev's pipe nodes, iop list or history MUST call this while
  * @p dev is still whole -- it is the last moment at which committing is safe, and a request
@@ -726,9 +765,14 @@ void dt_dev_history_truncate(struct dt_develop_t *dev, const int32_t imgid);
  * way that fits its case — a realtime module raises `DT_DEV_PIPE_TOP_CHANGED` on the main pipe for a
  * fast focused-piece resync, while a geometry-changing edit (crop/ashift) calls
  * `dt_dev_pixelpipe_resync_history_all()` so every pipe replans ROI/formats.
+ *
+ * `key_by_serial` TRUE gives each publish a cache identity of its own, its serial: for pixels that
+ * change outside the params, a drawlayer stroke. FALSE keys the render by the params alone, as their
+ * commit would be: a slider or curve gesture, whose steps then find any render of the same params in
+ * the cache, and whose commit finds the last step's.
  */
 void dt_dev_transient_params_set(struct dt_iop_module_t *module, const void *params, size_t params_size,
-                                 const void *blend_params, size_t blend_size);
+                                 const void *blend_params, size_t blend_size, gboolean key_by_serial);
 
 /**
  * @brief Drop the transient slot if it belongs to `module`.
@@ -745,7 +789,8 @@ void dt_dev_transient_params_clear(struct dt_iop_module_t *module);
  * or the buffer sizes do not match the published snapshot. When it returns TRUE, `out_params` holds a
  * private copy safe to pass to `commit_params()`. `out_blend`/`out_blend_size` may be NULL/0 if the
  * caller does not want the transient blend; `*out_has_blend` (optional) reports whether a transient
- * blend snapshot was present and copied.
+ * blend snapshot was present and copied. `*out_serial` (optional) is the serial to fold into the
+ * piece's identity, or 0 for a publish keyed by its params alone (see `_set`).
  */
 gboolean dt_dev_transient_params_get(struct dt_develop_t *dev, const struct dt_iop_module_t *module,
                                      void *out_params, size_t out_params_size,

@@ -1012,6 +1012,51 @@ uint64_t dt_dev_history_compute_hash(dt_develop_t *dev) REQUIRES_SHARED(dev->his
  * slider-drag input on the GTK main loop, and its headless timeout is zero -- the
  * engine entry it drains into is dt_dev_history_commit_item_now() below. */
 
+/* Whether the forms are those the history last recorded: an edit of them must abort the run in
+ * flight, since dt_dev_pixelpipe_process() reads the forms afresh at its entry while the pieces
+ * were keyed at the resync before it. The history records them in the last item that carries a
+ * snapshot. Comparing pointers is exact: a recorded form is shared by that snapshot, so
+ * dt_masks_cow_touch() clones it before any edit, and a form created since is a pointer the
+ * snapshot does not hold. */
+static gboolean _forms_unchanged(dt_develop_t *dev) REQUIRES_SHARED(dev->history_mutex)
+{
+  // the last snapshot of the forms below the history end
+  GList *recorded_forms = NULL;
+  const int history_end = dt_dev_get_history_end_ext(dev);
+  int position = 0;
+  for(GList *item = dev->history; item && position < history_end; item = g_list_next(item), position++)
+  {
+    const dt_dev_history_item_t *hist = (const dt_dev_history_item_t *)item->data;
+    if(!IS_NULL_PTR(hist->forms)) recorded_forms = hist->forms;
+  }
+
+  // the same forms, in the same order
+  dt_pthread_rwlock_rdlock(&dev->masks_mutex);
+  GList *current_forms = dev->forms;
+  while(current_forms && recorded_forms && current_forms->data == recorded_forms->data)
+  {
+    current_forms = g_list_next(current_forms);
+    recorded_forms = g_list_next(recorded_forms);
+  }
+  const gboolean unchanged = IS_NULL_PTR(current_forms) && IS_NULL_PTR(recorded_forms);
+  dt_pthread_rwlock_unlock(&dev->masks_mutex);
+  return unchanged;
+}
+
+gboolean dt_dev_history_can_defer_commit(dt_develop_t *dev, dt_iop_module_t *module)
+{
+  if(!dev->gui_attached || module != dev->gui_module || !module->enabled
+     || (module->operation_tags() & IOP_TAG_DISTORT) || dt_iop_module_has_raster_mask(module))
+    return FALSE;
+
+  dt_pthread_rwlock_rdlock(&dev->history_mutex);
+  const dt_dev_history_item_t *hist
+      = dt_dev_history_get_last_item_by_module(dev->history, module, dt_dev_get_history_end_ext(dev));
+  const gboolean deferrable = !IS_NULL_PTR(hist) && hist->enabled && _forms_unchanged(dev);
+  dt_pthread_rwlock_unlock(&dev->history_mutex);
+  return deferrable;
+}
+
 void dt_dev_history_commit_item_now(dt_develop_t *dev, dt_iop_module_t *module, gboolean enable,
                                     gboolean switched)
 {
@@ -1029,30 +1074,7 @@ void dt_dev_history_commit_item_now(dt_develop_t *dev, dt_iop_module_t *module, 
              "[dt_dev_add_history_item_real] tid %lu (GUI thread) blocked %.2f ms acquiring history_mutex\n",
              (unsigned long)pthread_self(), _wrlock_wait_ms);
 
-  /* Whether the forms changed since the history last recorded them: the run in flight must be
-   * aborted for that, since dt_dev_pixelpipe_process() reads the forms afresh at its entry while
-   * the pieces were keyed at the resync before it. The history records them in the last item that
-   * carries a snapshot. Comparing pointers is exact: a recorded form is shared by that snapshot,
-   * so dt_masks_cow_touch() clones it before any edit, and a form created since is a pointer the
-   * snapshot does not hold. */
-  GList *recorded_forms = NULL;
-  const int history_end = dt_dev_get_history_end_ext(dev);
-  int position = 0;
-  for(GList *item = dev->history; item && position < history_end; item = g_list_next(item), position++)
-  {
-    const dt_dev_history_item_t *hist = (const dt_dev_history_item_t *)item->data;
-    if(!IS_NULL_PTR(hist->forms)) recorded_forms = hist->forms;
-  }
-  dt_pthread_rwlock_rdlock(&dev->masks_mutex);
-  GList *current_forms = dev->forms;
-  while(current_forms && recorded_forms && current_forms->data == recorded_forms->data)
-  {
-    current_forms = g_list_next(current_forms);
-    recorded_forms = g_list_next(recorded_forms);
-  }
-  const gboolean forms_unchanged = IS_NULL_PTR(current_forms) && IS_NULL_PTR(recorded_forms);
-  dt_pthread_rwlock_unlock(&dev->masks_mutex);
-
+  const gboolean forms_unchanged = _forms_unchanged(dev);
   add_new_pipe_node = dt_dev_add_history_item_ext(dev, module, enable, FALSE);
   dt_pthread_rwlock_unlock(&dev->history_mutex);
   dt_dev_undo_end_record(dev);
@@ -2982,7 +3004,7 @@ int dt_dev_history_refresh_nodes_ext(dt_develop_t *dev, GList **iop, GList *hist
  * ------------------------------------------------------------------------------------------------- */
 
 void dt_dev_transient_params_set(dt_iop_module_t *module, const void *params, const size_t params_size,
-                                 const void *blend_params, const size_t blend_size)
+                                 const void *blend_params, const size_t blend_size, const gboolean key_by_serial)
 {
   if(IS_NULL_PTR(module) || IS_NULL_PTR(module->dev) || IS_NULL_PTR(params) || params_size == 0) return;
   dt_develop_t *dev = module->dev;
@@ -3017,6 +3039,7 @@ void dt_dev_transient_params_set(dt_iop_module_t *module, const void *params, co
 
   dev->transient_params.module = module;
   dev->transient_params.serial++;
+  dev->transient_params.key_by_serial = key_by_serial;
 
   dt_pthread_mutex_unlock(&dev->transient_params_mutex);
 
@@ -3067,7 +3090,8 @@ gboolean dt_dev_transient_params_get(dt_develop_t *dev, const dt_iop_module_t *m
     /* Fetched under the SAME lock as the blob it describes. Read separately, a publish landing
      * in between would pair a serial with params it does not describe -- and since the serial is
      * what advances the piece's cache identity, that pairing is a silently missed render. */
-    if(!IS_NULL_PTR(out_serial)) *out_serial = dev->transient_params.serial;
+    if(!IS_NULL_PTR(out_serial))
+      *out_serial = dev->transient_params.key_by_serial ? dev->transient_params.serial : 0;
     ok = TRUE;
 
     if(!IS_NULL_PTR(out_blend) && out_blend_size > 0 && !IS_NULL_PTR(dev->transient_params.blend_params)

@@ -13,9 +13,14 @@ uncommitted work. The shares below were not measured again on the implementation
 The code named below is the same on master `e5bb4969fd`, except the rest of
 `dt_dev_history_commit_item_now()`: its image cache update is the same.*
 
-Each step of a slider drag commits a history item. The darkroom then renders it, the history is
-written to the database, the XMP sidecar is written and the scope is recomputed from the new
-preview. What remains of the stutter comes mostly from three things: the scope (15–27 % of the
+Each step of the drag measured here committed a history item. The darkroom then rendered it, the
+history was written to the database, the XMP sidecar was written and the scope was recomputed from
+the new preview. A slider or a curve of the focused module no longer commits at each step: its
+gesture renders from the transient slot and is committed once, when it settles
+([`pipeline-history.md`](pipeline-history.md), "A slider or curve gesture renders from the
+transient slot; history is written once it settles"). The commit's own work below is then done
+once per gesture. It is still done at each step for a drag that is not a gesture, a slider of a
+module that moves pixels for one. What remains of the stutter comes mostly from three things: the scope (15–27 % of the
 stall time), waiting for the image cache entry lock (23–25 %) and the busy message drawn on the
 centre (17–19 %).
 
@@ -166,7 +171,8 @@ run.
 
 ## What would remove these waits
 
-The scope, item 3, is done. The other two are not.
+The scope, item 3, is done. The other two are not, and only matter now for a drag that is not a
+gesture: a gesture commits once, when it settles. That was not measured.
 
 1. **The sidecar write.** Erase in one pass, by copying the datums that stay into a new
    `XmpData`, once each and in their order. Then add the history keys with `add()` instead of

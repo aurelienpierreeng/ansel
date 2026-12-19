@@ -297,6 +297,7 @@ typedef struct dt_develop_t
     void *blend_params;             // malloc'd copy of transient blend params, or NULL
     int32_t blend_size;
     uint64_t serial;                // bumped on every publish, for change detection
+    gboolean key_by_serial;         // the serial is part of the render's cache identity
   } transient_params;
   dt_pthread_mutex_t transient_params_mutex;
 

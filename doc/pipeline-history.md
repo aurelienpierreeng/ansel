@@ -150,8 +150,9 @@ not been investigated.
 
 ## A params-only commit lets the runs in flight finish, and they are shown
 
-*Written 2026-12-18, on top of `e5bb4969fd`.* A slider drag commits a history item several times a
-second, more often than a run takes. Three rules let an image reach the screen during the drag;
+*Written 2026-12-18, on top of `e5bb4969fd`.* A drag that is not a gesture (next section), on a
+slider of a module that moves pixels for one, commits a history item several times a second, more
+often than a run takes. Three rules let an image reach the screen during the drag;
 each of them, broken alone, leaves nothing on screen until the drag ends.
 
 - **A commit that changes a module's params and nothing else does not raise the killswitch.**
@@ -185,7 +186,8 @@ moved by the time the pipe commits its snapshot: a run keyed that way stores the
 position under the key of a newer one, and every later lookup of that key -- preview, scopes,
 thumbnail -- returns the older image. It stays the GUI thread's way to fill `module->hash`. The
 transient serial that `_sync_focused_in_place()` folds into the piece hash is still needed: a
-drawlayer stroke changes the pixels without changing the params.
+drawlayer stroke changes the pixels without changing the params. A slider or curve gesture
+publishes without it (see below).
 
 What still aborts at once: enabling or disabling a module, a module's first history item, any edit
 of the forms, a raster mask, the mask manager, and every caller of `update_history_*` or
@@ -208,6 +210,86 @@ items came out identical byte for byte, two runs of each. The other, 31 items wi
 not reproduce itself on either binary -- 7 runs each gave 5 distinct outputs with and 5 without, up
 to 10/65535 apart in one area and 1/65535 over about 12 % of the samples -- and one of those
 outputs, bit for bit, came from both binaries.
+
+## A slider or curve gesture renders from the transient slot; history is written once it settles
+
+*Written 2026-12-18, on top of `c6f0d01362`.* The steps of a gesture on a slider, or on a curve's
+graph, are not committed. `dt_dev_add_history_item()` publishes the module's params and blend
+params to the transient slot (`dt_dev_transient_params_set()`) and flags both pipes `TOP_CHANGED`
+without the killswitch, as a params-only commit does, and `_sync_focused_in_place()` re-commits the
+one piece from the slot. The image and the scopes follow the gesture; the history, the undo list,
+the database and the sidecar do not move. The edit is committed once the gesture settles: when a
+mouse button comes up, anywhere, or 0.5 s after its last step with no button down, which ends a
+scroll or a held key. One history item, one undo step. The code is in `develop/dev_history_gui.c`.
+
+- **A gesture** is an edit made from an event (`gtk_get_current_event()`) sent to a bauhaus slider,
+  to its popup, or to a widget carrying `DT_DEV_HISTORY_GESTURE_WIDGET`; for a key, the widget that
+  has the focus. The graphs of atrous, basecurve, colorequal, colorzones, denoiseprofile, lowlight,
+  rawdenoise, rgbcurve, tonecurve and toneequal carry it. The darkroom's image carries
+  `DT_DEV_HISTORY_SCROLL_GESTURE_WIDGET`, which makes a gesture of its scroll events only: the wheel
+  there moves a curve or a slider of the focused module (its `scrolled()`: toneequal, colorequal,
+  graduatednd), while a click or a drag there is left to the queue. A scroll on a shape keeps its
+  own path (next section).
+- **The slot must be able to show it** (`dt_dev_history_can_defer_commit()`): the focused module,
+  the only one `_sync_focused_in_place()` serves; enabled, with an enabled history item of its own,
+  which gives the piece its enable state, since the first edit of a module, or one that enables
+  it, changes the pipe's nodes; no raster mask and the forms as last recorded, as for a params-only
+  commit; and a module that does not move pixels (`IOP_TAG_DISTORT`), since the GUI's geometry chain
+  is rebuilt from history at the commit. A slot the same module holds for a shape drag or a
+  drawlayer stroke is left to them. Any other edit is queued as before.
+- **Commit, then clear the slot.** The mask drag below clears first, and both are right: a mask drag
+  publishes unchanged params, which the history already holds, while a gesture's slot holds params
+  the history does not have yet, and clearing it first lets a resync render the state the gesture
+  started from. Both pipes are flagged once more after the clear, so that their last resync comes
+  from history.
+- **A step is keyed by its params alone** (`dt_dev_transient_params_set()` with `key_by_serial`
+  FALSE), as their commit would be. Folding the slot's serial into the piece hash, as drawlayer
+  needs, gave every step a key no later render could ask for: a step back to a value already
+  rendered recomputed it, the commit recomputed the last step, and the outputs a step after a pause
+  keeps (`SWITCHED`, see `doc/pipeline-cache.md`) could never be found again. Measured in the
+  darkroom with OpenCL, 472x709 px preview, exposure focused, nine modules downstream,
+  `-d perf -d history -d dev`, counting per preview run the modules processed into a new cacheline
+  or a recycled one, or none (an exact hit). Keyed by the serial, over wheel and drag gestures on
+  toneequal and colorequal: 5 of 195 runs after a pause were exact hits, the other 190 wrote 1097
+  new cachelines. Keyed by the params, over clicks, wheel notches and drags on exposure: 32 of 59
+  were exact hits, a click back on a value already clicked among them, and every commit after a click
+  was one. After a drag, the commit's run still recomputed the preview from tone equalizer down
+  (17 of 36 commits); the next bullet is why, and the fix.
+- **A step that changes the focused piece's `dsc_out` recommits the pieces below it from history**,
+  as `synch_top` would. `commit_params()` writes runtime fields of `dsc_out` (exposure scales
+  `processed_maximum`), and each module below derives its own `dsc_out` from them in its own
+  `commit_params()`, which `dt_dev_pixelpipe_propagate_formats()` does not replay: it re-threads
+  `dsc_in` and keeps `dsc_out`. Left as they were, the pieces below keyed every step on a contract
+  their commit does not have. Measured 2026-12-19 with a temporary print of each term of the global
+  hash in PREVIEW, over one exposure drag: between the last step and the commit, tone equalizer's
+  upstream hash, piece hash, blend hash and ROI were equal and its `dsc_out.processed_maximum` was
+  not, (2.98, 1.47, 1.71) during the drag and (16.09, 7.95, 9.24) after it, the value its `dsc_in`
+  already carried. The same staleness would feed a reader of those fields (denoiseprofile, demosaic
+  on CYGM) the wrong value at each step of a module above it (temperature, highlights); that case
+  is read from the code, not measured. With the recommit, every commit after an exposure drag is an
+  exact hit on both pipes. Its price is the commit of every piece below, at each step that changes
+  `dsc_out`: 123 ms per resync on average over 57 resyncs of one drag, 76 ms of it colorout
+  rebuilding its conversion. Colorout keeps its conversion when a commit asks for the same one (see
+  `doc/colorprofiles.md`), after which a resync took 46.5 ms on average over 69 (largest: tone
+  equalizer 11.5 ms, colorzones disabled 10.5 ms, tonecurve disabled 7.7 ms, colorout 3.8 ms). A
+  step that leaves `dsc_out` alone, a colour balance slider or a curve, recommits nothing below.
+- **Order is kept.** The settling edit lands before anything that changes the history after it: any
+  other `dt_dev_add_history_item()`, `dt_dev_undo_start_record()` (every other history change),
+  `dt_dev_history_flush_pending_commits()`, undo and redo (`gui/actions/edit.c`), and the focus moving
+  to another module (`dt_iop_request_focus()`), since the slot is rendered for the focused module
+  only.
+- **The release is caught by an emission hook** on `button-release-event`, because a slider or a
+  curve ends its drag by stopping the event. The hook runs before the widget's handler, so the
+  commit runs from an idle; a step that handler takes, a slider committing its value on release,
+  also commits from an idle and not 0.5 s later. A drag held still sends no event: when the 0.5 s
+  run out, the button is read from the pointer device (`gdk_device_get_state()`), and while one is
+  down the edit waits 0.5 s more. That also commits a drag whose release went to another
+  application.
+- **What a commit does besides the history is done at each step where it must be:** the module's
+  `commit_proxy()`, so that `dev->proxy` follows the GUI, and, after a pause
+  (`_request_is_switch()`), `SWITCHED` and the killswitch, as that step's commit would have raised.
+  The thumbnail gate in `dt_dev_darkroom_pipeline()` skips a render made while the slot is held for
+  the focused module.
 
 ## Drawn-mask drags render from the transient slot; history is written once, on release
 

@@ -977,15 +977,18 @@ void dt_dev_darkroom_pipeline(dt_develop_t *dev)
          * pipe has just written with clipping marks or a soft-proofed render.
          * Skipped, the thumbnail keeps the preview pipe's.
          *
-         * Nor a render the history has moved past while it ran, which a
-         * slider drag produces at every step: the thumbnail would be written
-         * at each of them, and the last one may still not be the final state.
+         * Nor a render of a state the history does not hold: one the history
+         * has moved past while it ran, or one from the transient slot, which a
+         * slider or curve gesture publishes at every step. The thumbnail would
+         * be written at each of them, and the last one may still not be the
+         * final state.
          *
          * This resamples non-linear uint8 at the end of the pipeline and is
          * therefore a low-quality resampling path.
          */
         if(!dt_dev_pixelpipe_get_realtime(pipe)
            && dt_dev_pixelpipe_is_pipeline_valid(pipe)
+           && !dt_dev_transient_params_active(dev, dev->gui_module)
            && has_preview_size
            && !requested_mask_preview
            && !requested_overlay
@@ -2004,6 +2007,10 @@ void dt_dev_signal_modules_moved(dt_develop_t *dev)
 
 void dt_dev_undo_start_record(dt_develop_t *dev)
 {
+  // A slider or curve edit still settling is older than the change recorded now: it lands first,
+  // or undoing this change would undo the edit before it.
+  dt_dev_history_settle_pending_edit(dev);
+
   const dt_view_t *cv = dt_view_manager_get_current_view(dt_view_manager_get_global());
 
   /* record current history state : before change (needed for undo) */
