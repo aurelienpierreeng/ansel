@@ -1,6 +1,7 @@
 /*
     This file is part of the Ansel project.
     Copyright (C) 2026 Aurélien PIERRE.
+    Copyright (C) 2026 Guillaume Stutin.
 
     Ansel is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -349,7 +350,7 @@ static void _publish_backend_progress(drawlayer_paint_backend_ctx_t *ctx, gboole
    * knowing: the hash the COMMIT chains from is now the previous commit's rather than the last
    * heartbeat's, which makes the committed value deterministic instead of a function of how many
    * heartbeats happened to fire. */
-  dt_dev_transient_params_set(self, params, self->params_size, NULL, 0);
+  dt_dev_transient_params_set(self, params, self->params_size, NULL, 0, TRUE);
   dt_dev_pixelpipe_or_changed(dev->pipe, DT_DEV_PIPE_TOP_CHANGED);
   dt_control_queue_redraw_center();
 

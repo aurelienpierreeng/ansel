@@ -1274,6 +1274,9 @@ void dt_iop_request_focus(dt_iop_module_t *module)
 
   if(dt_gui_widgets_suppressed() || (out_focus_module == module)) return;
 
+  // The transient slot is rendered for the focused module only: an edit still settling there
+  // (dt_dev_add_history_item()) lands now, or the image would show its history until it does.
+  dt_dev_history_settle_pending_edit(dev);
   dev->gui_module = module;
 
   /* lets lose the focus of previous focus module*/
