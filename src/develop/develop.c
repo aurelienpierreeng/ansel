@@ -659,7 +659,7 @@ static void _publish_scope_backbufs(dt_develop_t *dev)
     // The scopes read width x height x bpp bytes out of it.
     if(found
        && dt_pixel_cache_entry_get_size(entry)
-              >= (size_t)piece->roi_out.width * (size_t)piece->roi_out.height * (size_t)piece->dsc_out.bpp)
+              >= (size_t)piece->roi_out.width * (size_t)piece->roi_out.height * piece->dsc_out.bpp)
     {
       dt_dev_backbuf_take_keepalive(backbufs[i], entry);
       dt_dev_set_backbuf(backbufs[i], piece->roi_out.width, piece->roi_out.height, piece->dsc_out.bpp,

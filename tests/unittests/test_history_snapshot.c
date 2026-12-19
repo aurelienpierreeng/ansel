@@ -1,6 +1,7 @@
 /*
     This file is part of Ansel,
     Copyright (C) 2026 Aurélien PIERRE.
+    Copyright (C) 2026 Guillaume Stutin.
 
     Ansel is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -290,14 +291,14 @@ static void _transient_params_serial_advances_with_every_publication(void **stat
   uint64_t second = 0u;
   uint64_t repeat = 0u;
 
-  dt_dev_transient_params_set(&module, &params, sizeof(params), NULL, 0);
+  dt_dev_transient_params_set(&module, &params, sizeof(params), NULL, 0, TRUE);
   assert_true(dt_dev_transient_params_get(&f->dev, &module, &out, sizeof(out), NULL, 0, NULL, &first));
   assert_int_equal(out, 0x1111u);
   assert_true(first != 0u);
 
   /* A second publication of DIFFERENT params must not collide with the first. */
   params = 0x2222u;
-  dt_dev_transient_params_set(&module, &params, sizeof(params), NULL, 0);
+  dt_dev_transient_params_set(&module, &params, sizeof(params), NULL, 0, TRUE);
   assert_true(dt_dev_transient_params_get(&f->dev, &module, &out, sizeof(out), NULL, 0, NULL, &second));
   assert_int_equal(out, 0x2222u);
   assert_true(second != first);
@@ -305,9 +306,18 @@ static void _transient_params_serial_advances_with_every_publication(void **stat
   /* And a publication of the SAME bytes must still advance it. A realtime stroke can repaint
    * an identical blob -- what makes the frame new is the canvas the module reads, not the
    * params -- so a serial that only moved on a byte change would drop those frames. */
-  dt_dev_transient_params_set(&module, &params, sizeof(params), NULL, 0);
+  dt_dev_transient_params_set(&module, &params, sizeof(params), NULL, 0, TRUE);
   assert_true(dt_dev_transient_params_get(&f->dev, &module, &out, sizeof(out), NULL, 0, NULL, &repeat));
   assert_true(repeat != second);
+
+  /* A publication that is not keyed by serial carries none: the render is keyed by its params, as
+   * their commit would be, so a gesture's steps and its commit share a cache identity. */
+  params = 0x3333u;
+  dt_dev_transient_params_set(&module, &params, sizeof(params), NULL, 0, FALSE);
+  uint64_t unkeyed = 12345u;
+  assert_true(dt_dev_transient_params_get(&f->dev, &module, &out, sizeof(out), NULL, 0, NULL, &unkeyed));
+  assert_int_equal(out, 0x3333u);
+  assert_int_equal(unkeyed, 0u);
 
   /* A module that published nothing gets no serial and no params. */
   dt_iop_module_t other = { 0 };
