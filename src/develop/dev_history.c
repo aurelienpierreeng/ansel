@@ -76,6 +76,7 @@
 #include "develop/imageop.h"
 #include "develop/pixelpipe_hb.h"
 #include "develop/masks.h"
+#include "develop/masks/masks_history.h"
 #include "develop/supervisor.h"
 #include "develop/gui_throttle.h"
 #include "develop/geometry/geometry.h"
@@ -168,6 +169,18 @@ dt_dev_history_item_t *dt_dev_history_get_last_item_by_module(GList *history_lis
     }
   }
   return hist_mod;
+}
+
+GList *dt_dev_history_get_forms_at(GList *history_list, int history_end)
+{
+  GList *last = g_list_nth(history_list, history_end - 1);
+  if(IS_NULL_PTR(last) && history_end > 0) last = g_list_last(history_list);
+  for(GList *history = last; history; history = g_list_previous(history))
+  {
+    const dt_dev_history_item_t *hist = (const dt_dev_history_item_t *)history->data;
+    if(!IS_NULL_PTR(hist->forms)) return hist->forms;
+  }
+  return NULL;
 }
 
 gboolean dt_dev_history_item_update_from_params(dt_develop_t *dev, dt_dev_history_item_t *hist, dt_iop_module_t *module,
@@ -1020,27 +1033,7 @@ uint64_t dt_dev_history_compute_hash(dt_develop_t *dev) REQUIRES_SHARED(dev->his
  * snapshot does not hold. */
 static gboolean _forms_unchanged(dt_develop_t *dev) REQUIRES_SHARED(dev->history_mutex)
 {
-  // the last snapshot of the forms below the history end
-  GList *recorded_forms = NULL;
-  const int history_end = dt_dev_get_history_end_ext(dev);
-  int position = 0;
-  for(GList *item = dev->history; item && position < history_end; item = g_list_next(item), position++)
-  {
-    const dt_dev_history_item_t *hist = (const dt_dev_history_item_t *)item->data;
-    if(!IS_NULL_PTR(hist->forms)) recorded_forms = hist->forms;
-  }
-
-  // the same forms, in the same order
-  dt_pthread_rwlock_rdlock(&dev->masks_mutex);
-  GList *current_forms = dev->forms;
-  while(current_forms && recorded_forms && current_forms->data == recorded_forms->data)
-  {
-    current_forms = g_list_next(current_forms);
-    recorded_forms = g_list_next(recorded_forms);
-  }
-  const gboolean unchanged = IS_NULL_PTR(current_forms) && IS_NULL_PTR(recorded_forms);
-  dt_pthread_rwlock_unlock(&dev->masks_mutex);
-  return unchanged;
+  return dt_masks_current_forms_are(dev, dt_dev_history_get_forms_at(dev->history, dt_dev_get_history_end_ext(dev)));
 }
 
 gboolean dt_dev_history_can_defer_commit(dt_develop_t *dev, dt_iop_module_t *module)
