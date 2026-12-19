@@ -252,6 +252,112 @@ pump the main loop, then compare the scrolled window's vadjustment `page_size` a
 A scrollbar that appears for a couple of pixels looks like a content-height miscount and is
 usually a frame the request forgot.
 
+## A list sized to its content measures once per batch of rows, not once per row
+
+*Written 2026-12-18, on top of `e5bb4969fd`.* A `GtkTreeModel` emits one `row-inserted`,
+`row-deleted` or `row-changed` per row it touches, and measuring the list walks every visible row
+(`_treeview_visible_height()`, `gtk_tree_view_get_background_area()` per row). Measuring in each
+handler would cost N² row measures to refill a list of N rows, and the darkroom refills the history
+list at each history commit, folded or not, which is each step of a slider drag.
+
+So the model and buffer handlers of `dt_ui_scroll_wrap()` queue one measure,
+`_widget_auto_queue_update()`, in an idle at `G_PRIORITY_HIGH_IDLE`. It runs after the last row of
+the batch and before GTK's own resize pass (`G_PRIORITY_HIGH_IDLE + 10`), so the size it requests is
+laid out in the same frame. Realize, the drag handle and `dt_ui_scroll_wrap_reserve_trailing_row()`
+measure at once. A caller that reads the list's height right after changing the model sees the
+previous one; none of the 27 callers of `dt_ui_scroll_wrap()` does (their files read no size
+request or preferred height of a wrapped list).
+
+Measured on the Linux machine on 2026-12-17, on `361784a8de` with a first implementation of this,
+a 10 s drag over a 45-item history: the GUI thread was frozen 6.3 s with a measure per row and
+2.5 s with one per batch, with 21 stalls over 100 ms against 0 or 1, the worst 190 ms against
+110 ms. The expanded history list was identical to the pixel either way, with a row added and on an
+image whose list grows by one row.
+
+## A scope is binned by a background job, and painted by the GUI thread
+
+*Written 2026-12-18, on top of `bc91d72704`.* Binning a preview for the waveform held the GUI thread
+15 ms at the median and up to 32 ms, at each new preview of a slider drag
+([`slider-drag-stalls.md`](slider-drag-stalls.md), item 3). So `libs/histogram.c` bins, smooths and
+rasterises its scope in a control job (`DT_JOB_QUEUE_USER_FG`), and the GUI thread only paints the
+result into the widget's surface.
+
+- **The darkroom worker publishes what the scope reads.** The raw, output and display scopes bin
+  the output of `initialscale`, the output of `colorout` and the input of `gamma`, in the preview
+  pipe. The worker publishes the three into `dev->raw_histogram`, `output_histogram` and
+  `display_histogram` at the end of each preview pass that published its backbuffer, still under
+  the preview's `busy_mutex` and before the main pipe runs (`_publish_scope_backbufs()`,
+  `develop/develop.c`). It takes hash and geometry from the pieces the pass has just run, and
+  gives the stage's cacheline, at refcount 0 once written, to the backbuffer's keepalive.
+  `DT_SIGNAL_DEVELOP_PREVIEW_PIPE_FINISHED` then starts the scope, directly rather than from an idle.
+  Nothing on the GUI thread reads the live pipe for it: published there on `DT_SIGNAL_CACHELINE_READY`,
+  the stage was read back from a pipe the worker may already be resyncing for the next state.
+- **A stage that is not in RAM is unpublished**, for a pass served whole from the cache after the
+  stage was evicted. `_trigger_recompute()` then asks the pipe for it through
+  `dt_dev_pixelpipe_cache_peek_gui()`: the pass that computes it is followed by one that publishes it.
+- **The job reads only what it was given.** `_trigger_recompute()` copies, on the GUI thread, into a
+  `dt_lib_histogram_scope_job_t`: the stage's cacheline and geometry, the stage's orientation, the
+  display profile, the picker areas of the restricted scope in pixels of the oriented buffer, and the
+  stage's name (`d->op` may point into the config, whose value a `dt_conf_set_string()` frees). The
+  geometry is one `dt_dev_backbuf_snapshot()`, and the cacheline is retained by the hash of that
+  same publication with `dt_dev_pixelpipe_cache_ref_host_entry_by_hash()`: the keepalive covers a
+  read on the GUI thread, but a newer publication drops it while the job runs. The job releases it
+  once binned. The profile needs no reference: the display profile is memoised, and retired rather
+  than freed when the display changes ([`colorprofiles.md`](colorprofiles.md)). The vectorscope,
+  the one scope that converts colours, is never shown on the raw stage, so it needs no other profile.
+- **One job at a time, the latest state.** A request made while a job runs only sets
+  `scope_job_again`. When the job is done, the request is made again from the state of that moment,
+  so a drag bins its latest preview, not each in turn.
+- **The result is painted at `G_PRIORITY_HIGH_IDLE`**, before GTK's redraw, by `_scope_job_done()`.
+  A result for an older preview is painted, since the widget would otherwise keep an even older
+  one; a result drawn for another scope, size or zoom is dropped. The widget keeps the previous
+  surface until then.
+- **`d->cache` is what was asked, not what is drawn**, so the same request is not made twice while
+  a job runs, and an unpublished stage is asked of the pipe once per state rather than at every
+  preview pass that cannot keep it.
+- **At quit**, the job's params destructor frees the result instead of posting it once the control
+  has stopped. A result posted earlier is painted in `dt_gui_closing_wait()`'s loop, or in the drain
+  of the main context that `dt_cleanup()` does after joining the workers and before
+  `dt_lib_cleanup()` frees the module.
+
+Measured on Windows on 2026-12-18, on top of `bc91d72704`, in a user's own session on a real
+display: the same image with the waveform shown, a 10 s slider drag, `-d perf`, the same copied
+configuration and library for both builds.
+
+| | before | after |
+|---|---|---|
+| preview renders, open to quit | 63 | 42 |
+| scopes made, open to quit | 55 | 33 |
+| GUI thread, per scope | 14 ms median, 28 ms p90, 40 ms max | under 1 ms each (`0,000` printed) |
+| background job, per scope | — | 16–19 ms, 17 ms median |
+| job done → painted | — | 6 ms median, 63 ms max |
+
+The job takes a little longer than the same binning did on the GUI thread, since it shares the
+cores with the pipe; it no longer holds the GUI thread. The delay before painting is the GUI thread
+finishing whatever it was doing when the result arrived.
+
+Those two runs still published the stages from the GUI thread. With probes on that path, the same
+gesture on the same day: of 30 preview passes, 26 brought a new state, and 3 of those got no scope.
+Twice the idle that started the scope ran 313 and 441 ms after the cacheline was ready, by when the
+worker's next resync had moved the stage's hash. Once the GUI thread published the stage 50 ms into
+the next resync, while the worker replanned the pipe it reads, and the publication failed, which
+unpublished the stage; whether the lookup or the size check refused it was not probed.
+
+Published by the worker, with probes on the publication and on each job, the same gesture again: of
+42 preview passes, 34 completed and published; the other 8 were abandoned by the next step of the
+drag before their end, and the preview shows none of them either. 33 of the 34 publications got
+their scope. The one left was a pass served whole from the cache in 1 ms, whose `colorout` output
+and `gamma` input were no longer in RAM, since the drag had rekeyed them: it unpublished both, and
+the next state replaced it 1.07 s later. From the end of a preview pass to its scope painted:
+
+| | median | p90 | max |
+|---|---|---|---|
+| published by the GUI thread, binned by the job | 124 ms | 257 ms | 330 ms |
+| published by the worker | 65 ms | 83 ms | 108 ms |
+
+Of those 65 ms, 5 go to the GUI thread handling `PREVIEW_PIPE_FINISHED`, 15 to the job, and 41 to
+the GUI thread getting to the `G_PRIORITY_HIGH_IDLE` source that paints it.
+
 ## A conf key with a default is never unset, so a STATIC area's default is its height
 
 *Found `96a9bd1299`, 2026-10-18.*

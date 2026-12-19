@@ -1646,6 +1646,7 @@ void gui_init(struct dt_iop_module_t *self)
   // graph
   c->area = GTK_DRAWING_AREA(gtk_drawing_area_new());
   gtk_widget_set_hexpand(GTK_WIDGET(c->area), TRUE);
+  g_object_set_data(G_OBJECT(c->area), DT_DEV_HISTORY_GESTURE_WIDGET, GINT_TO_POINTER(TRUE)); // drags commit once settled
   gtk_box_pack_start(GTK_BOX(self->gui->widget),
                      dt_ui_resizable_drawing_area(GTK_WIDGET(c->area),
                                                   "plugins/darkroom/atrous/graphheight", 280, 100),

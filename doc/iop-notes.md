@@ -281,9 +281,9 @@ its parent group doesn't — `dt_masks_get_from_id_ext(pipe->forms, mask_id)` re
 `grp == NULL` group lookup is a silent no-op by design, not a logged failure).
 
 Fixed by re-deriving `frozen->forms` inside the `history_override` block with the same accumulation
-rule `dt_dev_pop_history_items_ext()` uses elsewhere: walk the (just-spliced) `frozen->history` up to
-`history_end_override`, keep the last non-`NULL` `hist->forms`, and call
-`dt_masks_replace_current_forms(frozen, forms)` before `dt_dev_set_history_end_ext()`. `hist->forms`
+rule `dt_dev_pop_history_items_ext()` uses elsewhere: `dt_dev_history_get_forms_at()` finds the last
+non-`NULL` `hist->forms` of the (just-spliced) `frozen->history` below `history_end_override`, and
+`dt_masks_replace_current_forms()` installs it before `dt_dev_set_history_end_ext()`. `hist->forms`
 is already a per-commit snapshot (refcounted, shared by reference — see "Forms are refcounted, not
 deep-copied"), so this is a cheap re-point, not a copy. `duplicate.c`'s call site
 (`dt_dev_snapshot_capture(&d->preview, dev, imgid, NULL, NULL, -1)`) passes no override and never

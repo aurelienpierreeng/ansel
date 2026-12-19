@@ -578,12 +578,24 @@ gboolean _resync_pipe_with_history(dt_develop_t *dev, dt_dev_pixelpipe_t *pipe, 
   // Commit history to pipeline.
   // This can take 40-80 ms or much more with masks on weak hardware,
   // so user may have changed the history again during that lapse.
+  //
+  // Resync again only for a change that came with the killswitch: what is synced is dead, and
+  // rendering it would be wasted. A change that came without it (a params-only commit, a
+  // realtime or transient publish) is left for the next iteration, after this state has been
+  // rendered. Looping on those too would keep the pipe from ever starting while a slider is
+  // dragged: a commit lands during every resync, so the loop would never run out of work.
+  //
+  // The killswitch is lowered before each pass, so the one tested after it was raised during
+  // it. One raised between the lowering and dt_dev_pixelpipe_change()'s exchange of the flags
+  // has its flag consumed by that very pass: the loop then runs once more for nothing, or
+  // exits on the cleared flags, which is harmless either way.
   gboolean pipe_resynced = FALSE;
-  while(dt_dev_pixelpipe_get_changed(pipe) != DT_DEV_PIPE_UNCHANGED)
+  do
   {
+    dt_atomic_set_int(&pipe->shutdown, FALSE);
     dt_dev_pixelpipe_change(pipe);
     pipe_resynced = TRUE;
-  }
+  } while(dt_dev_pixelpipe_get_changed(pipe) != DT_DEV_PIPE_UNCHANGED && dt_atomic_get_int(&pipe->shutdown));
 
   // Plan the ROI for this run and finalize the cumulative global hash now, while the pipe is
   // settled and not yet publishing pixels. dt_dev_pixelpipe_process() recomputes both at its
@@ -600,6 +612,68 @@ gboolean _resync_pipe_with_history(dt_develop_t *dev, dt_dev_pixelpipe_t *pipe, 
   dt_pthread_mutex_unlock(&pipe->busy_mutex);
 
   return pipe_resynced;
+}
+
+
+/**
+ * @brief Publish the three stages of the preview the scopes read, from the preview pass just run.
+ *
+ * @details
+ * The raw, output and display scopes bin the output of initialscale, the output of colorout and
+ * the input of gamma, out of the preview pipe. This runs on the darkroom worker at the end of a
+ * preview pass, under the pipe's busy_mutex, before the main pipe runs: the hash and geometry of
+ * these pieces are those the pass has just rendered, and only this thread changes them, at the
+ * next resync. The stage's cacheline, an intermediate output at refcount 0 once written, is
+ * retained here and given to the backbuffer's keepalive, so nothing evicts or rekeys it before a
+ * scope reads it.
+ *
+ * The GUI thread cannot do this on DT_SIGNAL_CACHELINE_READY: it reads the live pipe after the
+ * fact, and once the worker has started the next resync the hash no longer matches or the
+ * geometry is mid-replan, so that preview gets no scope -- 3 of the 26 new previews of a slider
+ * drag when it did (doc/gtk-patterns.md).
+ *
+ * A stage not in RAM -- a pass served whole from the cache after the stage was evicted, a piece
+ * bypassing the cache -- is unpublished rather than left showing an older state, and the scope
+ * asks the pipe for it. Nothing else publishes these backbuffers: the view releases them on leave,
+ * once this thread has returned.
+ */
+static void _publish_scope_backbufs(dt_develop_t *dev)
+{
+  dt_dev_pixelpipe_t *const pipe = dev->preview_pipe;
+  const char *const ops[] = { "initialscale", "colorout", "gamma" };
+  dt_backbuf_t *const backbufs[] = { &dev->raw_histogram, &dev->output_histogram, &dev->display_histogram };
+
+  // For each stage: its piece in the preview graph -- for the display scope, the one before gamma,
+  // whose output gamma only encodes -- and the cacheline that piece holds in RAM.
+  for(size_t i = 0; i < G_N_ELEMENTS(ops); i++)
+  {
+    const dt_dev_pixelpipe_iop_t *piece
+        = dt_dev_pixelpipe_get_module_piece(pipe, dt_iop_get_module_by_op_priority(dev->iop, ops[i], 0));
+    if(!IS_NULL_PTR(piece) && backbufs[i] == &dev->display_histogram)
+      piece = dt_dev_pixelpipe_get_prev_enabled_piece(pipe, piece);
+
+    dt_pixel_cache_entry_t *entry = NULL;
+    const gboolean found = !IS_NULL_PTR(piece)
+                           && dt_dev_pixelpipe_cache_ref_host_entry_by_hash(piece->global_hash, NULL, &entry);
+
+    // The scopes read width x height x bpp bytes out of it.
+    if(found
+       && dt_pixel_cache_entry_get_size(entry)
+              >= (size_t)piece->roi_out.width * (size_t)piece->roi_out.height * piece->dsc_out.bpp)
+    {
+      dt_dev_backbuf_take_keepalive(backbufs[i], entry);
+      dt_dev_set_backbuf(backbufs[i], piece->roi_out.width, piece->roi_out.height, piece->dsc_out.bpp,
+                         piece->global_hash, DT_PIXELPIPE_CACHE_HASH_INVALID);
+    }
+    else
+    {
+      dt_dev_backbuf_release_keepalive(backbufs[i]);
+      dt_dev_set_backbuf(backbufs[i], 0, 0, 0, DT_PIXELPIPE_CACHE_HASH_INVALID, DT_PIXELPIPE_CACHE_HASH_INVALID);
+    }
+
+    // The backbuffer holds its own reference now.
+    if(found) dt_dev_pixelpipe_cache_unref_entry(entry);
+  }
 }
 
 
@@ -688,7 +762,9 @@ void dt_dev_darkroom_pipeline(dt_develop_t *dev)
       // carries the hash already announced to GUI consumers. A change that lands after this point
       // raises the killswitch together with its changed flag (`_change_pipe()`, and
       // dt_dev_roi_request_publish() does the same on a payload change), so the run below aborts
-      // and the next loop iteration resyncs, re-advertises and reprocesses the new state. We must
+      // and the next loop iteration resyncs, re-advertises and reprocesses the new state. A
+      // params-only commit (dt_dev_history_commit_item_now()) raises the flag alone: the run
+      // finishes, is shown, and the next iteration renders the new state. We must
       // NOT skip on a set changed flag here: every darkroom configure-event flags the preview pipe
       // ZOOMED, so on an image switch (which re-lays-out the view) skipping would starve the
       // preview and leave navigation/scopes blank.
@@ -859,6 +935,9 @@ void dt_dev_darkroom_pipeline(dt_develop_t *dev)
         dt_dev_pixelpipe_or_changed(pipe, DT_DEV_PIPE_CACHE_REQUEST);
       }
 
+      // Before the main pipe runs, and before PREVIEW_PIPE_FINISHED tells the scopes to read them.
+      if(published_backbuffer && pipe == dev->preview_pipe) _publish_scope_backbufs(dev);
+
       pipe->processing = 0;
       dt_pthread_mutex_unlock(&pipe->busy_mutex);
 
@@ -898,10 +977,18 @@ void dt_dev_darkroom_pipeline(dt_develop_t *dev)
          * pipe has just written with clipping marks or a soft-proofed render.
          * Skipped, the thumbnail keeps the preview pipe's.
          *
+         * Nor a render of a state the history does not hold: one the history
+         * has moved past while it ran, or one from the transient slot, which a
+         * slider or curve gesture publishes at every step. The thumbnail would
+         * be written at each of them, and the last one may still not be the
+         * final state.
+         *
          * This resamples non-linear uint8 at the end of the pipeline and is
          * therefore a low-quality resampling path.
          */
         if(!dt_dev_pixelpipe_get_realtime(pipe)
+           && dt_dev_pixelpipe_is_pipeline_valid(pipe)
+           && !dt_dev_transient_params_active(dev, dev->gui_module)
            && has_preview_size
            && !requested_mask_preview
            && !requested_overlay
@@ -1920,6 +2007,10 @@ void dt_dev_signal_modules_moved(dt_develop_t *dev)
 
 void dt_dev_undo_start_record(dt_develop_t *dev)
 {
+  // A slider or curve edit still settling is older than the change recorded now: it lands first,
+  // or undoing this change would undo the edit before it.
+  dt_dev_history_settle_pending_edit(dev);
+
   const dt_view_t *cv = dt_view_manager_get_current_view(dt_view_manager_get_global());
 
   /* record current history state : before change (needed for undo) */

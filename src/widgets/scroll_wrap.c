@@ -362,6 +362,28 @@ static void _widget_auto_update(GtkWidget *widget)
   _resizable_scroll_apply(widget);
 }
 
+static gboolean _widget_auto_update_idle(gpointer user_data)
+{
+  GtkWidget *w = GTK_WIDGET(user_data);
+  // The state outlives its idle: _widget_auto_height_free() removes it.
+  dt_gui_widget_auto_height_t *state = g_object_get_data(G_OBJECT(w), DT_GUI_WIDGET_AUTO_HEIGHT_KEY);
+  state->update_idle = 0;
+  _resizable_scroll_apply(w);
+  return G_SOURCE_REMOVE;
+}
+
+/* A model emits one signal per row it touches. Measuring the list at each of them would walk every
+ * row once per row, and the darkroom refills the history list at each step of a slider drag: 60 ms
+ * and more of GUI thread with 45 rows. The measure is queued instead, once per batch, and runs
+ * after the last row. G_PRIORITY_HIGH_IDLE comes before GTK's own resize pass
+ * (G_PRIORITY_HIGH_IDLE + 10), so the size it requests is laid out in the same frame. */
+static void _widget_auto_queue_update(GtkWidget *w)
+{
+  dt_gui_widget_auto_height_t *state = g_object_get_data(G_OBJECT(w), DT_GUI_WIDGET_AUTO_HEIGHT_KEY);
+  if(IS_NULL_PTR(state) || state->update_idle) return;
+  state->update_idle = g_idle_add_full(G_PRIORITY_HIGH_IDLE, _widget_auto_update_idle, w, NULL);
+}
+
 static gboolean _resizable_scroll_draw(GtkWidget *w, cairo_t *cr, gpointer user_data)
 {
   _resizable_scroll_apply(w);
@@ -399,14 +421,14 @@ static void _widget_auto_model_row_inserted(GtkTreeModel *model, GtkTreePath *pa
   (void)model;
   (void)path;
   (void)iter;
-  _widget_auto_update(GTK_WIDGET(user_data));
+  _widget_auto_queue_update(GTK_WIDGET(user_data));
 }
 
 static void _widget_auto_model_row_deleted(GtkTreeModel *model, GtkTreePath *path, gpointer user_data)
 {
   (void)model;
   (void)path;
-  _widget_auto_update(GTK_WIDGET(user_data));
+  _widget_auto_queue_update(GTK_WIDGET(user_data));
 }
 
 static void _widget_auto_model_row_changed(GtkTreeModel *model, GtkTreePath *path, GtkTreeIter *iter,
@@ -415,7 +437,7 @@ static void _widget_auto_model_row_changed(GtkTreeModel *model, GtkTreePath *pat
   (void)model;
   (void)path;
   (void)iter;
-  _widget_auto_update(GTK_WIDGET(user_data));
+  _widget_auto_queue_update(GTK_WIDGET(user_data));
 }
 
 static void _widget_auto_model_rows_reordered(GtkTreeModel *model, GtkTreePath *path, GtkTreeIter *iter,
@@ -425,7 +447,7 @@ static void _widget_auto_model_rows_reordered(GtkTreeModel *model, GtkTreePath *
   (void)path;
   (void)iter;
   (void)new_order;
-  _widget_auto_update(GTK_WIDGET(user_data));
+  _widget_auto_queue_update(GTK_WIDGET(user_data));
 }
 
 static void _widget_auto_model_row_expanded(GtkTreeView *tree_view, GtkTreeIter *expanded_iter, GtkTreePath *path,
@@ -434,7 +456,7 @@ static void _widget_auto_model_row_expanded(GtkTreeView *tree_view, GtkTreeIter 
   (void)tree_view;
   (void)expanded_iter;
   (void)path;
-  _widget_auto_update(GTK_WIDGET(user_data));
+  _widget_auto_queue_update(GTK_WIDGET(user_data));
 }
 
 static void _widget_auto_model_row_collapsed(GtkTreeView *tree_view, GtkTreeIter *collapsed_iter, GtkTreePath *path,
@@ -445,13 +467,13 @@ static void _widget_auto_model_row_collapsed(GtkTreeView *tree_view, GtkTreeIter
   (void)path;
 
   // Recalculate tree view height after loading the data
-  _widget_auto_update(GTK_WIDGET(user_data));
+  _widget_auto_queue_update(GTK_WIDGET(user_data));
 }
 
 static void _widget_auto_text_buffer_changed(GtkTextBuffer *buffer, gpointer user_data)
 {
   (void)buffer;
-  _widget_auto_update(GTK_WIDGET(user_data));
+  _widget_auto_queue_update(GTK_WIDGET(user_data));
 }
 
 static void _widget_auto_connect_model(GtkWidget *treeview)
@@ -522,6 +544,7 @@ static void _widget_auto_height_free(gpointer data)
 {
   dt_gui_widget_auto_height_t *state = (dt_gui_widget_auto_height_t *)data;
   if(IS_NULL_PTR(state)) return;
+  if(state->update_idle) g_source_remove(state->update_idle);
   _widget_auto_disconnect_model(state, NULL);
   _widget_auto_disconnect_buffer(state);
   g_free(state->config_str);

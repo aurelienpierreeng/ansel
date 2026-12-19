@@ -58,7 +58,8 @@ return dt_atomic_get_int(&abandoned);
 ```
 
 **The latch is required.** The killswitch can drop again before the loop ends: the darkroom
-resets it when the pipe starts a new run (`develop/develop.c:731`), and the thumbnail fetcher
+resets it before each resync pass (`develop/develop.c:595`) and when the pipe starts a new run
+(`develop/develop.c:748`), and the thumbnail fetcher
 resets `shutdown_ext` as soon as a new request is queued (`views/view.c:712`). Without the latch,
 the rows skipped while it was up and the rows run after it dropped would make an output that is
 returned as success with holes in it.

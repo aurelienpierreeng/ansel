@@ -1408,10 +1408,12 @@ void _hash_raster_masks(gpointer key, gpointer value, uint64_t *hash)
 }
 
 
-void dt_iop_compute_blendop_hash(dt_iop_module_t *module, uint64_t hash, GList *masks)
+/* The blendop (mask) hash of `module` blending with `blend_params`, seeded with `hash`. */
+static uint64_t _iop_blendop_hash(const dt_iop_module_t *module, const dt_develop_blend_params_t *blend_params,
+                                  uint64_t hash, GList *masks)
 {
   // Blend params are always inited even when module doesn't support blending
-  hash = dt_hash(hash, (char *)module->blend_params, sizeof(dt_develop_blend_params_t));
+  hash = dt_hash(hash, (const char *)blend_params, sizeof(dt_develop_blend_params_t));
 
   if(module->flags() & IOP_FLAGS_SUPPORTS_BLENDING)
   {
@@ -1424,7 +1426,7 @@ void dt_iop_compute_blendop_hash(dt_iop_module_t *module, uint64_t hash, GList *
     // where dev->forms still holds the state being left).
     if(!IS_NULL_PTR(masks))
     {
-      dt_masks_form_t *grp = dt_masks_get_from_id_ext(masks, module->blend_params->mask_id);
+      dt_masks_form_t *grp = dt_masks_get_from_id_ext(masks, blend_params->mask_id);
       hash = dt_masks_group_get_hash_ext(hash, masks, grp);
     }
 
@@ -1458,26 +1460,23 @@ void dt_iop_compute_blendop_hash(dt_iop_module_t *module, uint64_t hash, GList *
     }
   }
 
-  module->blendop_hash = hash;
+  return hash;
 }
 
 
-void dt_iop_compute_module_hash(dt_iop_module_t *module, GList *masks)
+/* The full state hash of `module` holding `params` and `blend_params`: masks and blending
+ * included, parameters set at runtime not. The blendop part alone goes to `blendop_hash`.
+ *
+ * The params are the caller's, not `module->params`. That blob belongs to the GUI thread, which
+ * rewrites it at each step of a slider drag while the pipe commits from its history snapshot.
+ * Hashed from dt_iop_commit_params(), it would give the render of the committed params the
+ * identity of whatever the slider shows at that moment: a run that finishes while the slider
+ * moves would store the render of an older position under the key of a newer one, and every
+ * later lookup of that key -- preview, scopes, thumbnail -- would show the older image. */
+static uint64_t _iop_state_hash(const dt_iop_module_t *module, const void *params,
+                                const dt_develop_blend_params_t *blend_params, GList *masks,
+                                uint64_t *blendop_hash)
 {
-  // Uniform way of getting the full state hash of user-defined parameters,
-  // including masks and blending.
-  //
-  // WARNING: doesn't take into account parameters dynamically set at runtime. It hashes
-  // `module->params`, NOT whatever params `dt_iop_commit_params()` was handed -- so a caller
-  // committing a transient blob gets a piece that PROCESSES the new params while keeping the
-  // identity of the old ones, and `dt_dev_pixelpipe_process()` then exact-hits the cache and
-  // republishes the previous frame. A realtime stroke rendered only after the brush was
-  // lifted, and nothing logged a thing: 122 heartbeats, 122 resyncs, 122 instant returns.
-  // Callers that commit params other than `module->params` must advance the piece identity
-  // themselves -- see `_sync_focused_in_place()` (develop/dev_pixelpipe.c), which folds the
-  // transient serial into `piece->hash`. Do not "fix" this by writing `module->params` from a
-  // worker thread: that blob belongs to the GUI thread.
-
   /* NOT module->instance. That is a runtime identity -- the family id dt_dev_module_duplicate()
    * matches on -- handed out by a counter on the dev that is never reset, so every darkroom
    * entry, which reloads the modules into the same dev, numbers them anew. Folding it here rekeyed
@@ -1490,14 +1489,17 @@ void dt_iop_compute_module_hash(dt_iop_module_t *module, GList *masks)
   hash = dt_hash(hash, (char *)&module->iop_order, sizeof(int));
 
   // Compute stand-alone blendop hash (mask hash) from the above
-  // save to module->blendop_hash
-  dt_iop_compute_blendop_hash(module, hash, masks);
+  *blendop_hash = _iop_blendop_hash(module, blend_params, hash, masks);
 
   // Finish our module-wide (output) hash
-  hash = dt_hash(hash, (char *)module->params, module->params_size);
-  hash = dt_hash(hash, (char *)&module->blendop_hash, sizeof(uint64_t));
+  hash = dt_hash(hash, (const char *)params, module->params_size);
+  return dt_hash(hash, (const char *)blendop_hash, sizeof(uint64_t));
+}
 
-  module->hash = hash;
+
+void dt_iop_compute_module_hash(dt_iop_module_t *module, GList *masks)
+{
+  module->hash = _iop_state_hash(module, module->params, module->blend_params, masks, &module->blendop_hash);
 }
 
 /**
@@ -1627,18 +1629,13 @@ void dt_iop_commit_params(dt_iop_module_t *module, dt_iop_params_t *params,
   piece->process_cl_ready &= dt_conf_get_bool(string);
   dt_free(string);
 
-  //uint64_t old_hash = module->hash;
-
   // 2. Update the internal hash
   // We need to update the blendop params dynamically, because drawn masks (forms)
   // belong to pipeline not to modules user params, and raster masks travel through the pipe.
-  // So, module's blendops depend on the current and whole state of dev->forms if they use them
-  dt_iop_compute_module_hash(module, module->dev->forms);
-
-  uint64_t hash = module->hash;
-
-  //if(old_hash != hash)
-  //  fprintf(stdout, "WARNING: hash changed at history -> pipeline commit time for %s\n", module->op);
+  // So, module's blendops depend on the current and whole state of dev->forms if they use them.
+  // Hashed from the params committed here, not from module->params: see _iop_state_hash().
+  uint64_t blendop_hash = DT_PIXELPIPE_CACHE_HASH_INVALID;
+  uint64_t hash = _iop_state_hash(module, params, blendop_params, module->dev->forms, &blendop_hash);
 
   /* Some modules seal part of their effective runtime contract only in commit_params(),
    * after reading GUI-only state, pipe mode, or other non-history inputs. Those modules
@@ -1650,7 +1647,8 @@ void dt_iop_commit_params(dt_iop_module_t *module, dt_iop_params_t *params,
   }
 
   piece->global_hash = piece->hash = hash;
-  piece->global_mask_hash = piece->blendop_hash = module->blendop_hash;
+  piece->blendop_hash = blendop_hash;
+  piece->global_mask_hash = blendop_hash;
 
   /* The upstream chain is a property of the whole plan, not of this commit: only
    * dt_pixelpipe_get_global_hash() can know it, and it runs right after every commit path.

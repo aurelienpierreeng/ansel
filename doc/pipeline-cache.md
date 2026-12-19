@@ -298,7 +298,7 @@ static void _my_restart_cb(gpointer user_data) { /* re-run the fetch + the work 
 Reference consumers:
 
 - the **histogram** (`src/libs/histogram.c`) keeps several `dt_dev_pixelpipe_cache_wait_t` handles
-  (`scope_wait`, `picker_wait`, `module_wait`) and is the canonical example;
+  (`picker_wait`, `module_wait`) and is the canonical example;
 - the **color picker** state lives in `dt_develop_t.color_picker` with its own `input_wait` /
   `output_wait`.
 
@@ -509,7 +509,7 @@ The exact-hash match is a fragile *primary* signal, not a safe *only* signal. Th
 cache-wait manager (`dev_pixelpipe.c`) now serves a pending waiter on **either** an
 exact hash match **or** a producing-node match — which fixes every consumer that goes
 through the manager at once (color picker `input_wait`/`output_wait`, histogram
-`scope_wait`/`module_wait`/`picker_wait`, autoset `input_wait`):
+`module_wait`/`picker_wait`, autoset `input_wait`):
 
 - Every cacheline is stamped at publish with the identity of the node that produced
   it — `dt_pixel_cache_entry_t.producer_node_key`, a
@@ -638,9 +638,11 @@ but expected to arrive later."
 
 The node-key serve makes the drift *recover* rather than removing it. A backbuf waiter
 still relies on exact hash, and consumers that subscribe to `CACHELINE_READY` directly
-(the histogram's `initialscale`/`colorout` backbuf refresh triggers, toneequal,
-colorequal) still match their own captured hash and could adopt the same producer-node
-match if they prove fragile. The cleaner long-term fix removes the GUI-precomputed hash
+(the histogram's module-histogram refresh, toneequal, colorequal) still match their own
+captured hash and could adopt the same producer-node match if they prove fragile. The
+three stages the scopes read no longer go through it: the darkroom worker publishes them
+at the end of each preview pass ([`gtk-patterns.md`](gtk-patterns.md), "A scope is binned
+by a background job, and painted by the GUI thread"). The cleaner long-term fix removes the GUI-precomputed hash
 entirely: (a) have the worker report the actually-published hash for a given
 `CACHE_REQUEST` and match waiters on **request identity**; or (b) capture `H_gui` from
 the same synchronized graph state the worker will use, i.e. after the pending

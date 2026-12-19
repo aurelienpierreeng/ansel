@@ -72,6 +72,7 @@
 #include "develop/iop_profile.h"
 #include "common/opencl.h"
 #include "common/conf.h"
+#include "common/hash.h"
 #include "control/user_message.h"
 #include "develop/develop.h"
 #include "develop/imageop.h"
@@ -111,6 +112,9 @@ typedef struct dt_iop_colorout_data_t
    * profiles behind it are written down and enforced. NULL when the module is a nop
    * (a Lab output). */
   dt_colorspaces_conversion_t *conversion;
+  /* What `conversion` was built from: endpoints, intent, flags and the settings generation.
+   * A commit asking for the same keeps it rather than building it again. */
+  uint64_t conversion_request;
 } dt_iop_colorout_data_t;
 
 typedef struct dt_iop_colorout_global_data_t
@@ -422,11 +426,11 @@ void commit_params(struct dt_iop_module_t *self, dt_iop_params_t *p1, dt_dev_pix
   // we need to bypass the cache entirely in these modes.
   dt_iop_set_cache_bypass(self, (d->mode != DT_PROFILE_NORMAL));
 
-  /* Detach-then-free, and build through a local below: same discipline as colorin, for the
-   * same reason (issues #1212/#1216 -- a mid-commit clobber of the published field). */
-  dt_colorspaces_conversion_t *stale_conversion = d->conversion;
+  /* Detached for the whole commit, and published from a local below: same discipline as colorin,
+   * for the same reason (issues #1212/#1216 -- a mid-commit clobber of the published field). The
+   * detached one is freed, or kept when this commit asks for the same conversion. */
+  dt_colorspaces_conversion_t *previous_conversion = d->conversion;
   d->conversion = NULL;
-  dt_colorspaces_free_conversion(&stale_conversion);
   /* Cleared here rather than beside each prepare below, so that every path which returns
    * without building a conversion -- a Lab output -- leaves a hashed prefix that says so. */
   d->conversion_id = 0;
@@ -487,7 +491,11 @@ void commit_params(struct dt_iop_module_t *self, dt_iop_params_t *p1, dt_dev_pix
   // and the subsequent error messages
   d->type = out_type;
   if(out_type == DT_COLORSPACE_LAB)
+  {
+    dt_colorspaces_free_conversion(&previous_conversion);
+    d->conversion_request = 0;
     return;
+  }
 
   // Resolve the working profile currently carried by the pipe.
   if(!IS_NULL_PTR(work_profile))
@@ -566,9 +574,33 @@ void commit_params(struct dt_iop_module_t *self, dt_iop_params_t *p1, dt_dev_pix
   if(force_lcms2) flags |= DT_CONVERSION_FORCE_LCMS2;
   if(d->mode == DT_PROFILE_GAMUTCHECK) flags |= DT_CONVERSION_GAMUTCHECK;
 
-  dt_colorspaces_conversion_t *conversion
-      = dt_colorspaces_prepare_conversion(&source, &target, NULL,
-                                          softproofing ? &proof : NULL, out_intent, flags);
+  /* Building the conversion is the cost of this commit: about 76 ms of each resync of the
+   * darkroom's pipes on a display profile, measured from the -d params trace, paid at every step
+   * of a gesture on a module above that recommits this one. A commit asking for the conversion
+   * the previous one built keeps it. The settings generation stands for the display and proofing
+   * profiles' bytes, as in dt_colorspaces_conversion_identity(). An image's own output profile is
+   * never kept: it belongs to that one export. */
+  uint64_t request = dt_hash(5381, (const char *)&source.type, sizeof(source.type));
+  request = dt_hash(request, source.filename, strlen(source.filename));
+  request = dt_hash(request, (const char *)&target.type, sizeof(target.type));
+  request = dt_hash(request, target.filename, strlen(target.filename));
+  request = dt_hash(request, (const char *)&softproofing, sizeof(softproofing));
+  request = dt_hash(request, (const char *)&proof.type, sizeof(proof.type));
+  request = dt_hash(request, proof.filename, strlen(proof.filename));
+  request = dt_hash(request, (const char *)&out_intent, sizeof(out_intent));
+  request = dt_hash(request, (const char *)&flags, sizeof(flags));
+  request = dt_hash(request, (const char *)&settings.generation, sizeof(settings.generation));
+
+  const gboolean keep = !IS_NULL_PTR(previous_conversion) && IS_NULL_PTR(image_output)
+                        && request == d->conversion_request;
+  if(!keep) dt_colorspaces_free_conversion(&previous_conversion);
+  dt_colorspaces_conversion_t *conversion = previous_conversion;
+  if(!keep)
+  {
+    const dt_colorspaces_endpoint_t *proof_endpoint = softproofing ? &proof : NULL;
+    conversion = dt_colorspaces_prepare_conversion(&source, &target, NULL, proof_endpoint, out_intent, flags);
+  }
+  d->conversion_request = request;
 
   if(IS_NULL_PTR(conversion))
   {

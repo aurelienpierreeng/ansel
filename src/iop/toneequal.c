@@ -2988,6 +2988,8 @@ static gboolean area_motion_notify(GtkWidget *widget, GdkEventMotion *event, gpo
 
     // Get the desired correction on exposure channels
     g->area_dragging = set_new_params_interactive(cursor_exposure, offset, g->sigma * g->sigma / 2.0f, g, p);
+    // Shown at each step, committed once the drag settles (dt_dev_add_history_item())
+    if(g->area_dragging) dt_dev_add_history_item(self->dev, self, FALSE, TRUE);
   }
 
   g->area_x = (event->x - g->graph_left_space);
@@ -3510,6 +3512,7 @@ void gui_init(struct dt_iop_module_t *self)
 
   g->area = GTK_DRAWING_AREA(gtk_drawing_area_new());
   gtk_widget_set_hexpand(GTK_WIDGET(g->area), TRUE);
+  g_object_set_data(G_OBJECT(g->area), DT_DEV_HISTORY_GESTURE_WIDGET, GINT_TO_POINTER(TRUE)); // drags commit once settled
   gtk_box_pack_start(GTK_BOX(self->gui->widget),
                      dt_ui_resizable_drawing_area(GTK_WIDGET(g->area),
                                                   "plugins/darkroom/toneequal/graphheight", 280, 120),

@@ -76,8 +76,10 @@
 #include "develop/imageop.h"
 #include "develop/pixelpipe_hb.h"
 #include "develop/masks.h"
+#include "develop/masks/masks_history.h"
 #include "develop/supervisor.h"
 #include "develop/gui_throttle.h"
+#include "develop/geometry/geometry.h"
 #include "system/atomic.h"
 
 
@@ -167,6 +169,18 @@ dt_dev_history_item_t *dt_dev_history_get_last_item_by_module(GList *history_lis
     }
   }
   return hist_mod;
+}
+
+GList *dt_dev_history_get_forms_at(GList *history_list, int history_end)
+{
+  GList *last = g_list_nth(history_list, history_end - 1);
+  if(IS_NULL_PTR(last) && history_end > 0) last = g_list_last(history_list);
+  for(GList *history = last; history; history = g_list_previous(history))
+  {
+    const dt_dev_history_item_t *hist = (const dt_dev_history_item_t *)history->data;
+    if(!IS_NULL_PTR(hist->forms)) return hist->forms;
+  }
+  return NULL;
 }
 
 gboolean dt_dev_history_item_update_from_params(dt_develop_t *dev, dt_dev_history_item_t *hist, dt_iop_module_t *module,
@@ -1011,13 +1025,35 @@ uint64_t dt_dev_history_compute_hash(dt_develop_t *dev) REQUIRES_SHARED(dev->his
  * slider-drag input on the GTK main loop, and its headless timeout is zero -- the
  * engine entry it drains into is dt_dev_history_commit_item_now() below. */
 
+/* Whether the forms are those the history last recorded: an edit of them must abort the run in
+ * flight, since dt_dev_pixelpipe_process() reads the forms afresh at its entry while the pieces
+ * were keyed at the resync before it. The history records them in the last item that carries a
+ * snapshot. Comparing pointers is exact: a recorded form is shared by that snapshot, so
+ * dt_masks_cow_touch() clones it before any edit, and a form created since is a pointer the
+ * snapshot does not hold. */
+static gboolean _forms_unchanged(dt_develop_t *dev) REQUIRES_SHARED(dev->history_mutex)
+{
+  return dt_masks_current_forms_are(dev, dt_dev_history_get_forms_at(dev->history, dt_dev_get_history_end_ext(dev)));
+}
+
+gboolean dt_dev_history_can_defer_commit(dt_develop_t *dev, dt_iop_module_t *module)
+{
+  if(!dev->gui_attached || module != dev->gui_module || !module->enabled
+     || (module->operation_tags() & IOP_TAG_DISTORT) || dt_iop_module_has_raster_mask(module))
+    return FALSE;
+
+  dt_pthread_rwlock_rdlock(&dev->history_mutex);
+  const dt_dev_history_item_t *hist
+      = dt_dev_history_get_last_item_by_module(dev->history, module, dt_dev_get_history_end_ext(dev));
+  const gboolean deferrable = !IS_NULL_PTR(hist) && hist->enabled && _forms_unchanged(dev);
+  dt_pthread_rwlock_unlock(&dev->history_mutex);
+  return deferrable;
+}
+
 void dt_dev_history_commit_item_now(dt_develop_t *dev, dt_iop_module_t *module, gboolean enable,
                                     gboolean switched)
 {
   gboolean add_new_pipe_node = FALSE;
-
-  dt_atomic_set_int(&dev->pipe->shutdown, TRUE);
-  dt_atomic_set_int(&dev->preview_pipe->shutdown, TRUE);
 
   dt_dev_undo_start_record(dev);
   // Measures time actually spent blocked waiting for the lock (e.g. behind the
@@ -1030,6 +1066,8 @@ void dt_dev_history_commit_item_now(dt_develop_t *dev, dt_iop_module_t *module, 
     dt_print(DT_DEBUG_HISTORY,
              "[dt_dev_add_history_item_real] tid %lu (GUI thread) blocked %.2f ms acquiring history_mutex\n",
              (unsigned long)pthread_self(), _wrlock_wait_ms);
+
+  const gboolean forms_unchanged = _forms_unchanged(dev);
   add_new_pipe_node = dt_dev_add_history_item_ext(dev, module, enable, FALSE);
   dt_pthread_rwlock_unlock(&dev->history_mutex);
   dt_dev_undo_end_record(dev);
@@ -1084,7 +1122,24 @@ void dt_dev_history_commit_item_now(dt_develop_t *dev, dt_iop_module_t *module, 
   }
 
   const gboolean has_raster = module && dt_iop_module_has_raster_mask(module);
-  if(!IS_NULL_PTR(module) && !(has_forms || has_raster) && !add_new_pipe_node)
+
+  // A module's params and nothing else, which each step of a slider drag commits several times a
+  // second: the flags of the two branches below, without the killswitch _change_pipe() raises with
+  // them. The runs in flight finish and are shown, and the next ones render the change; killed at
+  // each step, no run would finish before the drag ends. A run that goes on is safe: it commits
+  // each module from its history snapshot and keys each piece from the params it committed
+  // (dt_iop_commit_params()). Every other commit aborts the runs in flight. Without a GUI there is
+  // no run to keep, and the branches below return at once.
+  const gboolean params_only = dev->gui_attached && !IS_NULL_PTR(module) && !add_new_pipe_node
+                               && !switched && forms_unchanged && !has_raster;
+  if(params_only)
+  {
+    const dt_dev_pixelpipe_change_t flag = has_forms ? DT_DEV_PIPE_SYNCH : DT_DEV_PIPE_TOP_CHANGED;
+    dt_dev_pixelpipe_or_changed(dev->preview_pipe, flag);
+    dt_dev_pixelpipe_or_changed(dev->pipe, flag);
+    dt_geometry_chain_rebuild(dev);
+  }
+  else if(!IS_NULL_PTR(module) && !(has_forms || has_raster) && !add_new_pipe_node)
   {
     // If we have a module and it doesn't use drawn or raster masks,
     // we only need to resync the top-most history item with pipeline
@@ -2942,7 +2997,7 @@ int dt_dev_history_refresh_nodes_ext(dt_develop_t *dev, GList **iop, GList *hist
  * ------------------------------------------------------------------------------------------------- */
 
 void dt_dev_transient_params_set(dt_iop_module_t *module, const void *params, const size_t params_size,
-                                 const void *blend_params, const size_t blend_size)
+                                 const void *blend_params, const size_t blend_size, const gboolean key_by_serial)
 {
   if(IS_NULL_PTR(module) || IS_NULL_PTR(module->dev) || IS_NULL_PTR(params) || params_size == 0) return;
   dt_develop_t *dev = module->dev;
@@ -2977,6 +3032,7 @@ void dt_dev_transient_params_set(dt_iop_module_t *module, const void *params, co
 
   dev->transient_params.module = module;
   dev->transient_params.serial++;
+  dev->transient_params.key_by_serial = key_by_serial;
 
   dt_pthread_mutex_unlock(&dev->transient_params_mutex);
 
@@ -3027,7 +3083,8 @@ gboolean dt_dev_transient_params_get(dt_develop_t *dev, const dt_iop_module_t *m
     /* Fetched under the SAME lock as the blob it describes. Read separately, a publish landing
      * in between would pair a serial with params it does not describe -- and since the serial is
      * what advances the piece's cache identity, that pairing is a silently missed render. */
-    if(!IS_NULL_PTR(out_serial)) *out_serial = dev->transient_params.serial;
+    if(!IS_NULL_PTR(out_serial))
+      *out_serial = dev->transient_params.key_by_serial ? dev->transient_params.serial : 0;
     ok = TRUE;
 
     if(!IS_NULL_PTR(out_blend) && out_blend_size > 0 && !IS_NULL_PTR(dev->transient_params.blend_params)

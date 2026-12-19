@@ -431,7 +431,7 @@ Domain specifics:
 
 ```json
 {"ts":12.4,"thread":"thread-0x7f…","op":"create","domain":"cacheline",
- "pipe":"preview","imgid":42,"hash":"0x71c4…","alive":true,
+ "pipe":"PREVIEW","imgid":42,"hash":"0x71c4…","alive":true,
  "module":"exposure/0","iop_order":14,"size":9830400,"device":"cpu","roi":[1920,1280],
  "params":{"hash":"0x9f3a…","module":"exposure/0","history_index":7,"enabled":true,"alive":true},
  "input":{"hash":"0x55ab…","module":"colorin/0","iop_order":12,"alive":true},

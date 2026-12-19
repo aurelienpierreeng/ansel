@@ -219,15 +219,16 @@ static void _change_pipe(dt_dev_pixelpipe_t *pipe, dt_dev_pixelpipe_change_t fla
  * @brief Re-commit the focused module's piece in place from transient (or realtime) params.
  *
  * @details
- * Interactive editing (drawlayer realtime stroke, ashift/crop edit mode) keeps changing the focused
- * module's params while the pipe is already instantiated. Rather than replaying the generic
+ * Interactive editing (drawlayer realtime stroke, a shape dragged, a slider or curve gesture) keeps
+ * changing the focused module's params while the pipe is already instantiated. Rather than replaying the generic
  * `synch_top()` walk, we refresh just that one piece and recompute the cumulative global hash, which
  * naturally re-keys the focused piece and every downstream piece in the pixelpipe cache.
  *
  * The params come from the thread-safe **transient** channel when the focused module has published one
  * (`dt_dev_transient_params_*`), otherwise from the module's history snapshot. We never read the
- * GUI-owned `module->params` from this (pipeline) thread. The module's enable/blend state is taken from
- * its history item, since transient edits change params only.
+ * GUI-owned `module->params` from this (pipeline) thread. The module's enable state is taken from its
+ * history item, since transient edits do not switch modules on or off, and so is its blend state unless
+ * the publisher sent one.
  *
  * This helper only replaces the history-tail replay. The rest of `dt_dev_pixelpipe_change()` still runs
  * afterwards so cache policy and ROI contracts remain sealed for the next processing pass.
@@ -264,7 +265,7 @@ static gboolean _sync_focused_in_place(dt_dev_pixelpipe_t *pipe, const dt_dev_hi
   const uint32_t history_end = (uint32_t)snap->history_end;
   if(history_end == 0) return FALSE;
 
-  // Enable/blend state comes from the focused module's history item (transient edits are params-only).
+  // Enable state comes from the focused module's history item (transient edits do not switch modules).
   dt_dev_history_item_t *hist = dt_dev_history_get_last_item_by_module(snap->items, focus, history_end);
   if(IS_NULL_PTR(hist) || IS_NULL_PTR(hist->module) || IS_NULL_PTR(hist->params)) return FALSE;
 
@@ -273,18 +274,23 @@ static gboolean _sync_focused_in_place(dt_dev_pixelpipe_t *pipe, const dt_dev_hi
 
   // Resolve params: thread-safe transient snapshot when published, else the history snapshot. A copy is
   // taken so the slot lock is not held across commit_params(); never the live GUI module->params.
+  // The blend params too, when the publisher sent them: a slider gesture can be one of blending.
   dt_iop_params_t *params = hist->params;
+  dt_develop_blend_params_t *blend_params = hist->blend_params;
   void *tbuf = NULL;
+  dt_develop_blend_params_t transient_blend;
+  gboolean has_transient_blend = FALSE;
   uint64_t transient_serial = 0;
   gboolean used_transient = FALSE;
   if(transient && focus->params_size > 0)
   {
     tbuf = g_malloc0(focus->params_size);
     if(!IS_NULL_PTR(tbuf)
-       && dt_dev_transient_params_get(dev, focus, tbuf, (size_t)focus->params_size, NULL, 0, NULL,
-                                      &transient_serial))
+       && dt_dev_transient_params_get(dev, focus, tbuf, (size_t)focus->params_size, &transient_blend,
+                                      sizeof(transient_blend), &has_transient_blend, &transient_serial))
     {
       params = (dt_iop_params_t *)tbuf;
+      if(has_transient_blend) blend_params = &transient_blend;
       used_transient = TRUE;
     }
     else
@@ -292,26 +298,47 @@ static gboolean _sync_focused_in_place(dt_dev_pixelpipe_t *pipe, const dt_dev_hi
   }
 
   const gboolean previous_want_detail_mask = (pipe->want_detail_mask != DT_DEV_DETAIL_MASK_NONE);
+  const dt_iop_buffer_dsc_t previous_dsc_out = piece->dsc_out;
   piece->enabled = hist->enabled;
-  piece->detail_mask = !IS_NULL_PTR(hist->blend_params) && hist->blend_params->details != 0.0f;
-  dt_iop_commit_params(focus, params, hist->blend_params, pipe, piece);
+  piece->detail_mask = !IS_NULL_PTR(blend_params) && blend_params->details != 0.0f;
+  dt_iop_commit_params(focus, params, blend_params, pipe, piece);
   dt_free(tbuf);
 
-  /* `dt_iop_commit_params()` hands the params we pass to `module->commit_params()`, so the piece
-   * PROCESSES the transient blob -- but it derives the piece's identity from
-   * `dt_iop_compute_module_hash()`, which hashes `module->params`. That function says so itself:
-   * "WARNING: doesn't take into account parameters dynamically set at runtime". So a transient
-   * edit changed the pixels a recompute would produce without changing the hash that decides
-   * whether to recompute at all, and `dt_dev_pixelpipe_process()` exact-hit the cache and
-   * republished the previous frame. Drawlayer used to hide this by bumping `module->params`
+  /* commit_params() writes runtime fields of dsc_out (exposure scales processed_maximum; the others are
+   * the white balance and the colorspace), compared one by one as the struct has padding. Each
+   * module downstream derives its own dsc_out from them in its commit_params(), which
+   * dt_dev_pixelpipe_propagate_formats() does not replay. Recommit them from history, as synch_top
+   * would: left as they are, they key every step on a contract their commit does not have
+   * (measured: the commit of an exposure drag rendered again from the next module down), and a
+   * reader of those fields (denoiseprofile, demosaic) renders the steps of a module above it with
+   * stale ones. */
+  const dt_iop_buffer_dsc_t *const dsc_out = &piece->dsc_out;
+  if(memcmp(previous_dsc_out.processed_maximum, dsc_out->processed_maximum, sizeof(dt_aligned_pixel_t))
+     || memcmp(previous_dsc_out.temperature.coeffs, dsc_out->temperature.coeffs, sizeof(dt_aligned_pixel_t))
+     || previous_dsc_out.temperature.enabled != dsc_out->temperature.enabled
+     || previous_dsc_out.cst != dsc_out->cst)
+  {
+    gchar *type = _get_debug_pipe_name(pipe, dev);
+    _sync_pipe_nodes_from_history_from_node(pipe, snap->items, history_end,
+                                            g_list_next(g_list_find(pipe->nodes, piece)), type);
+    dt_free(type);
+  }
+
+  /* `dt_iop_commit_params()` derives the piece's identity from the params it commits, so a
+   * transient blob that differs from the history's re-keys the piece by itself. A publish that
+   * leaves the blob unchanged still changes the pixels: a drawlayer stroke lives in the module's
+   * own buffers, not in its params. Without more, `dt_dev_pixelpipe_process()` would exact-hit the
+   * cache and republish the previous frame. Drawlayer used to hide this by bumping `module->params`
    * from its paint worker -- which is the very cross-thread write on GUI-owned state that the
    * transient channel exists to avoid.
    *
    * The transient serial advances once per publish and is fetched under the same lock as the
-   * blob, so folding it in makes the piece's identity describe exactly the params it committed.
+   * blob, so folding it in makes the piece's identity describe exactly what it committed. A
+   * publisher whose params are the whole state, a slider or curve gesture, sends 0 instead: its
+   * render is then keyed as the commit of those params would be.
    * Do this BEFORE `dt_pixelpipe_get_global_hash()` below, which folds the piece hashes into the
    * cumulative pipe hash the cache is probed with. */
-  if(used_transient)
+  if(used_transient && transient_serial != 0)
   {
     piece->hash = dt_hash(piece->hash, (const char *)&transient_serial, sizeof(transient_serial));
     piece->global_hash = piece->hash;
@@ -2033,10 +2060,13 @@ void dt_dev_pixelpipe_change(dt_dev_pixelpipe_t *pipe)
 
 gboolean dt_dev_pixelpipe_is_backbufer_valid(dt_dev_pixelpipe_t *pipe)
 {
+  /* Against the history the pipe is synced to, not the live one. A slider drag moves the live
+   * history several times during each run, so compared to it no run of the drag would ever be
+   * valid, and none would be shown until the drag ends. Whether the image is also the current one
+   * is dt_dev_pixelpipe_is_pipeline_valid()'s question. */
   return dt_dev_backbuf_get_hash(&pipe->backbuf) != DT_PIXELPIPE_CACHE_HASH_INVALID
          && dt_dev_pixelpipe_get_hash(pipe) == dt_dev_backbuf_get_hash(&pipe->backbuf)
-         && dt_dev_get_history_hash(pipe->dev) == dt_dev_backbuf_get_history_hash(&pipe->backbuf)
-         && dt_dev_backbuf_get_history_hash(&pipe->backbuf) == dt_dev_get_history_hash(pipe->dev);
+         && dt_dev_pixelpipe_get_history_hash(pipe) == dt_dev_backbuf_get_history_hash(&pipe->backbuf);
 }
 
 gboolean dt_dev_pixelpipe_is_pipeline_valid(dt_dev_pixelpipe_t *pipe)
