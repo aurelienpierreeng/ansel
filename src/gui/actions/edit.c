@@ -94,6 +94,10 @@ static void _undo_announce_end(const gboolean announced)
 
 static gboolean undo_callback(GtkAccelGroup *group, GObject *acceleratable, guint keyval, GdkModifierType mods, gpointer user_data)
 {
+  // The darkroom's last edit may still be on its way to the history (dt_dev_add_history_item()):
+  // it lands first, so that undo takes it back and does not skip it.
+  dt_dev_history_flush_pending_commits(NULL);
+
   dt_view_manager_t *const vm = dt_view_manager_get_global();
   if(IS_NULL_PTR(vm) || !undo_sensitive_callback()) return FALSE;
   const dt_view_t *cv = dt_view_manager_get_current_view(vm);
@@ -142,6 +146,9 @@ static gboolean redo_sensitive_callback()
 
 static gboolean redo_callback(GtkAccelGroup *group, GObject *acceleratable, guint keyval, GdkModifierType mods, gpointer user_data)
 {
+  // As in undo_callback(): the last edit lands first, and empties the redo list as any edit does.
+  dt_dev_history_flush_pending_commits(NULL);
+
   dt_view_manager_t *const vm = dt_view_manager_get_global();
   if(IS_NULL_PTR(vm) || !redo_sensitive_callback()) return FALSE;
   const dt_view_t *cv = dt_view_manager_get_current_view(vm);

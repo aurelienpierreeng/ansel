@@ -2393,6 +2393,7 @@ void gui_init(dt_iop_module_t *self)
       g_object_set_data(G_OBJECT(channel_page), "colorequal-channel", GINT_TO_POINTER(ch));
       g->area[ring][ch] = GTK_DRAWING_AREA(gtk_drawing_area_new());
       gtk_widget_set_hexpand(GTK_WIDGET(g->area[ring][ch]), TRUE);
+      g_object_set_data(G_OBJECT(g->area[ring][ch]), DT_DEV_HISTORY_GESTURE_WIDGET, GINT_TO_POINTER(TRUE)); // drags commit once settled
       gtk_widget_add_events(GTK_WIDGET(g->area[ring][ch]),
                             GDK_POINTER_MOTION_MASK | GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK);
       g_object_set_data(G_OBJECT(g->area[ring][ch]), "colorequal-ring", GINT_TO_POINTER(ring));

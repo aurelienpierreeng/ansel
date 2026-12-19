@@ -1808,6 +1808,7 @@ void gui_init(dt_view_t *self)
   // NULL-check, so a GUI-less process runs with the slots empty instead of registering
   // callbacks that must never fire.
   dt_dev_history_gui_init();
+  g_object_set_data(G_OBJECT(dt_gui_center_widget()), DT_DEV_HISTORY_SCROLL_GESTURE_WIDGET, GINT_TO_POINTER(TRUE));
 
   DT_DEBUG_CONTROL_SIGNAL_CONNECT(dt_control_signal_get_global(), DT_SIGNAL_DEVELOP_PREVIEW_PIPE_FINISHED,
                                   G_CALLBACK(_preview_pipe_finished), self);
@@ -2554,7 +2555,7 @@ static void _publish_mask_edit_transient(dt_develop_t *dev)
 {
   dt_iop_module_t *module = dev->gui_module;
   if(IS_NULL_PTR(module) || IS_NULL_PTR(module->params) || module->params_size <= 0) return;
-  dt_dev_transient_params_set(module, module->params, (size_t)module->params_size, NULL, 0);
+  dt_dev_transient_params_set(module, module->params, (size_t)module->params_size, NULL, 0, TRUE);
   dt_dev_pixelpipe_or_changed(dev->pipe, DT_DEV_PIPE_TOP_CHANGED);
 }
 
