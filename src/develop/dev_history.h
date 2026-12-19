@@ -722,6 +722,19 @@ dt_dev_history_item_t *dt_dev_history_get_first_item_by_module(GList *history_li
 dt_dev_history_item_t *dt_dev_history_get_last_item_by_module(GList *history_list, struct dt_iop_module_t *module, int history_end);
 
 /**
+ * @brief Find the forms snapshot in force at history_end.
+ *
+ * An item without a snapshot of its own keeps the one recorded before it, the rule
+ * dt_dev_pop_history_items_ext() replays, so this is the snapshot of the last item below
+ * history_end that carries one.
+ *
+ * @param history_list History list.
+ * @param history_end Upper bound index (GUI perspective); past the end of the list means all of it.
+ * @return That item's snapshot, still owned by it, or NULL when no item below history_end carries one.
+ */
+GList *dt_dev_history_get_forms_at(GList *history_list, int history_end);
+
+/**
  * @brief Refresh GUI module nodes to match history state.
  *
  * Removes modules without history, creates missing instances, and reorders
