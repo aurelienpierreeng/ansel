@@ -599,13 +599,20 @@ findings=$((findings + masks_findings))
 # metric. So the property those 50 edges were standing in for gets its own gate here.
 #
 # It is a ratchet because the tranche that lowers it is the IOP operator/panel split: an IOP is
-# currently one file holding both the pixel math and its GTK panel, and 98 of src/iop's 171
+# currently one file holding both the pixel math and its GTK panel, and 97 of src/iop's 164
 # files name a toolkit type. Each split module lowers the iop count by one. src/pixel (0/39),
 # src/caches (0/11) and src/database (0/31) are already free and are pinned at zero so they
 # stay that way.
 #
 # Files, not occurrences: the file is the unit that gets split, and one GtkWidget in a header
 # is as disqualifying as forty in a callback.
+#
+# In src/iop only, a file named *_gui.c is not counted: it is the panel half of a split module,
+# where doc/gtk-decoupling.md (Phase 3) puts the GTK code, so counting it would score a split
+# module the same as an unsplit one. The operator half, <name>.c, is still counted. src/develop
+# keeps counting its *_gui.c files: blend_gui.c, dev_history_gui.c, imageop_gui.c and
+# masks/masks_gui.c sit in the backend directory and are meant to leave it (Phase 4), which is
+# what that baseline measures.
 #
 # KNOWN BLIND SPOT, stated here so this number is not read as more than it is: every src/iop
 # translation unit is compiled with GTK already in scope, because src/iop/CMakeLists.txt:5-6
@@ -617,9 +624,7 @@ findings=$((findings + masks_findings))
 # NAMES a toolkit symbol", not "IOP objects no longer link against GTK". Both are worth having;
 # they are not the same claim.
 toolkit_develop_baseline=20
-# 98 since iop/negadoctor/dodge.c: negadoctor's dodge and burn tab, its panel with its pixel math, as the
-# module's own file holds both.
-toolkit_iop_baseline=98
+toolkit_iop_baseline=97
 toolkit_imageio_baseline=12
 toolkit_pixel_baseline=0
 toolkit_caches_baseline=0
@@ -640,8 +645,9 @@ toolkit_math_baseline=0
 # Comments are stripped first: a file that only MENTIONS GTK in prose is toolkit-free, and the
 # doc comments in this tree talk about GTK constantly.
 count_toolkit() {
-  ${PYTHON:-python3} - "$1" <<'PYEOF'
+  ${PYTHON:-python3} - "$1" "$2" <<'PYEOF'
 import os, re, sys
+skip_panels = sys.argv[2] == 'iop'
 ident = re.compile(r'\b(?:Gtk[A-Z]\w*|Gdk[A-Z]\w*|GTK_[A-Z]\w*|GDK_[A-Z]\w*|cairo_[a-z]\w*|PangoLayout\w*)\b')
 inc = re.compile(r'^\s*#\s*include\s*[<"](?:gtk/|gdk/|cairo|pango)', re.M)
 hits = 0
@@ -651,6 +657,8 @@ for root, _, names in os.walk(sys.argv[1]):
         continue
     for n in names:
         if not n.endswith(('.c', '.h', '.cc', '.cpp', '.hpp')):
+            continue
+        if skip_panels and n.endswith('_gui.c'):
             continue
         try:
             text = open(os.path.join(root, n), encoding='utf-8', errors='replace').read()
@@ -669,7 +677,7 @@ for module in develop iop imageio pixel caches database metadata history system 
   # A module that moved would otherwise score 0 here: os.walk on a path that does not exist
   # yields nothing and raises nothing, which is indistinguishable from a clean scan.
   require_path "toolkit counter for ${module}/" "src/${module}" || continue
-  now=$(count_toolkit "src/${module}")
+  now=$(count_toolkit "src/${module}" "${module}")
   eval "base=\${toolkit_${module}_baseline}"
   printf 'toolkit:       %-9s %3d files name a toolkit type (baseline %d).\n' "${module}/" "${now}" "${base}"
   if [ "${now}" -gt "${base}" ]; then
