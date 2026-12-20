@@ -18,7 +18,7 @@
     Copyright (C) 2021 Hubert Kowalski.
     Copyright (C) 2021 Ralf Brown.
     Copyright (C) 2022 Martin Bařinka.
-    Copyright (C) 2025 Guillaume Stutin.
+    Copyright (C) 2025-2026 Guillaume Stutin.
     
     darktable is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -159,6 +159,7 @@ const dt_iop_order_entry_t legacy_order[] = {
   { {45.0f }, "monochrome", 0},
   { {46.0f }, "filmic", 0},
   { {46.25f }, "crystgrain", 0},
+  { {46.3f }, "silverretention", 0},
   { {46.5f }, "filmicrgb", 0},
   { {47.0f }, "colisa", 0},
   { {48.0f }, "zonesystem", 0},
@@ -265,6 +266,7 @@ const dt_iop_order_entry_t v30_order[] = {
                                   //    on camera JPEG default look
   { {45.0f }, "filmic", 0},          // same, but different (parametric) approach
   { {45.5f }, "crystgrain", 0},      // scene-referred grain, before filmic RGB
+  { {45.75f }, "silverretention", 0}, // Silver kept in the negative or the interpositive, after the negative grain
   { {46.0f }, "filmicrgb", 0},       // same, upgraded
   { {36.0f }, "lut3d", 0},           // apply a creative style or film emulation, possibly non-linear
   { {47.0f }, "colisa", 0},          // edit contrast while damaging colour
@@ -377,6 +379,7 @@ const dt_iop_order_entry_t v30_jpg_order[] = {
                                      //    on camera JPEG default look
   { { 45.0f }, "filmic", 0 },        // same, but different (parametric) approach
   { { 45.5f }, "crystgrain", 0 },       // scene-referred grain, before filmic RGB
+  { { 45.75f }, "silverretention", 0 }, // Silver kept in the negative or the interpositive, after the negative grain
   { { 46.0f }, "filmicrgb", 0 },     // same, upgraded
   { { 36.0f }, "lut3d", 0 },         // apply a creative style or film emulation, possibly non-linear
   { { 47.0f }, "colisa", 0 },        // edit contrast while damaging colour
@@ -482,6 +485,7 @@ const dt_iop_order_entry_t ansel_jpg_order[] = {
   { { 43.0f }, "colorequal", 0 },      // dynamic hue-defined RGB stretching around the achromatic axis
   { { 44.0f }, "drawlayer", 0 },       // TIFF-backed paint layers in scene-referred RGB
   { { 45.0f }, "crystgrain", 0 },    // scene-referred grain, before filmic RGB
+  { { 45.5f }, "silverretention", 0 }, // Silver kept in the negative or the interpositive, after the negative grain
 
   // Interpolation for export pipelines: works better before non-linear transforms
   { { 46.0f }, "finalscale", 0 },    
@@ -630,6 +634,7 @@ const dt_iop_order_entry_t ansel_raw_order[] = {
   { { 43.0f }, "colorequal", 0 },      // dynamic hue-defined RGB stretching around the achromatic axis
   { { 44.0f }, "drawlayer", 0 },       // TIFF-backed paint layers in scene-referred RGB
   { { 45.0f }, "crystgrain", 0 },    // scene-referred grain, before filmic RGB
+  { { 45.5f }, "silverretention", 0 }, // Silver kept in the negative or the interpositive, after the negative grain
 
   // Interpolation for export pipelines: works better before non-linear transforms
   { { 46.0f }, "finalscale", 0 },    
@@ -729,7 +734,7 @@ static GList *_insert_before(GList *iop_order_list, const char *module, const ch
   gboolean exists = FALSE;
 
   // First check that new module is missing
-  for(const GList *l = iop_order_list; l; l = g_list_next(l))
+  for(const GList *l = iop_order_list; !IS_NULL_PTR(l); l = g_list_next(l))
   {
     const dt_iop_order_entry_t *const restrict entry = (dt_iop_order_entry_t *)l->data;
     if(!strcmp(entry->operation, new_module))
@@ -786,6 +791,18 @@ GList *dt_ioppr_insert_missing_modules(GList *iop_order_list)
   iop_order_list = _insert_before(iop_order_list, "nlmeans", "blurs");
   iop_order_list = _insert_before(iop_order_list, "ashift", "initialscale");
   iop_order_list = _insert_before(iop_order_list, "filmicrgb", "crystgrain");
+  // silverretention follows the last crystgrain instance, whatever comes next in this order
+  // (filmicrgb in the legacy and v3.0 orders, finalscale in Ansel's): the silver is kept in the
+  // negative or the interpositive, which both carry the negative's grain
+  {
+    const GList *last_grain = NULL;
+    for(const GList *l = iop_order_list; !IS_NULL_PTR(l); l = g_list_next(l))
+      if(!g_strcmp0(((dt_iop_order_entry_t *)l->data)->operation, "crystgrain")) last_grain = l;
+    const char *anchor = "filmicrgb";
+    if(!IS_NULL_PTR(last_grain) && !IS_NULL_PTR(g_list_next(last_grain)))
+      anchor = ((dt_iop_order_entry_t *)g_list_next(last_grain)->data)->operation;
+    iop_order_list = _insert_before(iop_order_list, anchor, "silverretention");
+  }
   iop_order_list = _insert_before(iop_order_list, "mask_manager", "detailmask");
   iop_order_list = _insert_before(iop_order_list, "rawprepare", "basebuffer");
   // rawdenoiseai denoises pre-WB CFA data: it must run before temperature
@@ -793,7 +810,7 @@ GList *dt_ioppr_insert_missing_modules(GList *iop_order_list)
   // (temperature sits after demosaic in JPG-style orders)
   {
     const char *first = "demosaic";
-    for(const GList *l = iop_order_list; l; l = g_list_next(l))
+    for(const GList *l = iop_order_list; !IS_NULL_PTR(l); l = g_list_next(l))
     {
       const dt_iop_order_entry_t *const restrict entry = (dt_iop_order_entry_t *)l->data;
       if(!strcmp(entry->operation, "temperature") || !strcmp(entry->operation, "demosaic"))
@@ -1204,7 +1221,7 @@ static void _ioppr_reset_iop_order(GList *iop_order_list)
   // iop-order must start with a number > 0 and be incremented. There is no
   // other constraints.
   int iop_order = 1;
-  for(const GList *l = iop_order_list; l; l = g_list_next(l))
+  for(const GList *l = iop_order_list; !IS_NULL_PTR(l); l = g_list_next(l))
   {
     dt_iop_order_entry_t *e = (dt_iop_order_entry_t *)l->data;
     e->o.iop_order = iop_order++;
@@ -1382,7 +1399,7 @@ static GList *dt_ioppr_extract_multi_instances_list(GList *iop_order_list)
 {
   GList *mi = NULL;
 
-  for(const GList *l = iop_order_list; l; l = g_list_next(l))
+  for(const GList *l = iop_order_list; !IS_NULL_PTR(l); l = g_list_next(l))
   {
     const dt_iop_order_entry_t *const restrict entry = (dt_iop_order_entry_t *)l->data;
 
@@ -2469,7 +2486,7 @@ void *dt_ioppr_serialize_iop_order_list(GList *iop_order_list, size_t *size)
   // compute size of all modules
   *size = 0;
 
-  for(const GList *l = iop_order_list; l; l = g_list_next(l))
+  for(const GList *l = iop_order_list; !IS_NULL_PTR(l); l = g_list_next(l))
   {
     const dt_iop_order_entry_t *const restrict entry = (dt_iop_order_entry_t *)l->data;
     *size += strlen(entry->operation) + sizeof(int32_t) * 2;
@@ -2484,7 +2501,7 @@ void *dt_ioppr_serialize_iop_order_list(GList *iop_order_list, size_t *size)
   // set set preset iop-order version
   int pos = 0;
 
-  for(const GList *l = iop_order_list; l; l = g_list_next(l))
+  for(const GList *l = iop_order_list; !IS_NULL_PTR(l); l = g_list_next(l))
   {
     const dt_iop_order_entry_t *const restrict entry = (dt_iop_order_entry_t *)l->data;
     // write the len of the module name
@@ -2509,7 +2526,7 @@ char *dt_ioppr_serialize_text_iop_order_list(GList *iop_order_list)
   GString *text = g_string_new("");
 
   const GList *const last = g_list_last(iop_order_list);
-  for(const GList *l = iop_order_list; l; l = g_list_next(l))
+  for(const GList *l = iop_order_list; !IS_NULL_PTR(l); l = g_list_next(l))
   {
     const dt_iop_order_entry_t *const restrict entry = (dt_iop_order_entry_t *)l->data;
     gchar buf[64];
