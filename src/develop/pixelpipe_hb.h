@@ -452,6 +452,9 @@ typedef struct dt_dev_pixelpipe_t
 
   // processing is true when actual pixel computations are ongoing
   int processing;
+  // g_get_monotonic_time() when processing last became true. Written by the darkroom worker, read
+  // by the GUI thread to tell how long the run in flight has been going.
+  dt_atomic_uint64 processing_since;
   // running is true when the pipe thread is running, computing or idle.
   // Written by the darkroom worker thread, polled by the GUI thread (view
   // leave()) to wait for that thread to actually stop before tearing down

@@ -214,6 +214,8 @@ static dt_dev_pending_commit_t _settling = { NULL, NULL, FALSE, FALSE };
 // DT_DEV_HISTORY_SETTLE_MS after its last step or the last look at a button still down, or an
 // idle once a button came up.
 static guint _settling_source = 0;
+// The next look at the renders a gesture has left behind: see _cut_stale_runs().
+static guint _stale_source = 0;
 
 
 static gboolean _drain_pending_commits(gpointer user_data)
@@ -240,6 +242,14 @@ static gboolean _drain_pending_commits(gpointer user_data)
   return G_SOURCE_REMOVE;
 }
 
+// The pause between two states: the "Pipe recompute timeout" preference, or its default when it
+// is 0, which turns batching off and not the pause.
+static guint32 _pause_ms(void)
+{
+  const guint user_timeout_ms = dt_gui_throttle_get_user_timeout_ms();
+  return user_timeout_ms ? user_timeout_ms : (guint32)MAX(dt_confgen_get_int("processing/timeout", DT_DEFAULT), 0);
+}
+
 // Whether the commit requested now is `switched` (see above). Timed by the events, whose times
 // stay spaced by a key's repeat period however late the main loop reads them; they are in ms and
 // wrap, hence the unsigned difference. A timeout of 0 turns batching off, not the pause between
@@ -252,12 +262,9 @@ static gboolean _request_is_switch(void)
   g_clear_pointer(&event, gdk_event_free);
   if(event_time == GDK_CURRENT_TIME) return FALSE;
 
-  const guint user_timeout_ms = dt_gui_throttle_get_user_timeout_ms();
-  const guint32 pause_ms = user_timeout_ms ? user_timeout_ms
-                                           : (guint32)MAX(dt_confgen_get_int("processing/timeout", DT_DEFAULT), 0);
   const guint32 elapsed_ms = event_time - _last_request_time;
   _last_request_time = event_time;
-  return elapsed_ms >= pause_ms;
+  return elapsed_ms >= _pause_ms();
 }
 
 // The queue's half of dt_dev_history_flush_pending_commits().
@@ -332,6 +339,11 @@ static void _commit_settling(void)
     g_source_remove(_settling_source);
     _settling_source = 0;
   }
+  if(_stale_source)
+  {
+    g_source_remove(_stale_source);
+    _stale_source = 0;
+  }
   if(IS_NULL_PTR(_settling.module)) return;
 
   // Emptied before the commit, whose dt_dev_undo_start_record() settles again.
@@ -364,6 +376,35 @@ static gboolean _settle_now(gpointer user_data)
  * gesture settles. A step taken after a pause replaces a state left on screen: as its commit
  * would have (dt_dev_history_commit_item_now()), it keeps that state's outputs and aborts the run
  * in flight. Any other step lets the run in flight finish, and the next run renders it. */
+/* The steps of a gesture let the render in flight finish, which shows the image while it moves. A
+ * render that has gone on for the "Pipe recompute timeout" while a later step waits is cut, as a
+ * switch would, so that the pipe renders that step: a render shorter than the timeout always
+ * finishes, and one longer does not keep the gesture's last state waiting behind a state it has
+ * left. A render that began after the last step has no change pending and is left alone. Checked
+ * at each step, and again once the youngest render to cut reaches the timeout. */
+static gboolean _cut_stale_runs(gpointer user_data)
+{
+  (void)user_data;
+  _stale_source = 0;
+  if(IS_NULL_PTR(_settling.module)) return G_SOURCE_REMOVE;
+
+  const gint64 timeout_us = (gint64)_pause_ms() * 1000;
+  const gint64 now_us = g_get_monotonic_time();
+  gint64 wait_us = G_MAXINT64;
+  dt_dev_pixelpipe_t *pipes[2] = { _settling.dev->preview_pipe, _settling.dev->pipe };
+  for(int i = 0; i < 2; i++)
+  {
+    if(!pipes[i]->processing || dt_dev_pixelpipe_get_changed(pipes[i]) == DT_DEV_PIPE_UNCHANGED) continue;
+    const gint64 age_us = now_us - (gint64)dt_atomic_get_uint64(&pipes[i]->processing_since);
+    if(age_us >= timeout_us)
+      dt_atomic_set_int(&pipes[i]->shutdown, TRUE);
+    else
+      wait_us = MIN(wait_us, timeout_us - age_us);
+  }
+  if(wait_us != G_MAXINT64) _stale_source = g_timeout_add((guint)((wait_us + 999) / 1000), _cut_stale_runs, NULL);
+  return G_SOURCE_REMOVE;
+}
+
 static void _settle(dt_develop_t *dev, dt_iop_module_t *module, const gboolean enable)
 {
   const gboolean switched = _request_is_switch();
@@ -389,6 +430,9 @@ static void _settle(dt_develop_t *dev, dt_iop_module_t *module, const gboolean e
     dt_dev_pixelpipe_or_changed(dev->preview_pipe, DT_DEV_PIPE_TOP_CHANGED);
     dt_dev_pixelpipe_or_changed(dev->pipe, DT_DEV_PIPE_TOP_CHANGED);
   }
+
+  if(_stale_source) g_source_remove(_stale_source);
+  _cut_stale_runs(NULL);
 
   // A step taken on a button coming up ends the gesture: _button_released() ran before the widget
   // took it, and found nothing settling or a source this one replaces.
