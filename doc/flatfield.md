@@ -1,6 +1,6 @@
 <!-- Provenance: every finding carries the commit it was established against. -->
 
-# Flat field correction (`iop/flatfield.c`)
+# Flat field correction (`iop/flatfield.c`, `iop/flatfield_gui.c`)
 
 > **Written on top of `fa3c2765ab`, 2026-11-18.** How the reference is found again: on top of
 > `0e599f0898`, 2026-11-23.
@@ -9,6 +9,12 @@
 > built and shared between pipes, and what it assumes about the reference.
 
 [TOC]
+
+The module is split in two files (2026-12-20): `flatfield.c` decodes the references, builds and
+applies the gain map, and names no toolkit type; `flatfield_gui.c` holds the panel and the question
+asked when a reference is not where it was chosen. What both use -- the params, where a file is now,
+whether an image can be corrected, and taking back the `Module failed` lines of a replaced file --
+is declared in `flatfield.h`.
 
 ## What it corrects
 
