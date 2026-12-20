@@ -30,6 +30,8 @@
  * two emulsions, a soft and a hard one, which a filter lights in its own proportions, and the light of each adds
  * up on its own. On one of Ilford's MULTIGRADE papers, the two are the filter's green and blue light, which its
  * three emulsions take in their own proportions. See doc/negadoctor.md.
+ *
+ * dodge.c computes the map and names no toolkit type; dodge_gui.c is the tab.
  */
 
 #ifndef DT_IOP_NEGADOCTOR_DODGE_H
@@ -97,6 +99,15 @@ int dt_negadoctor_dodge_map(dt_iop_module_t *self, const dt_dev_pixelpipe_t *pip
 
 /** @brief Whether the module's mask group holds a shape in this run: the map may then be needed. */
 gboolean dt_negadoctor_dodge_has_shapes(const dt_dev_pixelpipe_t *pipe, const dt_dev_pixelpipe_iop_t *piece);
+
+/** @brief The slot of the shape @p form_id in @p dodge, -1 when the params do not know it. Id 0 is no shape: an
+ * unused slot holds it. */
+int dt_negadoctor_dodge_shape_index(const dt_iop_negadoctor_dodge_params_t *dodge, int form_id);
+
+/** @brief What the shape @p form_id does, from its slot, or from the tool when the params do not know it yet: a
+ * shape drawn is committed before the module's params take it in, and the tool is what they give it. */
+dt_iop_negadoctor_dodge_shape_t dt_negadoctor_dodge_shape_settings(const dt_iop_negadoctor_dodge_params_t *dodge,
+                                                                   int form_id);
 
 /** The GUI of the dodge and burn tab, owned by negadoctor's GUI data */
 typedef struct dt_negadoctor_dodge_gui_t dt_negadoctor_dodge_gui_t;

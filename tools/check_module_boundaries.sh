@@ -471,8 +471,10 @@ fi
 # and the test still names those types. Lowered because the rule is that a count which falls
 # is written down, not because ground was won here.
 # 18 -> 19 with iop/negadoctor/dodge.c: dodge and burn draws its shapes in negadoctor's own mask group and
-# renders them into its map, through the module's functions, by id and by value.
-masks_include_baseline=19
+# renders them into its map, through the module's functions, by id and by value. 19 -> 20 when that file was
+# split into its pipeline half, dodge.c, and its tab, dodge_gui.c: both resolve the shapes, one in the run's
+# snapshot and one in the darkroom's forms, so one consumer is now two files.
+masks_include_baseline=20
 # 11 -> 12 when develop/dev_history_gui.c started ending a shape creation session: every widget
 # commit and every history reload goes through it, and it asks dt_masks_form_exit_creation(),
 # naming no masks struct member.
@@ -481,8 +483,9 @@ masks_include_baseline=19
 masks_gui_include_baseline=13
 masks_types_include_baseline=4
 # 4 -> 5 with iop/negadoctor/dodge.c, which reads its shapes through dt_masks_group_copy_members() and
-# dt_masks_form_get_info(): by value, the interface this header is there for.
-masks_group_include_baseline=5
+# dt_masks_form_get_info(): by value, the interface this header is there for. 5 -> 6 when dodge.c was split
+# into dodge.c and dodge_gui.c: the map and the list of shapes both copy the group's members.
+masks_group_include_baseline=6
 # 75 -> 73 when the shape manager's "Add shape ..." menu took a shape's id and kind from
 # dt_masks_form_get_info() instead of reading them off the form. 73 -> 68 when retouch's ROI
 # planning and its CPU/OpenCL shape loops read group members through rt_pipe_member_form() /

@@ -1233,8 +1233,8 @@ short curve and 3.8e-3 on the soft one, by more than 1e-3 on 5 pixels each.
 *On top of `51185caa90`, 2026-12-06.*
 
 The fourth tab, *dodge and burn*, does what a hand or a card does under the enlarger: it changes the light a
-part of the print gets, and nothing else. `src/iop/negadoctor/dodge.c` holds it, its map and its panel;
-`negadoctor.c` only reads the map.
+part of the print gets, and nothing else. `src/iop/negadoctor/dodge.c` computes its map and names no toolkit
+type; `dodge_gui.c` holds the tab (2026-12-20); `negadoctor.c` only reads the map.
 
 **The model.** Each shape multiplies the light of its area by `k_c = 2^EV · 10^-filter_c`: a positive strength
 burns, a negative one dodges. The slider runs from −3 to +3 EV, its soft range from −2 to +2, and a new shape takes
