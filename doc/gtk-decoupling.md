@@ -183,6 +183,38 @@ the same line in `<any>.c` fails.
 Order them by density, cheapest first, so the ratchet moves early: the 44 gtk-only files before the
 30 that also draw with cairo.
 
+**How the counter scores a split module** (2026-12-20, against `36909520df`). The `toolkit: iop/`
+counter in `tools/check_module_boundaries.sh` does not count a file named `*_gui.c` anywhere under
+`src/iop`: the panel half is where this phase puts the GTK code, so counting it would score a split
+module the same as an unsplit one, and the ~2 target below would be unreachable. The operator half
+is still counted, so a GTK symbol in it fails the gate. A module added before Phase 2 can already be
+written in this shape -- every `src/iop` file has GTK in scope through the force-included
+`iop_api.h` -- and then leaves the baseline where it is. The exclusion is limited to `src/iop`: the
+four `*_gui.c` files in `src/develop` are still counted, because moving them out is Phase 4's work.
+
+**A new module is written split** (2026-12-20, against `36909520df`). CLAUDE.md rule 9 makes it
+binding, so that the baseline only goes down while this phase is under way. What goes where, and how
+the halves talk:
+
+- **`<name>.c`** holds the params struct and `DT_MODULE_INTROSPECTION`, `legacy_params`,
+  `init`/`cleanup`, `init_global`/`cleanup_global`, `commit_params`, `init_pipe`/`cleanup_pipe`,
+  `modify_roi_*`, `tiling_callback`, `process` and `process_cl`. It includes nothing from `gui/`
+  or `widgets/`, nor `develop/imageop_gui.h`, `develop/dev_history.h` or `<gtk/gtk.h>`.
+- **`<name>_gui.c`** holds the `gui_data` struct and everything that touches it: `gui_init`,
+  `gui_update`, `gui_changed`, `gui_reset`, `gui_cleanup`, the widget callbacks, the colour
+  picker, the mouse and key handlers, `post_expose`.
+- **CMake and translations.** `add_iop(<name> "<name>.c" "<name>_gui.c")` in
+  `src/iop/CMakeLists.txt`, and both files in `po/POTFILES.in`.
+- **What the halves share.** Both compile into one object library, but only the module API entry
+  points are renamed per module (`DT_MODULE_SYMBOL_PREFIX`, `tools/generate_iop_static.py`). A
+  `static` helper is invisible from the other half, and a global one with a generic name collides
+  with another module's in `lib_ansel`. A helper both halves call is therefore a global
+  `dt_iop_<name>_*` declared in `iop/<name>.h`, which includes only what those declarations need
+  (rule 2). When the panel reads params fields itself, beyond `dt_bauhaus_*_from_params()`, the
+  params struct moves to that header too; introspection reads it from there.
+- **A panel that only builds sliders from params** needs no header at all:
+  `dt_bauhaus_slider_from_params()` finds the field by name and never sees the struct.
+
 The two by hand:
 - **`watermark.c`** — `process()` keeps cairo. Declare that explicitly in the plan and in the file:
   it is a rasteriser, not a panel. It will keep `cairo` in the operator half forever and that is
@@ -222,12 +254,8 @@ X-macro headers with the same `FULL_API_H` discipline, so Phase 2's split applie
 watermark's.
 
 Baseline: `toolkit_imageio` 13 → ~1. (It reads **12** today, so one has already gone; the
-other two live counters are `toolkit_develop_baseline=20` and `toolkit_iop_baseline=98`,
+other two live counters are `toolkit_develop_baseline=20` and `toolkit_iop_baseline=97`,
 unmoved — Phases 3 and 5 have not started.)
-
-> **Raised to 98 on top of `fa3c2765ab`, 2026-11-18**, by `iop/flatfield.c`. Before Phase 2 a new
-> module cannot keep its panel out of `src/iop`: a `flatfield_gui.c` beside it would be counted
-> just the same. Every module added before the API split raises this baseline by one.
 
 ### Phase 6 — the stragglers (1 PR)
 
