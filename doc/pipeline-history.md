@@ -273,6 +273,25 @@ scroll or a held key. One history item, one undo step. The code is in `develop/d
   `doc/colorprofiles.md`), after which a resync took 46.5 ms on average over 69 (largest: tone
   equalizer 11.5 ms, colorzones disabled 10.5 ms, tonecurve disabled 7.7 ms, colorout 3.8 ms). A
   step that leaves `dsc_out` alone, a colour balance slider or a curve, recommits nothing below.
+- **A render that has gone on for the "Pipe recompute timeout" while a later step waits is cut.**
+  The steps of a gesture let the render in flight finish, which shows the image while the value
+  moves; a render longer than the gesture shows nothing, and would keep the state the gesture stops
+  on waiting behind a state it has left. `_cut_stale_runs()` raises the killswitch of a pipe that is
+  processing, has a change pending, and began its run (`dt_dev_pixelpipe_t.processing_since`, set by
+  the darkroom worker) at least the timeout ago (`_pause_ms()`: the preference, its default when it
+  is 0). It looks at each step, and again when the youngest such run reaches the timeout. A render
+  shorter than the timeout always finishes, a render that began after the last step has no change
+  pending, and a module that does not check the killswitch goes on to its end. Measured 2026-12-20,
+  `-d perf -d history -d dev`, on a 6019x4038 raw with Raw denoise (AI) (quarter model, OpenCL with
+  tiling), whose render takes 26.0 to 28.8 s. Its strength slider, timeout 200 ms: over a 4.6 s
+  drag, 10 renders cut at 0.30 s each (the timeout, then the network's next check), and the image
+  came 26.1 s after the commit, which is the render itself. Without a cut, after a 9 s drag, the
+  render started with the drag went on for 27 s on its first value and the image came 47 s after
+  the commit. Exposure, which renders in 0.05 to 0.09 s with that module in the cache, counting
+  changes of the image on screen: 2.78 images/s over 16.9 s of drags (median 0.29 s between two)
+  and 8.36/s over 4.9 s. With the timeout at 60 ms, shorter than those renders, most were cut
+  before their end: 0.45 images/s over 24.5 s, median 1.34 s, up to 8.6 s between two. The timeout
+  has to be longer than a fast module's render for its images to show during a drag.
 - **Order is kept.** The settling edit lands before anything that changes the history after it: any
   other `dt_dev_add_history_item()`, `dt_dev_undo_start_record()` (every other history change),
   `dt_dev_history_flush_pending_commits()`, undo and redo (`gui/actions/edit.c`), and the focus moving

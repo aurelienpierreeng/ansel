@@ -574,6 +574,7 @@ gboolean _resync_pipe_with_history(dt_develop_t *dev, dt_dev_pixelpipe_t *pipe, 
 
   dt_pthread_mutex_lock(&pipe->busy_mutex);
   pipe->processing = 1;
+  dt_atomic_set_uint64(&pipe->processing_since, (uint64_t)g_get_monotonic_time());
 
   // Commit history to pipeline.
   // This can take 40-80 ms or much more with masks on weak hardware,
@@ -802,6 +803,7 @@ void dt_dev_darkroom_pipeline(dt_develop_t *dev)
 
       dt_pthread_mutex_lock(&pipe->busy_mutex);
       pipe->processing = 1;
+      dt_atomic_set_uint64(&pipe->processing_since, (uint64_t)g_get_monotonic_time());
 
       // We are starting fresh, reset the killswitch signal. Safe only because the staleness
       // check above ran after the resync: any killswitch this discards belonged to a change
