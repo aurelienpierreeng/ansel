@@ -167,9 +167,17 @@ params; the geometry is in `dev->forms`, which is why publishing unchanged param
 
 Three things a reviewer would otherwise "simplify" away:
 
-- **The throttled commit defers itself while `dt_masks_gui_is_dragging()`** by re-queueing, and
-  runs after the button comes up. It must not be suppressed outright: the release path only
-  *queues* the commit, it does not commit, so a suppressed callback would never write history.
+- **The throttled commit returns without committing while `dt_masks_gui_is_dragging()`**, and
+  the button coming up queues it again: `button_released()` does whenever a commit is pending,
+  whether or not the shape claims the release, so a drag the shape lets go of unclaimed, or one
+  the mask GUI drops while the button is down, still lands. It must not re-queue itself instead:
+  with `processing/timeout` at 0, `dt_gui_throttle_queue()` runs the callback at once, and a
+  callback re-queueing itself never returns. Measured 2026-12-20 on master `e5bb4969fd` plus
+  commits that leave this path alone, with the preference at 0: re-queueing, pressing on a shape
+  froze the GUI at 100 % of one core, the main thread's stack in gdb `button_pressed()` →
+  `_queue_delayed_history_commit()` → `_delayed_history_commit()` → `dt_masks_gui_is_dragging()`;
+  returning instead, a 5.4 s drag of 160 motions committed once, at the release, and one undo
+  took the shape back. At 200 ms, the same: one commit, at the release.
 - **Flag with `dt_dev_pixelpipe_or_changed()`, not `_change_pipe()`.** The latter also raises the
   killswitch; per-motion killswitches abort every in-flight render and a fast drag never gets a
   frame. The drawlayer heartbeat makes the same choice for the same reason.

@@ -2564,14 +2564,12 @@ static void _delayed_history_commit(gpointer data)
 
   /* Not while a shape is still being dragged. The throttle fires about once per pipe render,
    * which used to land a history commit -- and the resync it triggers -- in the middle of the
-   * drag; the transient publish above is what feeds the pipe meanwhile, so the commit can wait
-   * for the button to come up. Re-queueing re-arms the throttle; the pending module is left in
-   * place so the eventual commit still lands on the owner of the interaction. */
-  if(!IS_NULL_PTR(dev->form_gui) && dt_masks_gui_is_dragging(dev->form_gui))
-  {
-    dt_gui_throttle_queue(dev, _delayed_history_commit, dev);
-    return;
-  }
+   * drag; the transient publish above is what feeds the pipe meanwhile, so the commit waits for
+   * the button to come up, which queues it again (button_released()). Not re-queued from here:
+   * with the "Pipe recompute timeout" at 0, dt_gui_throttle_queue() runs the callback at once, and
+   * a callback that re-queues itself never returns. The pending module is left in place so the
+   * eventual commit still lands on the owner of the interaction. */
+  if(!IS_NULL_PTR(dev->form_gui) && dt_masks_gui_is_dragging(dev->form_gui)) return;
 
   dt_iop_module_t *module = _pending_mask_commit_module;
   _pending_mask_commit_module = NULL;
@@ -3044,6 +3042,10 @@ int button_released(dt_view_t *self, double x, double y, int which, uint32_t sta
     dt_control_queue_redraw_center();
     return 1;
   }
+  // A drag the release ended whose shape does not claim the release, or a drag the mask GUI
+  // dropped while the button was down: the commit it held back lands now, on the module it was
+  // captured for (see _delayed_history_commit()).
+  if(!IS_NULL_PTR(_pending_mask_commit_module)) dt_gui_throttle_queue(dev, _delayed_history_commit, dev);
 
   // module
   if(dev->gui_module && dev->gui_module->enabled && dev->gui_module->button_released
