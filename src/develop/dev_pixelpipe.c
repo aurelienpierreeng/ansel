@@ -2015,17 +2015,14 @@ void dt_dev_pixelpipe_change(dt_dev_pixelpipe_t *pipe)
 
   // A resync that commits pieces keys them against the forms of this moment, and the runs until the
   // next one render those same forms (see dt_dev_pixelpipe_t.forms). A zoom or a cache request
-  // commits nothing and keeps the forms the pieces were keyed against. Comparing the two snapshots
-  // by pointer is exact: the old one holds a reference on each of its forms, so dt_masks_cow_touch()
-  // clones any of them before an edit.
+  // commits nothing and keeps the forms the pieces were keyed against. The new snapshot is taken
+  // before the old one is let go, so that the comparison of the two is exact.
   gboolean forms_moved = FALSE;
   if(status & (DT_DEV_PIPE_REMOVE | DT_DEV_PIPE_SYNCH | DT_DEV_PIPE_TOP_CHANGED))
   {
     GList *keyed_forms = pipe->forms;
     pipe->forms = dt_masks_snapshot_current_forms(pipe->dev, FALSE);
-    for(const GList *a = keyed_forms, *b = pipe->forms; !forms_moved && (a || b);
-        a = g_list_next(a), b = g_list_next(b))
-      forms_moved = IS_NULL_PTR(a) || IS_NULL_PTR(b) || a->data != b->data;
+    forms_moved = !dt_masks_forms_snapshots_same(keyed_forms, pipe->forms);
     dt_masks_forms_snapshot_release(&keyed_forms);
   }
 

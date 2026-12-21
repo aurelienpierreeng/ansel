@@ -197,7 +197,9 @@ static guint32 _last_request_time = 0;
  * A gesture is an edit made from an event sent to a bauhaus slider or to its popup, or to a
  * widget carrying DT_DEV_HISTORY_GESTURE_WIDGET, a curve's graph; for a key, to the widget
  * that has the focus; for the wheel, also to a widget carrying
- * DT_DEV_HISTORY_SCROLL_GESTURE_WIDGET, the darkroom's image. An edit the slot cannot show
+ * DT_DEV_HISTORY_SCROLL_GESTURE_WIDGET, the darkroom's image, which the wheel on a shape is sent
+ * to as well. The forms such a gesture moves are not in the slot: each resync keys and renders the
+ * pieces from the forms of its moment (dt_dev_pixelpipe_t.forms). An edit the slot cannot show
  * (dt_dev_history_can_defer_commit()) is queued like any other.
  *
  * Order is kept as in the queue. The settling edit lands after what was queued before it, and

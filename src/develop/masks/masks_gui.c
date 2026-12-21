@@ -374,8 +374,8 @@ GtkWidget *dt_masks_shape_buttons_create(const dt_masks_shape_buttons_config_t *
 typedef struct dt_masks_gui_interaction_slider_t
 {
   /* The row this slider drives, named by IDENTITY and never held as a pointer. A slider outlives
-   * many mutations of the group it points into: it commits history on every step, each commit
-   * re-snapshots dev->forms, and the next step's copy-on-write then clones the group -- so a
+   * many mutations of the group it points into: every step is resynced, each resync snapshots
+   * dev->forms, and the next step's copy-on-write then clones the group -- so a
    * cached dt_masks_form_group_t* would, from the second step on, address the abandoned copy
    * while the snapshots it was supposed to leave frozen kept the edits. */
   dt_develop_t *dev;
@@ -393,9 +393,9 @@ typedef struct dt_masks_gui_interaction_slider_t
 // treeviews (opacity text, etc.).
 //
 // This is called from the slider "value-changed" handler, which fires on every step of a
-// drag. That is fine: the history commit batches the pipeline resync it triggers, so
-// transient values do not flood the pipeline with renders, yet the image updates without
-// waiting for the context menu to be closed.
+// drag. For the focused module that is a gesture (dt_dev_add_history_item()): each step renders
+// from the transient slot and the forms of its resync, and the edit is committed once it settles,
+// so the image updates without waiting for the context menu to be closed.
 static void _masks_gui_interaction_commit(dt_masks_gui_interaction_slider_t *data)
 {
   if(IS_NULL_PTR(data) || IS_NULL_PTR(data->gui)) return;
@@ -532,6 +532,9 @@ GtkWidget *dt_masks_gui_add_interaction_slider(GtkWidget *menu, const char *labe
                    G_CALLBACK(_masks_gui_menu_item_block_activate), NULL);
   gtk_widget_add_events(menu_item, GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK
                                    | GDK_POINTER_MOTION_MASK | GDK_SCROLL_MASK);
+  // The menu item receives the events it forwards to the slider: the edit they make is the
+  // slider's gesture, which commits once settled.
+  g_object_set_data(G_OBJECT(menu_item), DT_DEV_HISTORY_GESTURE_WIDGET, GINT_TO_POINTER(TRUE));
 
   GtkWidget *slider = dt_bauhaus_slider_new_with_range(dt_bauhaus_get_global(), module ? DT_GUI_MODULE(module) : NULL,
                                                        min, max, step, value, digits);
@@ -1479,8 +1482,9 @@ void dt_masks_gui_reset_dragging(dt_masks_form_gui_t *gui)
 gboolean dt_masks_gui_is_dragging(const dt_masks_form_gui_t *gui)
 {
   if(IS_NULL_PTR(gui)) return FALSE;
-  const gboolean dragging = (gui->form_dragging || gui->source_dragging || gui->seg_dragging >= 0 || gui->node_dragging >= 0
-                              || gui->handle_dragging >= 0 || gui->handle_border_dragging >= 0);
+  // A rotation (an ellipse's or a gradient's) is a drag too: the button down at its start, up at its end.
+  const gboolean dragging = (gui->form_dragging || gui->form_rotating || gui->source_dragging || gui->seg_dragging >= 0
+                              || gui->node_dragging >= 0 || gui->handle_dragging >= 0 || gui->handle_border_dragging >= 0);
   dt_control_mouse_is_dragging(dragging);
   return dragging;
 }

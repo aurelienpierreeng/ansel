@@ -109,10 +109,11 @@ are now refcounted (`dt_masks_form_t.refcount`, `src/develop/masks/masks_history
   outlive a shape's event handler either ([`masks-gui.md`](masks-gui.md)).
 - `dt_masks_replace_current_forms()` swaps `dev->forms` wholesale (used when history navigation
   rebuilds it) by releasing the old references and taking new ones — never a raw deep copy.
-- `dt_masks_current_forms_are(dev, snapshot)` tells whether `dev->forms` holds the very objects of
-  a snapshot, in order. Comparing pointers is exact because of the copy-on-write gate above: an
-  edited form is a clone the snapshot does not hold. The history asks it, with the snapshot
-  `dt_dev_history_get_forms_at()` finds below `history_end`, before it lets a slider commit wait.
+- `dt_masks_forms_snapshots_same(a, b)` tells whether two snapshots hold the very same objects, in
+  order. Comparing pointers is exact because of the copy-on-write gate above: an edited form is a
+  clone the older snapshot does not hold. A pipe asks it at each resync, of the forms its pieces
+  were keyed against and the forms it takes, to know whether every piece drawing a shape must be
+  re-keyed ([`pipeline-history.md`](pipeline-history.md)).
 - `pipe->forms` (the pixel-pipeline's own snapshot, taken by every resync that commits pieces and
   held until the next one, `dev_pixelpipe.c`; the pieces are keyed against it) is shared by
   reference the same way. It has exactly one real consumer
