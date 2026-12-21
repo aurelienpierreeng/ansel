@@ -2530,27 +2530,20 @@ void mouse_enter(dt_view_t *self)
 // cacheline (issue #1060 family: "the mask does nothing until you nudge a slider").
 static dt_iop_module_t *_pending_mask_commit_module = NULL;
 
-/* Re-render the mask's owner from the LIVE geometry, without writing history.
+/* Re-render the mask's owner from the live geometry, without writing history, for the drag of a
+ * shape the gesture cannot carry (dt_dev_history_can_defer_commit(): a disabled or distorting
+ * owner, or one with a raster mask). Any other drag is a gesture (mouse_moved()).
  *
- * A drawn shape's geometry lives in dev->forms, not in any module's params. The pipe renders it
- * from pipe->forms, the snapshot every resync that commits pieces takes and keys them against.
- * What the pipe does NOT do on its own is notice that the geometry moved: a piece is re-keyed only
- * when its history item changes, so a drag used to be made visible by committing history on a
- * throttle, mid-drag -- one history rewrite, one DB write job and one full synch_top per
- * throttle tick, with the mask's owner re-hashed against the forms as a side effect.
+ * The geometry lives in dev->forms, not in any module's params: the owner's params are published
+ * unchanged through the transient slot, the drawlayer brush's route (_publish_backend_progress() in
+ * iop/drawlayer/worker.c), only as a ticket onto _sync_focused_in_place(). That resync snapshots the
+ * forms into pipe->forms and re-keys against it the focused piece and every other piece drawing a
+ * moved shape (dt_dev_pixelpipe_change()): only they and what is downstream of them recompute.
  *
- * This is the drawlayer brush's route instead (see _publish_backend_progress() in
- * iop/drawlayer/worker.c): publish the owner's params through the transient channel and flag
- * the main pipe TOP_CHANGED. That routes the resync through _sync_focused_in_place(), which
- * re-commits the ONE focused piece against the snapshot of dev->forms that resync takes -- the
- * blendop hash folds the group's geometry in -- so the piece re-keys from the moved shape and only
- * it and its downstream recompute. The params published are the module's own, unchanged: it is the
- * forms that moved, and the transient slot is only the ticket onto the focused-piece path.
- *
- * Flagged without the killswitch (dt_dev_pixelpipe_or_changed, not _change_pipe), as the
- * drawlayer heartbeat does: a fast drag must not abort every in-flight render or none would
- * ever finish. History is written once, when the interaction ends -- see the commit below,
- * which clears this slot so the pipe goes back to rendering the committed state. */
+ * Flagged without the killswitch (dt_dev_pixelpipe_or_changed(), not _change_pipe()), as the
+ * drawlayer heartbeat is: a fast drag must not abort every render in flight, or none would finish.
+ * History is written once, when the drag ends, by the commit below, which clears the slot so that
+ * the pipe goes back to rendering the committed state. */
 static void _publish_mask_edit_transient(dt_develop_t *dev)
 {
   dt_iop_module_t *module = dev->gui_module;
@@ -2571,6 +2564,12 @@ static void _delayed_history_commit(gpointer data)
    * a callback that re-queues itself never returns. The pending module is left in place so the
    * eventual commit still lands on the owner of the interaction. */
   if(!IS_NULL_PTR(dev->form_gui) && dt_masks_gui_is_dragging(dev->form_gui)) return;
+
+  /* A gesture on a shape (its drag, the wheel, a context-menu slider) settles first. Its commit
+   * records the forms and brings the forms hash to them, so the check below finds nothing left to
+   * commit. Checked the other way round, the commit below would settle the gesture and then commit
+   * the same state a second time, an empty undo step. */
+  dt_dev_history_flush_pending_commits(dev);
 
   dt_iop_module_t *module = _pending_mask_commit_module;
   _pending_mask_commit_module = NULL;
@@ -2878,15 +2877,18 @@ void mouse_moved(dt_view_t *self, double x, double y, double pressure, int which
           && dt_masks_events_mouse_moved(dev, dev->gui_module, x, y, pressure, which))
   {
     masks_handled = TRUE;
-    // There is no shape dragging in creation mode, so no need to commit history.
-    if(!dev->form_gui->creation)
+    /* Each motion of a shape being dragged is a step of a gesture, as a slider's
+     * (develop/dev_history_gui.c): both pipes render it from the transient slot, and the release
+     * commits it. A drag the gesture cannot carry (dt_dev_history_can_defer_commit()) publishes its
+     * owner's params through the slot itself, and its history commit waits for the drag to end
+     * (_delayed_history_commit()). There is no shape dragging in creation mode. Hover changes no
+     * geometry and queues nothing: a commit queued from it would land the steps of a gesture on the
+     * shape, the wheel's or a context-menu slider's, before that gesture ends. */
+    if(!dev->form_gui->creation && dt_masks_gui_is_dragging(dev->form_gui))
     {
-      // A shape being dragged is re-rendered live from the transient slot on every motion, and the
-      // history commit queued with it defers itself until the drag ends (see
-      // _delayed_history_commit). Hover motion changes no geometry and queues nothing: a commit
-      // queued from it would land an edit another path is still holding, the steps of a gesture on
-      // the shape (the wheel, a context-menu slider), before that gesture ends.
-      if(dt_masks_gui_is_dragging(dev->form_gui))
+      if(dt_dev_history_can_defer_commit(dev, dev->gui_module))
+        dt_dev_add_history_item(dev, dev->gui_module, FALSE, TRUE);
+      else
       {
         _publish_mask_edit_transient(dev);
         _queue_delayed_history_commit(dev);

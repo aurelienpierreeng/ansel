@@ -253,9 +253,10 @@ scroll or a held key. One history item, one undo step. The code is in `develop/d
   there moves a curve or a slider of the focused module (its `scrolled()`: toneequal, colorequal,
   graduatednd), while a click or a drag there is left to the queue. The wheel on a shape of the
   focused module is a gesture too, as are the sliders of a shape's context menu (size, fading,
-  rotation, opacity): the forms they edit are not in the slot, but each step's resync keys every
-  piece drawing a shape against the forms of that moment (next section), and the commit records
-  them.
+  rotation, opacity), and the drag of a shape, whose steps `views/darkroom.c` takes at each motion
+  while `dt_masks_gui_is_dragging()`: the forms they edit are not in the slot, but each step's
+  resync keys every piece drawing a shape against the forms of that moment (next section), and the
+  commit records them.
 - **The slot must be able to show it** (`dt_dev_history_can_defer_commit()`): the focused module,
   the only one `_sync_focused_in_place()` serves; enabled, with an enabled history item of its own,
   which gives the piece its enable state, since the first edit of a module, or one that enables
@@ -333,6 +334,9 @@ scroll or a held key. One history item, one undo step. The code is in `develop/d
 - **What a commit does besides the history is done at each step where it must be:** the module's
   `commit_proxy()`, so that `dev->proxy` follows the GUI, and, after a pause
   (`_request_is_switch()`), `SWITCHED` and the killswitch, as that step's commit would have raised.
+  Not for a step of a shape's drag, whatever the pause before it: the positions of a drag do not
+  come back, and the outputs each such step kept would fill the cache with states no render asks
+  for again. Its steps rekey, and only the last one stays, which the commit finds.
   The thumbnail gate in `dt_dev_darkroom_pipeline()` skips a render made while the slot is held for
   the focused module.
 
@@ -340,13 +344,17 @@ scroll or a held key. One history item, one undo step. The code is in `develop/d
 
 *Found `532c0c24da`, 2026-08-28.*
 
-The other half of #1098. `views/darkroom.c` used to make a mask drag visible by committing
-history on the GUI throttle — about once per pipe render, mid-drag: a history rewrite, a DB write
-job and a full `synch_top` per tick, with the shape's owner re-hashed against `dev->forms` only as
-a side effect. It now takes the drawlayer brush's route (`_publish_mask_edit_transient()`,
-mirroring `_publish_backend_progress()` in `iop/drawlayer/worker.c`): on every drag motion,
-publish the owner module's *own, unchanged* params through
-`dt_dev_transient_params_set()` and flag the main pipe `TOP_CHANGED`. That is only a ticket onto
+Each motion of a shape's drag is a step of a gesture (previous section): `mouse_moved()` calls
+`dt_dev_add_history_item()` for the focused module while `dt_masks_gui_is_dragging()`, which
+publishes the owner module's *own, unchanged* params and blend params through
+`dt_dev_transient_params_set()`, keyed by them, and flags both pipes `TOP_CHANGED`; the button
+coming up commits it, never switched. No history is written mid-drag: a commit on the GUI throttle,
+about once per pipe render, costs a history rewrite, a DB write job and a full `synch_top` per tick.
+A drag the gesture cannot carry (`dt_dev_history_can_defer_commit()`: a disabled or distorting
+owner, or one with a raster mask) takes the drawlayer brush's route instead
+(`_publish_mask_edit_transient()`, mirroring `_publish_backend_progress()` in
+`iop/drawlayer/worker.c`): the same publish, keyed by the slot's serial, the main pipe alone
+flagged, and the throttled mask commit below on release. Either way the slot is only a ticket onto
 `_sync_focused_in_place()`, which re-commits the one focused piece against the snapshot of
 `dev->forms` that this resync takes into `pipe->forms` — `dt_iop_commit_params()` folds the group's
 geometry into its blendop hash, and the run renders from the same snapshot — so the piece re-keys
@@ -366,8 +374,32 @@ rasterizing the circle only after the release without the re-key of the other pi
 gesture step, at the same centre as color balance rgb, with it. The median full render went from
 0.107 s to 0.113 s.
 
-Three things a reviewer would otherwise "simplify" away:
+*Measured 2026-12-21, on top of `5659f037aa`*, the drag as a gesture against the drawlayer route,
+with `-d perf -d history -d dev -d masks`, fit zoom, OpenCL, a circle in exposure's group nested in
+color balance rgb's group, three drags of 2.6 to 4.9 s, one of them held still for 1 s mid-way.
+Counted per drag: the `SWITCHED` flags, the commits, and the modules the pipes ran once the last
+step's render was done. Drawlayer route, three drags: the main pipe alone rendered the steps, one
+commit each, at the release, and after it the preview recomputed 6 to 10 modules from the focused
+one down, behind a `TOP_CHANGED` resync (24 to 65 ms preview, 24 to 340 ms main) and a `SYNCH` one
+(41 to 177 ms preview, 40 to 67 ms main). As a gesture: the preview rendered each step (the main
+pipe, at fit zoom, found its outputs), no `SWITCHED` from the press to after the commit, including
+the drag held still, one commit at the release, and no module ran after it on either pipe: the
+commit's render is the last step's. Its one `TOP_CHANGED SYNCH` resync took 290 to 335 ms on the
+preview and 41 to 46 ms on the main pipe, on the darkroom worker. Two undos and two redos after the
+two exposure drags each landed on the state before or after one drag, and the circle in exposure
+followed a drag made with color balance rgb focused.
 
+Four things a reviewer would otherwise "simplify" away:
+
+- **The throttled commit settles the pending gesture before it looks at the forms.** That gesture's
+  commit records the forms and brings the forms hash to them, so the check finds nothing left to
+  commit. The other way round, `dt_dev_history_commit_item_from_gui()` settles the gesture first
+  and then commits the same state again, an empty undo step: it happens when the throttle fires
+  before the settle, which a timeout of 0 makes certain on every release, since
+  `dt_gui_throttle_queue()` then runs the callback inside `button_released()` and the gesture
+  settles from an idle after it. *Seen once on `5659f037aa`*, with `-d history`, during a burst of
+  wheel notches on a circle: two commits 0.16 ms apart in one call chain, 165 ms after the last
+  notch, with the same history hash. Not reproduced over 49 commits of three later runs.
 - **The throttled commit returns without committing while `dt_masks_gui_is_dragging()`**, and
   the button coming up queues it again: `button_released()` does whenever a commit is pending,
   whether or not the shape claims the release, so a drag the shape lets go of unclaimed, or one
@@ -379,10 +411,13 @@ Three things a reviewer would otherwise "simplify" away:
   `_queue_delayed_history_commit()` → `_delayed_history_commit()` → `dt_masks_gui_is_dragging()`;
   returning instead, a 5.4 s drag of 160 motions committed once, at the release, and one undo
   took the shape back. At 200 ms, the same: one commit, at the release.
-- **Flag with `dt_dev_pixelpipe_or_changed()`, not `_change_pipe()`.** The latter also raises the
-  killswitch; per-motion killswitches abort every in-flight render and a fast drag never gets a
-  frame. The drawlayer heartbeat makes the same choice for the same reason.
-- **Clear the transient slot before the commit, and even when nothing changed.** The commit's
+- **Flag with `dt_dev_pixelpipe_or_changed()`, not `_change_pipe()`**, on the drawlayer route as
+  on the gesture's. The latter also raises the killswitch; per-motion killswitches abort every
+  in-flight render and a fast drag never gets a frame. The drawlayer heartbeat makes the same
+  choice for the same reason.
+- **On the drawlayer route, clear the transient slot before the commit, and even when nothing
+  changed.** The slot holds unchanged params, which the history already has; a gesture's slot holds
+  params the history does not have yet, and is cleared after its commit. The commit's
   resync must come from history, and a no-op drag must not leave the slot occupied. When the slot
   was active but `forms_changed` is false, flag the main pipe once so it re-syncs from history
   rather than keeping a render keyed to a slot that no longer exists.
@@ -390,13 +425,14 @@ Three things a reviewer would otherwise "simplify" away:
 The wheel on a shape (size, feather, opacity) and the sliders of a shape's context menu are slider
 gestures (previous section): each step is published by `dt_dev_add_history_item()` and keyed by
 the params and the forms of its resync, not by the slot's serial, and a step after a pause keeps
-the outputs it replaces (`SWITCHED`); the edit is committed once it settles, and that commit
-brings the forms hash to the forms it records (`doc/masks-history.md`), so that a later mask event
-does not read the edit as one still to commit. Without a focused module (the shape manager's
+the outputs it replaces (`SWITCHED`), which a step of a drag never does; the edit is committed
+once it settles, and that commit brings the forms hash to the forms it records
+(`doc/masks-history.md`), so that a later mask event does not read the edit as one still to
+commit. Without a focused module (the shape manager's
 shapes, `libs/shape_manager.c`) there is no slot to render from: the wheel lands through the
 throttled mask commit, and the context-menu sliders through the queue.
 
-Hover motion queues no mask commit: `mouse_moved()` queues it only while
+Hover motion takes no step and queues no mask commit: `mouse_moved()` does either only while
 `dt_masks_gui_is_dragging()`, which counts the rotation of an ellipse or a gradient as a drag. A
 commit queued on hover lands the steps of a gesture on the shape before the gesture ends: it finds
 the forms changed, and `dt_dev_history_commit_item_from_gui()` settles the gesture, commits again,

@@ -198,9 +198,11 @@ static guint32 _last_request_time = 0;
  * widget carrying DT_DEV_HISTORY_GESTURE_WIDGET, a curve's graph; for a key, to the widget
  * that has the focus; for the wheel, also to a widget carrying
  * DT_DEV_HISTORY_SCROLL_GESTURE_WIDGET, the darkroom's image, which the wheel on a shape is sent
- * to as well. The forms such a gesture moves are not in the slot: each resync keys and renders the
- * pieces from the forms of its moment (dt_dev_pixelpipe_t.forms). An edit the slot cannot show
- * (dt_dev_history_can_defer_commit()) is queued like any other.
+ * to as well. The drag of a shape is a gesture too, made of the steps views/darkroom.c takes on
+ * each motion while dt_masks_gui_is_dragging(), and never switched. The forms such a gesture moves
+ * are not in the slot: each resync keys and renders the pieces from the forms of its moment
+ * (dt_dev_pixelpipe_t.forms). An edit the slot cannot show (dt_dev_history_can_defer_commit()) is
+ * queued like any other.
  *
  * Order is kept as in the queue. The settling edit lands after what was queued before it, and
  * anything asked for after it lands after it: it is committed first. So is anything that
@@ -409,7 +411,9 @@ static gboolean _cut_stale_runs(gpointer user_data)
 
 static void _settle(dt_develop_t *dev, dt_iop_module_t *module, const gboolean enable)
 {
-  const gboolean switched = _request_is_switch();
+  // A shape's drag is never switched: its states do not come back, even after a pause. The request
+  // is still timed, so that the edit after the drag is judged against its last step.
+  const gboolean switched = _request_is_switch() && !dt_masks_gui_is_dragging(dev->form_gui);
 
   // What was asked for before lands first: another settling edit, then the queue.
   if(_settling.dev != dev || _settling.module != module || _settling.enable != enable) _commit_settling();
@@ -563,10 +567,12 @@ void dt_dev_add_history_item_real(dt_develop_t *dev, dt_iop_module_t *module, gb
   // does. The session's own strokes commit through dt_dev_history_commit_item_now() instead.
   dt_masks_form_exit_creation(NULL, dev->form_gui);
 
-  /* A step of a slider or curve gesture settles. Not while the slot belongs to another publisher,
-   * a shape being dragged or a drawlayer stroke. dt_dev_history_can_defer_commit() goes first:
-   * it is the one that knows a dev without a GUI. */
-  if(dt_dev_history_can_defer_commit(dev, module) && _request_is_gesture()
+  /* A step of a slider or curve gesture, or of a shape's drag, settles. Not while the slot belongs
+   * to another publisher, a drawlayer stroke or the drag of a shape the slot cannot show
+   * (views/darkroom.c). dt_dev_history_can_defer_commit() goes first: it is the one that knows a
+   * dev without a GUI. */
+  if(dt_dev_history_can_defer_commit(dev, module)
+     && (_request_is_gesture() || dt_masks_gui_is_dragging(dev->form_gui))
      && (_settling.module == module || !dt_dev_transient_params_active(dev, module)))
   {
     _settle(dev, module, enable);
