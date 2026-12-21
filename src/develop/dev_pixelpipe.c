@@ -250,6 +250,32 @@ static void _pipe_set_last_history_item(dt_dev_pixelpipe_t *pipe, dt_dev_history
   dt_dev_free_history_item(previous);
 }
 
+/* A moved shape may be drawn by other modules than the one a resync commits: a shape or a group is
+ * shared by nesting it in several modules' mask groups. Each piece drawing a mask, but `committed`,
+ * is re-keyed against pipe->forms, just replaced. Its params did not change, so its commit_params()
+ * is not run again: only its key, whose blendop hash folds the geometry of its group, nested groups
+ * included. Left with its old key, a piece upstream of the committed one hits the cache and shows
+ * the shape where it was; recomputed, it would store the new shape under the old key. Downstream of
+ * the committed piece, the cumulative hash already changed. Called by both paths of a TOP_CHANGED
+ * resync: the slot's, at each step of a gesture, and the top item's, at the commit of an edit that
+ * moves shapes, which therefore needs no resync of every piece. */
+static void _rekey_masked_pieces(dt_dev_pixelpipe_t *pipe, const dt_dev_history_snapshot_t *snap,
+                                 const dt_dev_pixelpipe_iop_t *committed)
+{
+  for(GList *node = pipe->nodes; node; node = g_list_next(node))
+  {
+    dt_dev_pixelpipe_iop_t *other = (dt_dev_pixelpipe_iop_t *)node->data;
+    if(IS_NULL_PTR(other) || other == committed || IS_NULL_PTR(other->blendop_data)) continue;
+    const dt_develop_blend_params_t *other_blend = (const dt_develop_blend_params_t *)other->blendop_data;
+    if(other_blend->mask_id == 0) continue;
+    const dt_dev_history_item_t *other_hist
+        = dt_dev_history_get_last_item_by_module(snap->items, other->module, snap->history_end);
+    const dt_iop_params_t *other_params
+        = !IS_NULL_PTR(other_hist) ? other_hist->params : other->module->default_params;
+    dt_iop_commit_piece_hash(other->module, other_params, other_blend, pipe, other);
+  }
+}
+
 /* `snap` is the caller's history snapshot (dt_dev_history_snapshot_take): this runs outside
  * history_mutex and must not touch dev->history or dev->history_end directly. `forms_moved` says
  * that pipe->forms, just replaced, differs from the forms the pieces were keyed against. */
@@ -306,25 +332,7 @@ static gboolean _sync_focused_in_place(dt_dev_pixelpipe_t *pipe, const dt_dev_hi
   dt_iop_commit_params(focus, params, blend_params, pipe, piece);
   dt_free(tbuf);
 
-  /* A moved shape may be drawn by other modules than the focused one: a shape or a group is
-   * shared by nesting it in several modules' mask groups. Each piece drawing a mask is re-keyed
-   * against the new forms. Its params did not change, so its commit_params() is not run again:
-   * only its key, whose blendop hash folds the geometry of its group, nested groups included.
-   * Left with its old key, a piece upstream of the focused one hits the cache and shows the
-   * shape where it was until the commit; recomputed, it would store the new shape under the
-   * old key. Downstream of the focused piece, the cumulative hash already changed. */
-  for(GList *node = forms_moved ? pipe->nodes : NULL; node; node = g_list_next(node))
-  {
-    dt_dev_pixelpipe_iop_t *other = (dt_dev_pixelpipe_iop_t *)node->data;
-    if(IS_NULL_PTR(other) || other == piece || IS_NULL_PTR(other->blendop_data)) continue;
-    const dt_develop_blend_params_t *other_blend = (const dt_develop_blend_params_t *)other->blendop_data;
-    if(other_blend->mask_id == 0) continue;
-    const dt_dev_history_item_t *other_hist
-        = dt_dev_history_get_last_item_by_module(snap->items, other->module, history_end);
-    const dt_iop_params_t *other_params
-        = !IS_NULL_PTR(other_hist) ? other_hist->params : other->module->default_params;
-    dt_iop_commit_piece_hash(other->module, other_params, other_blend, pipe, other);
-  }
+  if(forms_moved) _rekey_masked_pieces(pipe, snap, piece);
 
   /* commit_params() writes runtime fields of dsc_out (exposure scales processed_maximum; the others are
    * the white balance and the colorspace), compared one by one as the struct has padding. Each
@@ -2057,6 +2065,9 @@ void dt_dev_pixelpipe_change(dt_dev_pixelpipe_t *pipe)
     {
       dt_dev_pixelpipe_sync_no_history(pipe);
       _synch_top_snapshot(pipe, &snap);
+      // The top items are committed from history, with their keys; the others drawing a moved
+      // shape are re-keyed. The pieces just committed are keyed again, to the same key.
+      if(forms_moved) _rekey_masked_pieces(pipe, &snap, NULL);
     }
   }
   else // DT_DEV_PIPE_ZOOMED DT_DEV_PIPE_CACHE_REQUEST DT_DEV_PIPE_REENTRY

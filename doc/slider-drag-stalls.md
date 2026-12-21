@@ -120,6 +120,16 @@ That makes three writes of the image row and four reloads per commit. Their own 
 show in the stall samples: `dt_image_repository_store()` and `dt_image_repository_load()` are at
 about 0 %. Only the waiting costs.
 
+The pipes wait for it too, when they resync. *Measured 2026-12-21 on top of `f449fabb33`*, Windows, a
+6064x4040 NEF with a 49-item history and a drawn circle, sidecar writing on, with `-d control` and a
+temporary probe timing each wait over 10 ms in `dt_image_cache_get()` and each module's
+`commit_params()`. Each sidecar write kept the entry for writing 250 to 290 ms. `colorin`
+(`dt_image_get_input_profile()`) and `rawprepare` (`_own_gainmaps()`, `image_set_rawcrops()`) take
+it for reading in their `commit_params()`, so the first pipe to commit one of them after a commit
+waited 242 to 271 ms, and its resync took about 300 ms instead of 40: the darkroom worker
+resyncs the pipes one after the other, and the second found the sidecar written. Once in that
+session the GUI thread waited 252 ms for the same write.
+
 ### Removing a waiter moves the wait
 
 | variant, 10 s of drag | stretches > 33 ms | > 50 ms | > 100 ms | worst | asleep on the lock |
@@ -180,6 +190,15 @@ gesture: a gesture commits once, when it settles. That was not measured.
    the two array heads with `add()` on that promise. The sidecar written must stay byte-identical,
    so compare it before and after. At best this gives the "no sidecar" row above: 22–23 % → 18 %.
    Every sidecar write gains from it, including batches from the lighttable.
+
+   The lock mode matters as much as the time. `dt_image_write_sidecar_file()` takes the entry for
+   writing, but `_write_sidecar_file_from_image_locked()` only reads it: it takes a
+   `const dt_image_t *`. Taken for reading, the entry would still keep the history rewrite out,
+   and would let through the readers that wait for it today: `colorin`, `rawprepare` and the GUI
+   thread. This applies to a gesture too, whose settling commit writes the sidecar as well.
+   Two writes of the same sidecar must then be kept apart by something else, for example a lock
+   per image taken only by the sidecar writers. [`lock-audit.md`](lock-audit.md) removed global
+   locks on the strength of this write lock: check each of its entries that relies on it first.
 2. **The history rewrite**, 11 ms under the entry's write lock at every commit. Holding the entry
    lock for less time means giving the history rows a critical section of their own, taken by
    every reader and writer of those rows. `dt_dev_read_history_ext()`, for one, reads them under

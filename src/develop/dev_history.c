@@ -1123,16 +1123,17 @@ void dt_dev_history_commit_item_now(dt_develop_t *dev, dt_iop_module_t *module, 
   // killed at each step, no run would finish before the drag ends. A run that goes on is safe: it
   // commits each module from its history snapshot, keys each piece from the params it committed
   // (dt_iop_commit_params()), and keys and renders the shapes from the forms of its own resync
-  // (dt_dev_pixelpipe_t.forms); a commit that changes the forms is SYNCH, which re-keys every piece
-  // that draws them. Every other commit aborts the runs in flight. Without a GUI there is no run to
-  // keep, and the branches below return at once.
+  // (dt_dev_pixelpipe_t.forms). A commit that records forms is a top resync too: when they moved
+  // since the pipe's last resync, that resync re-keys every other piece drawing them, so that the
+  // commit of a shape's drag finds the render of its last step without recommitting every module.
+  // Every other commit aborts the runs in flight. Without a GUI there is no run to keep, and the
+  // branches below return at once.
   const gboolean params_only = dev->gui_attached && !IS_NULL_PTR(module) && !add_new_pipe_node
                                && !switched && !has_raster;
   if(params_only)
   {
-    const dt_dev_pixelpipe_change_t flag = has_forms ? DT_DEV_PIPE_SYNCH : DT_DEV_PIPE_TOP_CHANGED;
-    dt_dev_pixelpipe_or_changed(dev->preview_pipe, flag);
-    dt_dev_pixelpipe_or_changed(dev->pipe, flag);
+    dt_dev_pixelpipe_or_changed(dev->preview_pipe, DT_DEV_PIPE_TOP_CHANGED);
+    dt_dev_pixelpipe_or_changed(dev->pipe, DT_DEV_PIPE_TOP_CHANGED);
     dt_geometry_chain_rebuild(dev);
   }
   else if(!IS_NULL_PTR(module) && !(has_forms || has_raster) && !add_new_pipe_node)

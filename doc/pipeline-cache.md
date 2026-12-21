@@ -61,7 +61,8 @@ Those raise `DT_DEV_PIPE_SWITCHED`, which sets
 `pipe->keep_outputs` for the run that renders the new state: it writes every output into a new
 cacheline, so the outputs of the state just left are still there, and switching back is a chain of
 exact hits. The flag drops when that run completes. Only the source of a change knows it is a
-switch; the pipe's change status does not (`SYNCH` also carries slider commits on masked modules).
+switch; the pipe's change status does not (`TOP_CHANGED` carries the steps and the commits of a
+slider alike).
 
 ### Raster masks are dedicated side-band cachelines
 
@@ -1355,7 +1356,8 @@ previous one, see "An edit after a pause keeps the state it leaves, whatever the
 Two things a reviewer would otherwise simplify:
 
 - **The pipe's change status cannot tell a switch from a drag.** `SYNCH` also carries every slider
-  commit on a module with a drawn or raster mask, and crop/ashift edits; the darkroom worker raises
+  commit on a module with a raster mask, and crop/ashift edits, and `TOP_CHANGED` every other
+  slider commit, a module with a drawn mask included; the darkroom worker raises
   `TOP_CHANGED` on its own whenever the history hash moved (`_resync_pipe_with_history()`), toggles
   included. Keeping outputs on every `SYNCH` gives each step of a masked-module drag its own
   cachelines and its own vRAM, which fills a 6 GB card within seconds. Only the source knows.

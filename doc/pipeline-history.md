@@ -172,10 +172,28 @@ each of them, broken alone, leaves nothing on screen until the drag ends.
 
 "Nothing else" is: a module (not the mask manager), no change in the set of pipe nodes
 (`add_new_pipe_node`), not marked `switched`, and no raster mask. A commit that changes the forms is
-one too: the item records them (`include_masks`), so its flag is `SYNCH`, which re-keys every piece
-that draws them, and a run in flight goes on safely because it keys and renders the shapes from
-the forms of its own resync (next paragraph). Moving a shape and dragging a slider of a module
-with a drawn mask are both params-only commits.
+one too, and its flag is `TOP_CHANGED` like any other: the top items are committed from history,
+and when the forms moved since the pipe's last resync, `_rekey_masked_pieces()`
+(`dev_pixelpipe.c`) re-keys every other piece that draws a mask, as each step of a gesture does
+(below). A run in flight goes on safely because it keys and renders the shapes from the forms of
+its own resync (next paragraph). Moving a shape and dragging a slider of a module with a drawn mask
+are both params-only commits.
+
+*Measured 2026-12-21, on top of `f449fabb33`*, `-d perf -d history -d dev -d masks -d control`,
+fit zoom, OpenCL, a circle in exposure's group nested in color balance rgb's group, a 49-item
+history, sidecar writing on, both pipes counted; a temporary probe timed each module's
+`commit_params()` and each wait on the image cache entry. Every item records the forms once the
+image has a drawn shape, so the flag decides the cost of every commit there. A full resync (`SYNCH`)
+commits every piece, in about 40 ms per pipe. As `TOP_CHANGED`, the commit of a drag
+recommits the pieces from the edited module down: 22 to 28 ms per pipe for a drag in color balance
+rgb, 35 to 43 ms for one in exposure, and no module runs after either. What a resync takes beyond
+that is a wait: the sidecar written after each commit holds the image's cache entry for writing for
+250 to 290 ms, and `colorin` and `rawprepare` read that entry in their `commit_params()`
+(`dt_image_get_input_profile()`, `_own_gainmaps()`, `image_set_rawcrops()`). The first pipe to
+commit one of them after the commit waits for the sidecar, 242 to 271 ms, and the other finds it
+written. A full resync always commits them, and so does the top resync of a module upstream of
+`colorin`: 310 ms on the preview after a drag in exposure. The top resync of color balance rgb,
+downstream of both, does not wait.
 
 **A pipe keys and renders the shapes from the forms of its last resync.** `pipe->forms` is a
 refcounted snapshot of `dev->forms`, replaced by every resync that commits pieces
@@ -385,7 +403,9 @@ one down, behind a `TOP_CHANGED` resync (24 to 65 ms preview, 24 to 340 ms main)
 pipe, at fit zoom, found its outputs), no `SWITCHED` from the press to after the commit, including
 the drag held still, one commit at the release, and no module ran after it on either pipe: the
 commit's render is the last step's. Its one `TOP_CHANGED SYNCH` resync took 290 to 335 ms on the
-preview and 41 to 46 ms on the main pipe, on the darkroom worker. Two undos and two redos after the
+preview and 41 to 46 ms on the main pipe, on the darkroom worker: one slow pipe and one fast, the
+split of the wait for the sidecar write measured since. It is a top resync since (both in "A
+params-only commit lets the runs in flight finish"). Two undos and two redos after the
 two exposure drags each landed on the state before or after one drag, and the circle in exposure
 followed a drag made with color balance rgb focused.
 
