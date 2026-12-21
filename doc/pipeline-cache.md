@@ -56,7 +56,8 @@ output's pinned OpenCL image.
 **Reusing in place forgets the previous state.** That is right for the steps of a drag or a pan,
 whose states do not come back, and wrong for a module toggle, an undo, a jump in history or any
 edit made after a pause (a slider step, a scroll notch, a typed value, a combobox entry, a check
-box), after which going back is the likely next step. Those raise `DT_DEV_PIPE_SWITCHED`, which sets
+box; not a step of a shape's drag, see below), after which going back is the likely next step.
+Those raise `DT_DEV_PIPE_SWITCHED`, which sets
 `pipe->keep_outputs` for the run that renders the new state: it writes every output into a new
 cacheline, so the outputs of the state just left are still there, and switching back is a chain of
 exact hits. The flag drops when that run completes. Only the source of a change knows it is a
@@ -1491,10 +1492,13 @@ outside any event, so it is never switched. Nothing recognises a source any more
 `dt_gui_widgets_choice_begin()/end()/announced()` and the `GtkToggleButton` test on the current
 event are gone.
 
-What the rule does not reach, read from the code and not measured: **the state before a mask
-edit.** While a shape is dragged or scrolled, `_publish_mask_edit_transient()` (`views/darkroom.c`)
-feeds the pipe through the transient slot, and those runs rekey. The state before the edit is gone
-before the commit that ends it arrives, and that commit, made from a timer, is not switched.
+What the rule leaves out on purpose: **the steps of a shape's drag.** A drag is a gesture
+(`develop/dev_history_gui.c`) whose steps are never switched, whatever the pause before them, and
+nor is its commit: the positions of a drag do not come back, and the outputs each step after a
+pause kept would fill the cache with states no render asks for again. Its runs rekey, so the state
+before the drag is gone by the release, and the commit finds the last step's outputs
+(`doc/pipeline-history.md`, measured there). The wheel on a shape and the sliders of its context
+menu are switched as any slider.
 
 Measured in the darkroom with `--disable-opencl` and `-d perf -d dev -d pipecache`, on a 602x402 px
 preview of a Sony ARW (6048x4024) opened without history, exposure edited by hand with real mouse
