@@ -1031,12 +1031,12 @@ uint64_t dt_dev_history_compute_hash(dt_develop_t *dev) REQUIRES_SHARED(dev->his
  * slider-drag input on the GTK main loop, and its headless timeout is zero -- the
  * engine entry it drains into is dt_dev_history_commit_item_now() below. */
 
-/* Whether the forms are those the history last recorded: an edit of them must abort the run in
- * flight, since dt_dev_pixelpipe_process() reads the forms afresh at its entry while the pieces
- * were keyed at the resync before it. The history records them in the last item that carries a
- * snapshot. Comparing pointers is exact: a recorded form is shared by that snapshot, so
- * dt_masks_cow_touch() clones it before any edit, and a form created since is a pointer the
- * snapshot does not hold. */
+/* Whether the forms are those the history last recorded. A gesture renders from the transient slot,
+ * which re-keys the focused piece only (_sync_focused_in_place()): forms edited since the history
+ * recorded them may be drawn by other pieces, which only a resync of every piece re-keys. The
+ * history records them in the last item that carries a snapshot. Comparing pointers is exact: a
+ * recorded form is shared by that snapshot, so dt_masks_cow_touch() clones it before any edit,
+ * and a form created since is a pointer the snapshot does not hold. */
 static gboolean _forms_unchanged(dt_develop_t *dev) REQUIRES_SHARED(dev->history_mutex)
 {
   return dt_masks_current_forms_are(dev, dt_dev_history_get_forms_at(dev->history, dt_dev_get_history_end_ext(dev)));
@@ -1073,7 +1073,6 @@ void dt_dev_history_commit_item_now(dt_develop_t *dev, dt_iop_module_t *module, 
              "[dt_dev_add_history_item_real] tid %lu (GUI thread) blocked %.2f ms acquiring history_mutex\n",
              (unsigned long)pthread_self(), _wrlock_wait_ms);
 
-  const gboolean forms_unchanged = _forms_unchanged(dev);
   add_new_pipe_node = dt_dev_add_history_item_ext(dev, module, enable, FALSE);
   dt_pthread_rwlock_unlock(&dev->history_mutex);
   dt_dev_undo_end_record(dev);
@@ -1129,15 +1128,17 @@ void dt_dev_history_commit_item_now(dt_develop_t *dev, dt_iop_module_t *module, 
 
   const gboolean has_raster = module && dt_iop_module_has_raster_mask(module);
 
-  // A module's params and nothing else, which each step of a slider drag commits several times a
-  // second: the flags of the two branches below, without the killswitch _change_pipe() raises with
-  // them. The runs in flight finish and are shown, and the next ones render the change; killed at
-  // each step, no run would finish before the drag ends. A run that goes on is safe: it commits
-  // each module from its history snapshot and keys each piece from the params it committed
-  // (dt_iop_commit_params()). Every other commit aborts the runs in flight. Without a GUI there is
-  // no run to keep, and the branches below return at once.
+  // A module's params, and the forms it draws, which each step of a slider drag commits several
+  // times a second: the flags of the two branches below, without the killswitch _change_pipe()
+  // raises with them. The runs in flight finish and are shown, and the next ones render the change;
+  // killed at each step, no run would finish before the drag ends. A run that goes on is safe: it
+  // commits each module from its history snapshot, keys each piece from the params it committed
+  // (dt_iop_commit_params()), and keys and renders the shapes from the forms of its own resync
+  // (dt_dev_pixelpipe_t.forms); a commit that changes the forms is SYNCH, which re-keys every piece
+  // that draws them. Every other commit aborts the runs in flight. Without a GUI there is no run to
+  // keep, and the branches below return at once.
   const gboolean params_only = dev->gui_attached && !IS_NULL_PTR(module) && !add_new_pipe_node
-                               && !switched && forms_unchanged && !has_raster;
+                               && !switched && !has_raster;
   if(params_only)
   {
     const dt_dev_pixelpipe_change_t flag = has_forms ? DT_DEV_PIPE_SYNCH : DT_DEV_PIPE_TOP_CHANGED;

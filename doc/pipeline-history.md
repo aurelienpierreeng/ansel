@@ -171,13 +171,36 @@ each of them, broken alone, leaves nothing on screen until the drag ends.
   drag does not write one at every step.
 
 "Nothing else" is: a module (not the mask manager), no change in the set of pipe nodes
-(`add_new_pipe_node`), not marked `switched`, no raster mask, and forms unchanged since the history
-last recorded them. That last test compares `dev->forms` with the snapshot of the last item that
-carries one, by pointer, which is exact: a recorded form is shared by that snapshot, so
-`dt_masks_cow_touch()` clones it before any edit. A form change must abort, because
-`dt_dev_pixelpipe_process()` reads the forms afresh at its entry while the pieces were keyed at the
-resync before it. A slider of a module with a drawn mask is therefore a params-only commit; drawing
-the mask is not.
+(`add_new_pipe_node`), not marked `switched`, and no raster mask. A commit that changes the forms is
+one too: the item records them (`include_masks`), so its flag is `SYNCH`, which re-keys every piece
+that draws them, and a run in flight goes on safely because it keys and renders the shapes from
+the forms of its own resync (next paragraph). Moving a shape and dragging a slider of a module
+with a drawn mask are both params-only commits.
+
+**A pipe keys and renders the shapes from the forms of its last resync.** `pipe->forms` is a
+refcounted snapshot of `dev->forms`, replaced by every resync that commits pieces
+(`dt_dev_pixelpipe_change()` with `REMOVE`, `SYNCH` or `TOP_CHANGED`,
+`dt_dev_pixelpipe_synch_all()`, `dt_dev_pixelpipe_synch_top()`) and held until the next one; a zoom
+or a cache request keeps it. `dt_iop_commit_params()` folds the group geometry of `pipe->forms`
+into the blendop hash, and the run, its ROI planning included, resolves the shapes in that same
+list. A shape the GUI moves after a resync is therefore rendered by the run its own resync
+precedes, under its own key: a cacheline never holds the pixels of shapes other than those of its
+key.
+
+*Measured 2026-12-21, on top of `72e7b9add4` without `998feb398f` and `997bf27923`*, with
+`-d perf -d history -d dev`, fit zoom (565x848), OpenCL, exposure with a drawn circle, pipe
+recompute timeout 200 ms; the shape is dragged for about 5 s, then released:
+
+| after the release | forms snapshot per run, forms commit aborts | forms snapshot per resync |
+|---|---|---|
+| preview run killed by the commit | after 0.093 s | none |
+| preview recompute | 0.137 s | 0.126 s, 0.105 s |
+| preview up to date | 0.47 s | 0.37 s, 0.29 s |
+| full resync of the commit | 0.151 + 0.041 s | 0.087 + 0.043 s, both pipes then hit the cache |
+
+The two values are two drags on the same image. The worker loop notices the new history hash
+before the commit flags `SYNCH`, so a top resync of both pipes (about 0.04 s each) and the preview
+recompute come first, and the commit's full resync follows them.
 
 **A run that finishes must key its pieces from the params it commits.** `dt_iop_commit_params()`
 keys the piece with `_iop_state_hash()` over the params and blend params it was handed.
@@ -321,11 +344,24 @@ a side effect. It now takes the drawlayer brush's route (`_publish_mask_edit_tra
 mirroring `_publish_backend_progress()` in `iop/drawlayer/worker.c`): on every drag motion and
 every scroll step, publish the owner module's *own, unchanged* params through
 `dt_dev_transient_params_set()` and flag the main pipe `TOP_CHANGED`. That is only a ticket onto
-`_sync_focused_in_place()`, which re-commits the one focused piece against the **live**
-`dev->forms` — `dt_iop_commit_params()` folds the group's geometry into its blendop hash, and
-`dt_dev_pixelpipe_process()` re-snapshots `pipe->forms` on every recompute — so the piece re-keys
-from the moved shape and only it and its downstream recompute. Nothing about the shape lives in
-params; the geometry is in `dev->forms`, which is why publishing unchanged params works.
+`_sync_focused_in_place()`, which re-commits the one focused piece against the snapshot of
+`dev->forms` that this resync takes into `pipe->forms` — `dt_iop_commit_params()` folds the group's
+geometry into its blendop hash, and the run renders from the same snapshot — so the piece re-keys
+from the moved shape and only it and its downstream recompute. When the snapshot holds other forms
+than the one the pieces were keyed against, every other piece with a drawn mask is re-keyed too,
+with `dt_iop_commit_piece_hash()` and the params of its last history item: a shape may be shared
+between modules (a group nesting another module's group), and a piece upstream of the focused one
+keyed against the old shape would hit its stale cacheline, or be stored under the old key once
+recomputed. Comparing the two snapshots by pointer is exact, because an edit clones any form a
+snapshot still holds. Nothing about the shape lives in params; the geometry is in `dev->forms`,
+which is why publishing unchanged params works.
+
+*Measured 2026-12-21, on top of `72e7b9add4` without `998feb398f` and `997bf27923`*, with
+`-d perf -d masks`, fit zoom, OpenCL, a circle in exposure's group nested in color balance rgb's
+group, dragged with color balance rgb focused: a probe in `_circle_get_mask_roi()` showed exposure
+rasterizing the circle only after the release without the re-key of the other pieces, and at every
+gesture step, at the same centre as color balance rgb, with it. The median full render went from
+0.107 s to 0.113 s.
 
 Three things a reviewer would otherwise "simplify" away:
 

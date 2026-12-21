@@ -1417,7 +1417,8 @@ static uint64_t _iop_blendop_hash(const dt_iop_module_t *module, const dt_develo
 
   if(module->flags() & IOP_FLAGS_SUPPORTS_BLENDING)
   {
-    // The caller owns the choice of forms list: the commit path passes the live dev->forms
+    // The caller owns the choice of forms list: a pipe's commit passes the forms the pipe is synced
+    // to and renders from (dt_dev_pixelpipe_t.forms), a history item the live dev->forms
     // (dt_dev_history_item_update_from_params falls back to it when no snapshot was taken, so
     // the hash of a module whose blend params reference a mask group can never come out blind
     // to that group's content — issue #1060 family), while history replay passes the snapshot
@@ -1630,12 +1631,25 @@ void dt_iop_commit_params(dt_iop_module_t *module, dt_iop_params_t *params,
   dt_free(string);
 
   // 2. Update the internal hash
+  dt_iop_commit_piece_hash(module, params, blendop_params, pipe, piece);
+
+  dt_print(DT_DEBUG_PARAMS, "[pixelpipe] params commit for %s (%s) in pipe %s with hash %" PRIu64 "\n",
+           module->op, module->multi_name,
+           dt_pixelpipe_get_pipe_name(pipe->type), piece->hash);
+}
+
+void dt_iop_commit_piece_hash(dt_iop_module_t *module, const dt_iop_params_t *params,
+                              const dt_develop_blend_params_t *blendop_params, dt_dev_pixelpipe_t *pipe,
+                              dt_dev_pixelpipe_iop_t *piece)
+{
   // We need to update the blendop params dynamically, because drawn masks (forms)
   // belong to pipeline not to modules user params, and raster masks travel through the pipe.
-  // So, module's blendops depend on the current and whole state of dev->forms if they use them.
+  // So, module's blendops depend on the whole state of the forms if they use them: those the pipe
+  // is synced to and renders from (dt_dev_pixelpipe_t.forms), not dev->forms, which the GUI moves
+  // under a drag between this resync and the run it precedes.
   // Hashed from the params committed here, not from module->params: see _iop_state_hash().
   uint64_t blendop_hash = DT_PIXELPIPE_CACHE_HASH_INVALID;
-  uint64_t hash = _iop_state_hash(module, params, blendop_params, module->dev->forms, &blendop_hash);
+  uint64_t hash = _iop_state_hash(module, params, blendop_params, pipe->forms, &blendop_hash);
 
   /* Some modules seal part of their effective runtime contract only in commit_params(),
    * after reading GUI-only state, pipe mode, or other non-history inputs. Those modules
@@ -1655,10 +1669,6 @@ void dt_iop_commit_params(dt_iop_module_t *module, dt_iop_params_t *params,
    * Invalidate rather than leave the previous plan's value, so a consumer reached before that
    * pass falls back to computing instead of keying on a chain that may no longer be this one. */
   piece->upstream_hash = DT_PIXELPIPE_CACHE_HASH_INVALID;
-
-  dt_print(DT_DEBUG_PARAMS, "[pixelpipe] params commit for %s (%s) in pipe %s with hash %" PRIu64 "\n", 
-           module->op, module->multi_name, 
-           dt_pixelpipe_get_pipe_name(pipe->type), piece->hash);
 }
 
 void dt_iop_gui_reset(dt_iop_module_t *module)

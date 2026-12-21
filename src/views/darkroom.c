@@ -2532,19 +2532,19 @@ static dt_iop_module_t *_pending_mask_commit_module = NULL;
 
 /* Re-render the mask's owner from the LIVE geometry, without writing history.
  *
- * A drawn shape's geometry lives in dev->forms, not in any module's params, and the pipe reads
- * it fresh on every recompute (dt_dev_pixelpipe_process() re-snapshots pipe->forms). What the
- * pipe does NOT do on its own is notice that the geometry moved: a piece is re-keyed only when
- * its history item changes, so a drag used to be made visible by committing history on a
+ * A drawn shape's geometry lives in dev->forms, not in any module's params. The pipe renders it
+ * from pipe->forms, the snapshot every resync that commits pieces takes and keys them against.
+ * What the pipe does NOT do on its own is notice that the geometry moved: a piece is re-keyed only
+ * when its history item changes, so a drag used to be made visible by committing history on a
  * throttle, mid-drag -- one history rewrite, one DB write job and one full synch_top per
  * throttle tick, with the mask's owner re-hashed against the forms as a side effect.
  *
  * This is the drawlayer brush's route instead (see _publish_backend_progress() in
  * iop/drawlayer/worker.c): publish the owner's params through the transient channel and flag
  * the main pipe TOP_CHANGED. That routes the resync through _sync_focused_in_place(), which
- * re-commits the ONE focused piece against the live dev->forms -- dt_iop_compute_blendop_hash()
- * folds the group's geometry in -- so the piece re-keys from the moved shape and only it and
- * its downstream recompute. The params published are the module's own, unchanged: it is the
+ * re-commits the ONE focused piece against the snapshot of dev->forms that resync takes -- the
+ * blendop hash folds the group's geometry in -- so the piece re-keys from the moved shape and only
+ * it and its downstream recompute. The params published are the module's own, unchanged: it is the
  * forms that moved, and the transient slot is only the ticket onto the focused-piece path.
  *
  * Flagged without the killswitch (dt_dev_pixelpipe_or_changed, not _change_pipe), as the

@@ -230,8 +230,8 @@ Two families of retouch code run on the pipeline/worker/CL thread, not the GUI t
 apply each shape's clone/heal/blur/fill, and the ROI planning behind `modify_roi_in()`
 (`rt_compute_roi_in()`, `rt_extend_roi_in_for_clone()`, `rt_extend_roi_in_from_source_clones()`),
 which widens the input to cover every source area. Both resolve the module's mask group and each
-shape in `pipe->forms` — the refcounted, frozen snapshot of the run (see "Forms are refcounted, not
-deep-copied" above) — through `dt_masks_get_from_id_in_pipe()` (`develop/masks.h`), wrapped by
+shape in `pipe->forms` — the refcounted, frozen snapshot the pipe took at its last resync and keyed
+its pieces against (see "Forms are refcounted, not deep-copied" above) — through `dt_masks_get_from_id_in_pipe()` (`develop/masks.h`), wrapped by
 `rt_pipe_group_members()` and `rt_pipe_member_form()`, and read the group id from
 `piece->blendop_data`, never from `self->blend_params`. `iop/spots.c`'s `modify_roi_in()` and
 `_process()` (which `distort_mask()` reuses) follow the same rule with the same resolver. The CPU and OpenCL callbacks share their whole per-shape preamble (lookup,
@@ -246,12 +246,11 @@ pipeline walking that shape's `points` reads freed memory. That is how the ROI p
 history. Export and snapshot devs (`imageio_core.c`, `dev_snapshot.c`'s `frozen`) are the other
 reason: they are built and torn down around a single run.
 
-The snapshot exists during ROI planning because the pipeline guarantees it there:
-`dt_dev_pixelpipe_process()` takes it BEFORE `dt_dev_pixelpipe_get_roi_in()`, so planning and
-processing see the same shapes, and `dt_dev_pixelpipe_get_roi_in()` itself takes a temporary one
-for the length of the walk when called with none (the darkroom's `_update_darkroom_roi` path in
-`develop.c` plans outside any run). `commit_params()` and `rt_resynch_params()` run on the GUI side
-and fall back to a lock-guarded `self->dev->forms` when `pipe->forms` is not populated.
+The snapshot exists during ROI planning because every resync that commits pieces takes it and the
+pipe holds it until the next one, so planning and processing see the shapes the pieces were keyed
+against, and so does the darkroom's `_update_darkroom_roi` path in `develop.c`, which plans outside
+any run. `pipe->forms` is `NULL` only when the image has no shape. `commit_params()` and
+`rt_resynch_params()` fall back to a lock-guarded `self->dev->forms` when `pipe->forms` is `NULL`.
 `rt_masks_get_delta_to_destination()`, `dt_masks_get_area()` and
 `dt_masks_get_mask()` take an already-resolved `dt_masks_form_t*` and do not look up by id.
 

@@ -551,6 +551,18 @@ void dt_iop_gui_update_header(dt_iop_module_t *module);
 void dt_iop_commit_params(dt_iop_module_t *module, dt_iop_params_t *params,
                           struct dt_develop_blend_params_t *blendop_params, struct dt_dev_pixelpipe_t *pipe,
                           struct dt_dev_pixelpipe_iop_t *piece);
+/**
+ * @brief Key @p piece for @p params and @p blendop_params against the forms the pipe is synced to
+ * (dt_dev_pixelpipe_t.forms), without calling the module's commit_params(): the second half of
+ * dt_iop_commit_params(). A resync that replaced those forms re-keys with it a piece committed
+ * earlier, whose params did not change but whose drawn shapes may have.
+ *
+ * @param params the params the piece was committed with: the history snapshot's, never
+ * module->params (see dt_iop_commit_params()).
+ */
+void dt_iop_commit_piece_hash(dt_iop_module_t *module, const dt_iop_params_t *params,
+                              const struct dt_develop_blend_params_t *blendop_params,
+                              struct dt_dev_pixelpipe_t *pipe, struct dt_dev_pixelpipe_iop_t *piece);
 void dt_iop_commit_blend_params(dt_iop_module_t *module, const struct dt_develop_blend_params_t *blendop_params);
 /** make sure the raster mask is advertised if available */
 void dt_iop_set_mask_mode(dt_iop_module_t *module, int mask_mode);
