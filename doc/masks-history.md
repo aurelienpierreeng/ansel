@@ -86,6 +86,16 @@ are now refcounted (`dt_masks_form_t.refcount`, `src/develop/masks/masks_history
   Measured 2026-12-21 on `36909520df`, one circle in a group, timing `dt_dev_masks_update_hash()`
   around that call with `dt_get_wtime()` over 71 commits of the circle's Size slider: 0.0026 ms
   on average, 0.004 ms at most. After the release, 42 s of hovering the circle add no history item.
+- `dt_masks_replace_current_forms()` does the same for the forms it installs (undo, redo, history
+  navigation, history read): they are those of a recorded state, so it brings `dev->forms_hash` to
+  them and clears `dev->forms_changed`. A hash left at the forms of before an undo makes the next
+  throttled mask commit read the undone state as an edit still to record: a click on the shape then
+  adds a history item that changes nothing, and its undo step empties the redo list, so Ctrl+Y
+  restores nothing. Measured 2026-12-21 on `998feb398f`, one circle in a group, two wheel notches,
+  Ctrl+Z, a hover and a click on the circle, then Ctrl+Y (`-d undo -d history`): before, the click
+  records an undo step and the redo does nothing; after, nothing is recorded between the undo and
+  the redo, and the redo restores the notch. Timing `dt_dev_masks_update_hash()` in that call with
+  `dt_get_wtime()` over its 4 calls: 0.001 to 0.011 ms for 3 forms.
 - `dt_masks_cow_touch(dev, form)` is the copy-on-write gate: before *mutating* a form (move,
   resize, remove a group member...), check its refcount. If it's 1 (only `dev->forms` holds it),
   mutate in place. If it's shared (an undo/redo or history snapshot also references it), clone it

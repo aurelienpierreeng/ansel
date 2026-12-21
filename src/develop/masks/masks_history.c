@@ -98,6 +98,14 @@ void dt_masks_replace_current_forms(dt_develop_t *dev, GList *forms)
   // read site (masks.c, group member selection) recomputes lazily on first actual use.
   for(GList *form_node = dev->forms; form_node; form_node = g_list_next(form_node))
     dt_masks_form_invalidate_gravity_center((dt_masks_form_t *)form_node->data);
+
+  // The forms are now those of a recorded state, so they become the ones a later mask event
+  // compares with, as after a commit: hashed now, and no change pending. Left at the forms of
+  // before an undo, the hash makes the next mask event that commits only on a change (the
+  // darkroom's throttled mask commit) read the undone state as an edit still to record: it adds a
+  // history item that changes nothing, and its undo step empties the redo list.
+  dt_dev_masks_update_hash(dev);
+  dev->forms_changed = FALSE;
 }
 
 GList *dt_masks_snapshot_current_forms(dt_develop_t *dev, gboolean reset_changed)

@@ -62,7 +62,8 @@ void dt_masks_form_unref(struct dt_masks_form_t *form);
 struct dt_masks_form_t *dt_masks_cow_touch(struct dt_develop_t *dev, struct dt_masks_form_t *form);
 
 /** replace dev->forms with forms: shares references with `forms`, does not
- *  deep-copy. `forms` is typically a hist->forms snapshot. */
+ *  deep-copy. `forms` is typically a hist->forms snapshot. Brings dev->forms_hash
+ *  to them and clears dev->forms_changed: they are the forms of a recorded state. */
 void dt_masks_replace_current_forms(struct dt_develop_t *dev, GList *forms);
 
 /** snapshot current dev->forms: shares references, does not deep-copy.
