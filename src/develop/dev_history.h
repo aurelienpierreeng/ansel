@@ -365,7 +365,9 @@ void dt_dev_history_settle_pending_edit(struct dt_develop_t *dev);
  * module, the one the slot serves, and an enabled history item of its own, which gives the piece
  * its enable state: the first edit of a module, or one that enables it, changes the pipe's nodes.
  * The edit must also be one that lets the runs in flight finish (dt_dev_history_commit_item_now()):
- * no raster mask, and the forms as the history last recorded them. And the module must not move
+ * no raster mask. The forms may have moved since the history recorded them: the resync of each step
+ * keys every piece that draws a shape against the forms of that moment (dt_dev_pixelpipe_change()),
+ * so a shape slider or the wheel on a shape is a gesture too. And the module must not move
  * pixels (IOP_TAG_DISTORT): the GUI's geometry chain is rebuilt from history, at the commit.
  * GUI thread only.
  */

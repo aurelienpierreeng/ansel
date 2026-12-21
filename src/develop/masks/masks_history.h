@@ -70,10 +70,10 @@ void dt_masks_replace_current_forms(struct dt_develop_t *dev, GList *forms);
  *  Optionally reset dev->forms_changed. */
 GList *dt_masks_snapshot_current_forms(struct dt_develop_t *dev, gboolean reset_changed);
 
-/** Whether dev->forms holds the forms of `snapshot`: the same objects, in the same order.
- *  Comparing pointers is exact for a history snapshot, because dt_masks_cow_touch() clones a
- *  form a snapshot shares before any edit. Takes dev->masks_mutex as reader itself. */
-gboolean dt_masks_current_forms_are(struct dt_develop_t *dev, const GList *snapshot);
+/** Whether two forms snapshots hold the same objects, in the same order. Comparing pointers is
+ *  exact while both snapshots are held: dt_masks_cow_touch() clones a form a snapshot shares
+ *  before any edit, so an edited form is a pointer the older snapshot does not hold. */
+gboolean dt_masks_forms_snapshots_same(const GList *a, const GList *b);
 
 /** Drop every reference a snapshot holds and set it to NULL. NULL-safe. */
 void dt_masks_forms_snapshot_release(GList **snapshot);

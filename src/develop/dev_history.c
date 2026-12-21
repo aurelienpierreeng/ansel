@@ -1031,17 +1031,6 @@ uint64_t dt_dev_history_compute_hash(dt_develop_t *dev) REQUIRES_SHARED(dev->his
  * slider-drag input on the GTK main loop, and its headless timeout is zero -- the
  * engine entry it drains into is dt_dev_history_commit_item_now() below. */
 
-/* Whether the forms are those the history last recorded. A gesture renders from the transient slot,
- * which re-keys the focused piece only (_sync_focused_in_place()): forms edited since the history
- * recorded them may be drawn by other pieces, which only a resync of every piece re-keys. The
- * history records them in the last item that carries a snapshot. Comparing pointers is exact: a
- * recorded form is shared by that snapshot, so dt_masks_cow_touch() clones it before any edit,
- * and a form created since is a pointer the snapshot does not hold. */
-static gboolean _forms_unchanged(dt_develop_t *dev) REQUIRES_SHARED(dev->history_mutex)
-{
-  return dt_masks_current_forms_are(dev, dt_dev_history_get_forms_at(dev->history, dt_dev_get_history_end_ext(dev)));
-}
-
 gboolean dt_dev_history_can_defer_commit(dt_develop_t *dev, dt_iop_module_t *module)
 {
   if(!dev->gui_attached || module != dev->gui_module || !module->enabled
@@ -1051,7 +1040,7 @@ gboolean dt_dev_history_can_defer_commit(dt_develop_t *dev, dt_iop_module_t *mod
   dt_pthread_rwlock_rdlock(&dev->history_mutex);
   const dt_dev_history_item_t *hist
       = dt_dev_history_get_last_item_by_module(dev->history, module, dt_dev_get_history_end_ext(dev));
-  const gboolean deferrable = !IS_NULL_PTR(hist) && hist->enabled && _forms_unchanged(dev);
+  const gboolean deferrable = !IS_NULL_PTR(hist) && hist->enabled;
   dt_pthread_rwlock_unlock(&dev->history_mutex);
   return deferrable;
 }

@@ -122,18 +122,15 @@ GList *dt_masks_snapshot_current_forms(dt_develop_t *dev, gboolean reset_changed
   return forms_snapshot;
 }
 
-gboolean dt_masks_current_forms_are(dt_develop_t *dev, const GList *snapshot)
+gboolean dt_masks_forms_snapshots_same(const GList *a, const GList *b)
 {
-  dt_pthread_rwlock_rdlock(&dev->masks_mutex);
-  const GList *current = dev->forms;
-  while(current && snapshot && current->data == snapshot->data)
+  // Walk both lists in step, until one ends or two entries name different form objects.
+  while(a && b && a->data == b->data)
   {
-    current = g_list_next(current);
-    snapshot = g_list_next(snapshot);
+    a = g_list_next(a);
+    b = g_list_next(b);
   }
-  const gboolean same = IS_NULL_PTR(current) && IS_NULL_PTR(snapshot);
-  dt_pthread_rwlock_unlock(&dev->masks_mutex);
-  return same;
+  return IS_NULL_PTR(a) && IS_NULL_PTR(b);
 }
 
 void dt_masks_forms_snapshot_release(GList **snapshot)

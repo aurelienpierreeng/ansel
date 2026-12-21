@@ -2881,12 +2881,16 @@ void mouse_moved(dt_view_t *self, double x, double y, double pressure, int which
     // There is no shape dragging in creation mode, so no need to commit history.
     if(!dev->form_gui->creation)
     {
-      // A shape being dragged is re-rendered live from the transient slot on every motion;
-      // hover motion changes no geometry and gets nothing. The history commit queued below
-      // defers itself until the drag ends (see _delayed_history_commit).
+      // A shape being dragged is re-rendered live from the transient slot on every motion, and the
+      // history commit queued with it defers itself until the drag ends (see
+      // _delayed_history_commit). Hover motion changes no geometry and queues nothing: a commit
+      // queued from it would land an edit another path is still holding, the steps of a gesture on
+      // the shape (the wheel, a context-menu slider), before that gesture ends.
       if(dt_masks_gui_is_dragging(dev->form_gui))
+      {
         _publish_mask_edit_transient(dev);
-      _queue_delayed_history_commit(dev);
+        _queue_delayed_history_commit(dev);
+      }
     }
 
     handled = TRUE;
@@ -3290,12 +3294,14 @@ int scrolled(dt_view_t *self, double x, double y, int up, int state, int delta_y
     dt_control_queue_redraw_center();
     if(!dev->form_gui->creation)
     {
-      // Every scroll step changes the shape (size, feather or opacity) and is rendered live
-      // from the transient slot at once; a burst of steps then lands ONE history commit when
-      // the throttle fires after the last one, which also clears the slot. Scrolling has no
-      // "release" the way a drag does, so the throttle is what marks the end of the burst.
-      _publish_mask_edit_transient(dev);
-      _queue_delayed_history_commit(dev);
+      // Every scroll step changes the shape (size, feather or opacity). It is a gesture, as the
+      // wheel on a slider is: each step renders from the transient slot, and the edit is committed
+      // once it settles (dt_dev_add_history_item()). Without a focused module there is no slot to
+      // render from, and the throttled mask commit lands the edit.
+      if(IS_NULL_PTR(dev->gui_module))
+        _queue_delayed_history_commit(dev);
+      else
+        dt_dev_add_history_item(dev, dev->gui_module, FALSE, TRUE);
     }
 
     return TRUE;
