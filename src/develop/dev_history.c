@@ -945,6 +945,12 @@ gboolean dt_dev_add_history_item_ext(dt_develop_t *dev, struct dt_iop_module_t *
     dt_print(DT_DEBUG_HISTORY, "[dt_dev_add_history_item_ext] committing masks for module %s at history position %i\n", module->name(), hist->num);
     // FIXME: this copies ALL drawn masks AND masks groups used by all modules to any module history using masks.
     // Kudos to the idiots who thought it would be reasonable. Expect database bloating and perf penalty.
+    // The forms recorded here become the ones a later mask event compares with: hashed now, and
+    // forms_changed cleared by the snapshot. Left at the forms of an older commit, the hash makes
+    // the next mask event that commits only on a change (the darkroom's throttled mask commit,
+    // which a mere hover queues) read this edit as one still to record: it adds a history item and
+    // an undo step that change nothing.
+    dt_dev_masks_update_hash(dev);
     forms_snapshot = dt_masks_snapshot_current_forms(dev, TRUE);
   }
   // else forms_snapshot stays NULL

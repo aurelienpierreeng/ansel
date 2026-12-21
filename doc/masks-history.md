@@ -77,6 +77,15 @@ are now refcounted (`dt_masks_form_t.refcount`, `src/develop/masks/masks_history
 - `dt_masks_snapshot_current_forms()` takes a reference on each current `dev->forms` element
   instead of copying it. Multiple `hist->forms` snapshots (and `dev->forms` itself) can share the
   exact same `dt_masks_form_t*`.
+- A commit that records the forms (`dt_dev_add_history_item_ext()`) first brings `dev->forms_hash`
+  to them (`dt_dev_masks_update_hash()`), and its snapshot clears `dev->forms_changed`. That pair is
+  what the darkroom's throttled mask commit (`_delayed_history_commit()`) compares with, and it
+  commits only when the forms changed since. A hash left at the forms of an older commit makes it
+  read an edit already recorded, a shape's context-menu slider for one, as one still to record:
+  a mere hover over the shape then adds a history item and an undo step that change nothing.
+  Measured 2026-12-21 on `36909520df`, one circle in a group, timing `dt_dev_masks_update_hash()`
+  around that call with `dt_get_wtime()` over 71 commits of the circle's Size slider: 0.0026 ms
+  on average, 0.004 ms at most. After the release, 42 s of hovering the circle add no history item.
 - `dt_masks_cow_touch(dev, form)` is the copy-on-write gate: before *mutating* a form (move,
   resize, remove a group member...), check its refcount. If it's 1 (only `dev->forms` holds it),
   mutate in place. If it's shared (an undo/redo or history snapshot also references it), clone it
