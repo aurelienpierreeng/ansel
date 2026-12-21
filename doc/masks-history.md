@@ -113,8 +113,9 @@ are now refcounted (`dt_masks_form_t.refcount`, `src/develop/masks/masks_history
   a snapshot, in order. Comparing pointers is exact because of the copy-on-write gate above: an
   edited form is a clone the snapshot does not hold. The history asks it, with the snapshot
   `dt_dev_history_get_forms_at()` finds below `history_end`, before it lets a slider commit wait.
-- `pipe->forms` (the pixel-pipeline's own snapshot, taken once per `dt_dev_pixelpipe_process()`
-  call, `pixelpipe_hb.c`) is shared by reference the same way. It has exactly one real consumer
+- `pipe->forms` (the pixel-pipeline's own snapshot, taken by every resync that commits pieces and
+  held until the next one, `dev_pixelpipe.c`; the pieces are keyed against it) is shared by
+  reference the same way. It has exactly one real consumer
   (`iop/retouch.c`, read-only), so no COW gate is needed on that side — `dt_masks_cow_touch`
   already guarantees a GUI-side edit clones instead of mutating a form an in-flight pipeline run
   is holding.

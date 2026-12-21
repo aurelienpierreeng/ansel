@@ -251,8 +251,10 @@ static void _pipe_set_last_history_item(dt_dev_pixelpipe_t *pipe, dt_dev_history
 }
 
 /* `snap` is the caller's history snapshot (dt_dev_history_snapshot_take): this runs outside
- * history_mutex and must not touch dev->history or dev->history_end directly. */
-static gboolean _sync_focused_in_place(dt_dev_pixelpipe_t *pipe, const dt_dev_history_snapshot_t *snap)
+ * history_mutex and must not touch dev->history or dev->history_end directly. `forms_moved` says
+ * that pipe->forms, just replaced, differs from the forms the pieces were keyed against. */
+static gboolean _sync_focused_in_place(dt_dev_pixelpipe_t *pipe, const dt_dev_history_snapshot_t *snap,
+                                       const gboolean forms_moved)
 {
   if(IS_NULL_PTR(pipe) || IS_NULL_PTR(pipe->dev) || IS_NULL_PTR(pipe->dev->gui_module)) return FALSE;
   dt_develop_t *dev = pipe->dev;
@@ -303,6 +305,26 @@ static gboolean _sync_focused_in_place(dt_dev_pixelpipe_t *pipe, const dt_dev_hi
   piece->detail_mask = !IS_NULL_PTR(blend_params) && blend_params->details != 0.0f;
   dt_iop_commit_params(focus, params, blend_params, pipe, piece);
   dt_free(tbuf);
+
+  /* A moved shape may be drawn by other modules than the focused one: a shape or a group is
+   * shared by nesting it in several modules' mask groups. Each piece drawing a mask is re-keyed
+   * against the new forms. Its params did not change, so its commit_params() is not run again:
+   * only its key, whose blendop hash folds the geometry of its group, nested groups included.
+   * Left with its old key, a piece upstream of the focused one hits the cache and shows the
+   * shape where it was until the commit; recomputed, it would store the new shape under the
+   * old key. Downstream of the focused piece, the cumulative hash already changed. */
+  for(GList *node = forms_moved ? pipe->nodes : NULL; node; node = g_list_next(node))
+  {
+    dt_dev_pixelpipe_iop_t *other = (dt_dev_pixelpipe_iop_t *)node->data;
+    if(IS_NULL_PTR(other) || other == piece || IS_NULL_PTR(other->blendop_data)) continue;
+    const dt_develop_blend_params_t *other_blend = (const dt_develop_blend_params_t *)other->blendop_data;
+    if(other_blend->mask_id == 0) continue;
+    const dt_dev_history_item_t *other_hist
+        = dt_dev_history_get_last_item_by_module(snap->items, other->module, history_end);
+    const dt_iop_params_t *other_params
+        = !IS_NULL_PTR(other_hist) ? other_hist->params : other->module->default_params;
+    dt_iop_commit_piece_hash(other->module, other_params, other_blend, pipe, other);
+  }
 
   /* commit_params() writes runtime fields of dsc_out (exposure scales processed_maximum; the others are
    * the white balance and the colorspace), compared one by one as the struct has padding. Each
@@ -689,12 +711,8 @@ void dt_dev_pixelpipe_get_roi_in(dt_dev_pixelpipe_t *pipe, const struct dt_iop_r
   // This function does not support NULL pipes or ad-hoc temp nodes.
 
   // A modify_roi_in() that reads drawn shapes (retouch's source areas) resolves them in
-  // pipe->forms, the refcounted snapshot the run renders from, never in the GUI-owned dev->forms,
-  // which the GUI thread replaces and frees mid-edit. dt_dev_pixelpipe_process() takes its snapshot
-  // before planning, so both see the same shapes; any other caller plans against a snapshot held
-  // for the length of the walk, which it then owns and releases.
-  const gboolean owns_forms = IS_NULL_PTR(pipe->forms);
-  if(owns_forms) pipe->forms = dt_masks_snapshot_current_forms(pipe->dev, FALSE);
+  // pipe->forms, the snapshot the pieces were keyed against and the run renders from, never in the
+  // GUI-owned dev->forms, which the GUI thread replaces and frees mid-edit.
 
   // a modify_roi_in() memoising against the chain above it needs this before the walk starts
   _publish_upstream_hashes(pipe);
@@ -750,8 +768,6 @@ void dt_dev_pixelpipe_get_roi_in(dt_dev_pixelpipe_t *pipe, const struct dt_iop_r
   dt_pixelpipe_cache_set_current_image(prev_image);
   dt_free(image);
   if(pipe_name) dt_free(pipe_name);
-
-  if(owns_forms) dt_masks_forms_snapshot_release(&pipe->forms);
 
   /* ROI planning runs backwards, but rawprepare seals the effective Bayer/X-Trans phase only once
    * the real input crop is known. Forward that authored RAW descriptor now so the downstream RAW
@@ -1805,6 +1821,10 @@ void dt_dev_pixelpipe_synch_all_real(dt_dev_pixelpipe_t *pipe, const char *calle
   dt_dev_history_snapshot_take(pipe->dev, &snap);
   dt_pthread_rwlock_unlock(&pipe->dev->history_mutex);
 
+  // The forms the pieces are keyed against and the runs render from (see dt_dev_pixelpipe_t.forms).
+  dt_masks_forms_snapshot_release(&pipe->forms);
+  pipe->forms = dt_masks_snapshot_current_forms(pipe->dev, FALSE);
+
   _synch_all_snapshot(pipe, &snap, caller_func);
 
   dt_dev_history_snapshot_release(&snap);
@@ -1896,6 +1916,10 @@ void dt_dev_pixelpipe_synch_top(dt_dev_pixelpipe_t *pipe)
   dt_pthread_rwlock_rdlock(&pipe->dev->history_mutex);
   dt_dev_history_snapshot_take(pipe->dev, &snap);
   dt_pthread_rwlock_unlock(&pipe->dev->history_mutex);
+
+  // The forms the pieces are keyed against and the runs render from (see dt_dev_pixelpipe_t.forms).
+  dt_masks_forms_snapshot_release(&pipe->forms);
+  pipe->forms = dt_masks_snapshot_current_forms(pipe->dev, FALSE);
 
   _synch_top_snapshot(pipe, &snap);
 
@@ -1989,6 +2013,22 @@ void dt_dev_pixelpipe_change(dt_dev_pixelpipe_t *pipe)
              "[dt_dev_pixelpipe_change] tid %lu pipe %s held history_mutex for %.2f ms (status 0x%x)\n",
              (unsigned long)pthread_self(), type, _history_mutex_hold_ms, (unsigned)status);
 
+  // A resync that commits pieces keys them against the forms of this moment, and the runs until the
+  // next one render those same forms (see dt_dev_pixelpipe_t.forms). A zoom or a cache request
+  // commits nothing and keeps the forms the pieces were keyed against. Comparing the two snapshots
+  // by pointer is exact: the old one holds a reference on each of its forms, so dt_masks_cow_touch()
+  // clones any of them before an edit.
+  gboolean forms_moved = FALSE;
+  if(status & (DT_DEV_PIPE_REMOVE | DT_DEV_PIPE_SYNCH | DT_DEV_PIPE_TOP_CHANGED))
+  {
+    GList *keyed_forms = pipe->forms;
+    pipe->forms = dt_masks_snapshot_current_forms(pipe->dev, FALSE);
+    for(const GList *a = keyed_forms, *b = pipe->forms; !forms_moved && (a || b);
+        a = g_list_next(a), b = g_list_next(b))
+      forms_moved = IS_NULL_PTR(a) || IS_NULL_PTR(b) || a->data != b->data;
+    dt_masks_forms_snapshot_release(&keyed_forms);
+  }
+
   // The realtime in-place path settles the format contract and the global hash itself (it must,
   // since that hash is cumulative over enabled nodes); the other paths defer it to the
   // unconditional pass below.
@@ -2012,7 +2052,7 @@ void dt_dev_pixelpipe_change(dt_dev_pixelpipe_t *pipe)
   else if(status & DT_DEV_PIPE_TOP_CHANGED)
   {
     // only top history item(s) changed, or a focused module published transient/realtime params
-    if(_sync_focused_in_place(pipe, &snap))
+    if(_sync_focused_in_place(pipe, &snap, forms_moved))
     {
       formats_propagated = TRUE;
     }

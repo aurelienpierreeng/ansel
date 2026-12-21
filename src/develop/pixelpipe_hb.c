@@ -1357,7 +1357,6 @@ void dt_dev_pixelpipe_disable_before(dt_dev_pixelpipe_t *pipe, const char *op)
       dt_opencl_release_device(pipe->devid);                                                                       \
       pipe->devid = -1;                                                                                           \
     }                                                                                                             \
-    dt_masks_forms_snapshot_release(&pipe->forms);                                                                \
     dt_pthread_mutex_unlock(dt_pipeline_threadsafe_mutex());                                                      \
     return 1;                                                                                                     \
   }
@@ -1541,11 +1540,9 @@ int dt_dev_pixelpipe_process(dt_dev_pixelpipe_t *pipe, dt_iop_roi_t roi)
     pipe->dev->color_picker.piece_hash = DT_PIXELPIPE_CACHE_HASH_INVALID;
   }
 
-  // get a snapshot of the mask list: shared by reference (dt_masks_cow_touch on the GUI side
-  // clones instead of mutating in place whenever refcount > 1, so this snapshot stays frozen
-  // even if dev->forms is edited mid-run), not deep-copied on every single pipeline recompute.
-  // Taken before ROI planning, so modify_roi_in() and process() see the same shapes.
-  pipe->forms = dt_masks_snapshot_current_forms(pipe->dev, FALSE);
+  // The shapes come from pipe->forms, the snapshot the resync keyed the pieces against, not from
+  // dev->forms as it is now: a shape the GUI moved since that resync is rendered by the run its
+  // own resync precedes, under its own key.
 
   // Get the roi_out hash of all nodes.
   // Get the previous output size of the module, for cache invalidation.
@@ -1652,7 +1649,6 @@ int dt_dev_pixelpipe_process(dt_dev_pixelpipe_t *pipe, dt_iop_roi_t roi)
       DT_DEBUG_CONTROL_SIGNAL_RAISE(dt_control_signal_get_global(), DT_SIGNAL_CACHELINE_READY, requested_hash,
                                     ready_node_key);
     }
-    dt_masks_forms_snapshot_release(&pipe->forms);
     return 0;
   }
 
@@ -1815,7 +1811,6 @@ int dt_dev_pixelpipe_process(dt_dev_pixelpipe_t *pipe, dt_iop_roi_t roi)
   dt_pthread_mutex_unlock(dt_pipeline_threadsafe_mutex());
 
   // release resources:
-  dt_masks_forms_snapshot_release(&pipe->forms);
   if(pipe->devid >= 0)
   {
     dt_opencl_release_device(pipe->devid);

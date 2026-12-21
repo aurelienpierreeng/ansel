@@ -530,7 +530,10 @@ typedef struct dt_dev_pixelpipe_t
   dt_iop_color_intent_t icc_intent;
   // snapshot of modules iop_order
   GList *iop_order_list;
-  // snapshot of mask list
+  // The forms the pipe is synced to: a refcounted snapshot of dev->forms, replaced by every resync
+  // that commits pieces (dt_dev_pixelpipe_change(), dt_dev_pixelpipe_synch_all()) and held until the
+  // next one. The pieces are keyed against it (dt_iop_commit_params()) and the runs render from it,
+  // so a cacheline never holds the pixels of shapes other than those of its key.
   GList *forms;
   // Publish every provider mask in the global pixelpipe cache, including masks
   // which have no downstream consumer but may be requested by export.

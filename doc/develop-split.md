@@ -110,9 +110,8 @@ cast via `GTK_TOGGLE_BUTTON()` anyway — declare it `GtkWidget*` and the includ
 **Both landed (T1a).** `imageop.h` includes neither; `dt_dev_operation_t` lives in
 `history/history.h`, and `control/settings.h:36-37` carries the note saying so. And the `dev` backpointer's own FIXME (h:296-302) already
 prescribes the inversion: backend has `pipe->dev`, frontend has `darktable.develop`;
-deleting the member is the forcing function. One behavioural trap:
-`dt_iop_commit_params` rehashes from **live** `module->dev->forms` (c:1965) — thread the
-caller's snapshot (`pipe->forms`/`hist->forms`) instead, per the CLAUDE.md threading rule.
+deleting the member is the forcing function. `dt_iop_commit_params` keys the piece against
+`pipe->forms`, the snapshot of the pipe's last resync, not the live `module->dev->forms`.
 
 **`dev_history.c` is 92% engine already** (3370 of 3770 lines) and its GUI content is
 enumerable: 4 notify-style raises (already have `src/history/notify.h` as the template),
