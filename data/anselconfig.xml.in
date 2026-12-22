@@ -217,7 +217,7 @@
     <type min="0">int</type>
     <default>200</default>
     <shortdescription>Pipe recompute timeout (milliseconds)</shortdescription>
-    <longdescription>Timeout preventing intermediate setting steps (e.g. while scrolling) to recompute the pipeline too often. Set to 0 to recompute immediately on module change. Below the default, a render that takes longer than this is abandoned at the next step of a slider drag, so intermediate previews may not show; above it, the image follows the drag with more delay. At 0, each step of an edit other than a slider or curve drag is written to the history and recomputed at once, which can make the interface lag.</longdescription>
+    <longdescription>Longest wait before the image is recomputed after a change. Changes made meanwhile are recomputed together. After a longer pause, the previous image stays in the cache, so going back to it is quick. While a slider, a curve or a shape is dragged, a render that runs longer than this is cut when a newer step waits. Lower, slow modules may show no intermediate image. Higher, the image follows the drag with more delay. At 0, each change is written to the history and recomputed at once, except drags and scrolls on a slider, a curve or a shape. This can make the interface lag.</longdescription>
   </dtconfig>
   <dtconfig>
     <name>processing/gui_throttle_runtime_us</name>
