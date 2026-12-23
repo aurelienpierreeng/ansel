@@ -1965,20 +1965,27 @@ void dt_dev_pixelpipe_change(dt_dev_pixelpipe_t *pipe)
       = (dt_dev_pixelpipe_change_t)dt_atomic_exch_int((dt_atomic_int *)&pipe->changed, DT_DEV_PIPE_UNCHANGED);
 
   gchar *type = _get_debug_pipe_name(pipe, pipe->dev);
-  char *status_str = g_strdup_printf("%s%s%s%s%s%s%s%s",
-                                  (status & DT_DEV_PIPE_UNCHANGED) ? "UNCHANGED " : "",
-                                  (status & DT_DEV_PIPE_REMOVE) ? "REMOVE " : "",
-                                  (status & DT_DEV_PIPE_TOP_CHANGED) ? "TOP_CHANGED " : "",
-                                  (status & DT_DEV_PIPE_SYNCH) ? "SYNCH " : "",
-                                  (status & DT_DEV_PIPE_ZOOMED) ? "ZOOMED " : "",
-                                  (status & DT_DEV_PIPE_CACHE_REQUEST) ? "CACHE_REQUEST " : "",
-                                  (status & DT_DEV_PIPE_REENTRY) ? "REENTRY " : "",
-                                  (status & DT_DEV_PIPE_SWITCHED) ? "SWITCHED " : "");
+  static const struct
+  {
+    dt_dev_pixelpipe_change_t flag;
+    const char *name;
+  } flag_names[] = {
+    { DT_DEV_PIPE_REMOVE, "REMOVE " },
+    { DT_DEV_PIPE_TOP_CHANGED, "TOP_CHANGED " },
+    { DT_DEV_PIPE_SYNCH, "SYNCH " },
+    { DT_DEV_PIPE_ZOOMED, "ZOOMED " },
+    { DT_DEV_PIPE_CACHE_REQUEST, "CACHE_REQUEST " },
+    { DT_DEV_PIPE_REENTRY, "REENTRY " },
+    { DT_DEV_PIPE_SWITCHED, "SWITCHED " },
+  };
+  GString *status_str = g_string_new(NULL);
+  for(size_t k = 0; k < G_N_ELEMENTS(flag_names); k++)
+    if(status & flag_names[k].flag) g_string_append(status_str, flag_names[k].name);
 
   dt_print(DT_DEBUG_DEV, "[dt_dev_pixelpipe_change] pipeline state changing for pipe %s, flag %s\n",
-     type, status_str);
+     type, status_str->str);
 
-  dt_free(status_str);
+  g_string_free(status_str, TRUE);
 
   // mask display off as a starting point
   pipe->mask_display = DT_DEV_PIXELPIPE_DISPLAY_NONE;
