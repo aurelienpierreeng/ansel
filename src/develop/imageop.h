@@ -560,7 +560,7 @@ void dt_iop_commit_params(dt_iop_module_t *module, dt_iop_params_t *params,
  * @param params the params the piece was committed with: the history snapshot's, never
  * module->params (see dt_iop_commit_params()).
  */
-void dt_iop_commit_piece_hash(dt_iop_module_t *module, const dt_iop_params_t *params,
+void dt_iop_commit_piece_hash(dt_iop_module_t *iop, const dt_iop_params_t *params,
                               const struct dt_develop_blend_params_t *blendop_params,
                               struct dt_dev_pixelpipe_t *pipe, struct dt_dev_pixelpipe_iop_t *piece);
 void dt_iop_commit_blend_params(dt_iop_module_t *module, const struct dt_develop_blend_params_t *blendop_params);
