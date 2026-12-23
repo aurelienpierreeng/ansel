@@ -42,6 +42,7 @@
     Copyright (C) 2023, 2025 Alynx Zhou.
     Copyright (C) 2023 Ricky Moon.
     Copyright (C) 2024-2025 Guillaume Stutin.
+    Copyright (C) 2026 Roland Sahli.
     
     darktable is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -611,6 +612,9 @@ void dt_image_remove(const int32_t imgid);
  * dt_image_remove(). The snapshot is dropped, and the removal made permanent, when the undo
  * record is discarded -- which the lighttable does on every view entry. */
 void dt_image_remove_undoable(const int32_t imgid);
+/** @brief Handler invoked when an image has been removed from the database. */
+typedef void (*dt_image_removed_handler_t)(const int32_t imgid);
+void dt_image_set_removed_handler(dt_image_removed_handler_t handler);
 /** duplicates the given image in the database with the duplicate getting the supplied version number. if that
     version already exists just return the imgid without producing new duplicate. called with newversion -1 a new
     duplicate is produced with the next free version number. */
