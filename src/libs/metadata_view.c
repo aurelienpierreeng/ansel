@@ -213,8 +213,6 @@ static const char *_labels[] = {
   N_("categories"),
 };
 
-static gboolean _dndactive = FALSE;
-
 const char *name(struct dt_lib_module_t *self)
 {
   return _("EXIF and IPTC");
@@ -1122,11 +1120,6 @@ static void _select_toggled_callback(GtkCellRendererToggle *cell_renderer, gchar
   gtk_tree_path_free(path);
 }
 
-static void _drag_data_inserted(GtkTreeModel *tree_model, GtkTreePath *path, GtkTreeIter *iter, gpointer user_data)
-{
-  _dndactive = TRUE;
-}
-
 void _menuitem_preferences(GtkMenuItem *menuitem, dt_lib_module_t *self)
 {
   dt_lib_metadata_view_t *d = (dt_lib_metadata_view_t *)self->data;
@@ -1184,7 +1177,6 @@ void _menuitem_preferences(GtkMenuItem *menuitem, dt_lib_module_t *self)
 
   // drag & drop
   gtk_tree_view_set_reorderable(GTK_TREE_VIEW(view), TRUE);
-  g_signal_connect(G_OBJECT(model), "row-inserted", G_CALLBACK(_drag_data_inserted), NULL);
 
   gtk_container_add(GTK_CONTAINER(w), view);
 
