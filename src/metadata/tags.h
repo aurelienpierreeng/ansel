@@ -21,6 +21,7 @@
     Copyright (C) 2022 Miloš Komarčević.
     Copyright (C) 2025 Alynx Zhou.
     Copyright (C) 2025-2026 Aurélien PIERRE.
+    Copyright (C) 2026 BlueBlock.
     
     darktable is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -114,8 +115,8 @@ gboolean dt_tag_exists(const char *name, guint *tagid);
 /** attach a tag on images list. tagid id of tag to attach. img the list of image
  * id to attach tag to */
 gboolean dt_tag_attach_images(const guint tagid, const GList *img, const gboolean undo_on);
-/** attach a tag on images. tagid id of tag to attach. imgid the image
- * id to attach tag to, if < 0 images to act on are used. */
+/** attach a tag on one image. tagid id of tag to attach. imgid the image
+ * id to attach the tag to. An id <= 0 is refused. */
 gboolean dt_tag_attach(const guint tagid, const int32_t imgid, const gboolean undo_on, const gboolean group_on);
 
 /** check if a tag is attached to the given image */
@@ -134,8 +135,8 @@ gboolean dt_tag_attach_string_list(const gchar *tags, const GList *img, const gb
 /** detach tag from images. \param[in] tagid of tag to detach. \param[in] img the list of image id to detach
  * tag from */
 gboolean dt_tag_detach_images(const guint tagid, const GList *img, const gboolean undo_on);
-/** detach tag from images. \param[in] tagid of tag to detach. \param[in] imgid the image id to detach
- * tag from, if < 0 images to act on are used. */
+/** detach tag from one image. \param[in] tagid of tag to detach. \param[in] imgid the image id to detach
+ * tag from. An id <= 0 is refused. */
 gboolean dt_tag_detach(const guint tagid, const int32_t imgid, const gboolean undo_on, const gboolean group_on);
 
 /** detach tags from images that matches name, it is valid to use % to match tag */
