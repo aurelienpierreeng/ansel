@@ -53,6 +53,18 @@ teardown. Any other GUI-thread code that tears down darkroom pipe state must wai
 same way — `dev->exit`/`pipe->shutdown` alone do not guarantee the worker has stopped touching a
 pipe.
 
+**One function does it: `dt_dev_stop_all_pipelines()`** (*on top of `ae24d4ac00`, 2026-12-10*),
+the counterpart of `dt_dev_start_all_pipelines()` in `develop/develop.c`. It sets the flags and waits
+on `running`. Darkroom's `leave()` and Studio Capture's `_studio_dev_teardown()` call it before
+tearing anything down. Studio Capture used to set the flags without waiting, then reload the next
+capture at once: `_studio_dev_setup()` reset `dev->exit` to 0 before the worker, napping between
+ticks, had read it. The old worker went on running for good, on the new image. The job queued for
+that image stayed in the reserved `DT_CTL_WORKER_DARKROOM` slot until the quit, and
+`dt_control_queued_jobs_count()` counted it there. Measured with `-d control` on a Nikon Z6 tethered
+to Studio Capture: the first `develop process image` job ran from 65 s to the quit at 285 s, and the
+one queued at 84 s, for the second capture, never started. The quit window then said "0 tasks are
+still running" and "1 other task, not started, would be dropped".
+
 ## History items are refcounted; the pipe resyncs against a snapshot, not under `history_mutex`
 
 *Found `77c8570b49`, 2026-08-28.*

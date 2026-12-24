@@ -1,6 +1,7 @@
 /*
     This file is part of Ansel,
     Copyright (C) 2026 Aurélien PIERRE.
+    Copyright (C) 2026 Guillaume Stutin.
 
     Ansel is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -33,16 +34,13 @@ extern "C" {
  * @brief Debug channels, selected at runtime with -d <channel>.
  *
  * @details These are MASK BITS, combined into the runtime mask dt_get_debug_flags()
- * returns, with two exceptions worth knowing before adding one:
- *
- *   - DT_DEBUG_ALWAYS is 0, so it matches nothing under a bitwise AND. The dt_print()
- *     family special-cases it by equality. A new channel must never be 0.
- *   - bit 6 (1 << 6) is FREE -- the list jumps from 1 << 5 to 1 << 7. The values are not
- *     contiguous and nothing may assume they are.
+ * returns, with one exception worth knowing before adding one:
+ * DT_DEBUG_ALWAYS is 0, so it matches nothing under a bitwise AND. The dt_print()
+ * family special-cases it by equality. A new channel must never be 0.
  *
  * Bit 31 cannot be spelled as an enumerator (1 << 31 does not fit an `int`), so
- * DT_DEBUG_SUPERVISOR is a macro below. The mask is an int32_t and is now FULL: a new
- * channel needs bit 6, or a wider mask.
+ * DT_DEBUG_SUPERVISOR is a macro below. The mask is an int32_t and every bit is taken:
+ * a new channel needs a wider mask.
  */
 typedef enum dt_debug_thread_t
 {
@@ -54,6 +52,7 @@ typedef enum dt_debug_thread_t
   DT_DEBUG_GTK            = 1 <<  3,
   DT_DEBUG_PERF           = 1 <<  4,
   DT_DEBUG_PIPECACHE      = 1 <<  5,
+  DT_DEBUG_CAMCTL         = 1 <<  6, // the tethered camera (gphoto) and the studio capture view
   DT_DEBUG_OPENCL         = 1 <<  7,
   DT_DEBUG_SQL            = 1 <<  8,
   DT_DEBUG_MEMORY         = 1 <<  9,

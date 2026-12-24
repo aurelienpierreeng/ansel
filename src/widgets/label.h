@@ -1,6 +1,7 @@
 /*
  *    This file is part of Ansel,
  *    Copyright (C) 2026 Aurélien PIERRE.
+ *    Copyright (C) 2026 Guillaume Stutin.
  *
  *    Ansel is free software: you can redistribute it and/or modify
  *    it under the terms of the GNU General Public License as published by
@@ -55,6 +56,10 @@ GtkWidget *dt_ui_section_label_new(const gchar *str);
 
 /** A plain label: start-aligned, capitalised, ellipsized. */
 GtkWidget *dt_ui_label_new(const gchar *str);
+
+/** A label for a status or a message of a sentence or more: start-aligned, and wrapped onto the lines it
+ * needs instead of ellipsized. */
+GtkWidget *dt_ui_wrapping_label_new(const gchar *str);
 
 /*  activate ellipsization of the combox entries */
 void dt_ellipsize_combo(GtkComboBox *cbox);
