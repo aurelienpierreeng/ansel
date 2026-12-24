@@ -1,25 +1,35 @@
 ## Preview Window Management
 
-**Status:** Rewritten 2026-12-21 against the preview-window refactor of `17fdc5aad5`.
+**Status:** Rewritten 2026-12-24 against `1d3797f20b` (session-RAM geometry, monitor keys, dedup).
 
 ## Geometry tracking model
 
-Two regimes, by design:
+Two regimes, by design, **both RAM-only for the current session**:
 
-- **Main monitor** (the one hosting Ansel's main window): geometry lives in session RAM
-  only (`_main_session_geo`). It is never written to disk. Every Ansel launch therefore
-  starts with the preview centered at the default 420×420 (DPI-scaled) — restarting
-  Ansel resets single-screen placement.
-- **External monitors**: geometry is persisted under
-  `ui_last/preview_geometry/<monitor model>` (x, y, width, height, maximized). Model
-  names are used, not Linux monitor indices, so hot-plugging survives re-enumeration.
-  A monitor that is absent keeps its record untouched: fallback opens never write to
-  the absent monitor's entry, so its geometry restores when it is re-plugged within
-  the same session.
+- **Main monitor** (the one hosting Ansel's main window): geometry lives in
+  `_main_session_geo`. Every Ansel launch starts with the preview centered at
+  the default 420×420 (DPI-scaled).
+- **External monitors**: geometry lives in the `_external_geo[]` table
+  (4 slots), keyed by an **in-session monitor key** built by
+  `_preview_get_monitor_key()`: `model@x,y`. The GDK connector name would
+  follow the physical port, but it is not exposed by all backends and
+  headers, so model + current geometry is used instead; two identical panels
+  side by side differ by their layout position.
 
-Closing Ansel resets everything to the single-screen behavior above, deliberately:
-persisting per-monitor state across sessions was rejected to keep the multi-external-
-monitor case simple.
+Nothing is written to `anselrc`: closing Ansel resets everything, deliberately.
+Persisting per-monitor state across sessions was rejected as luxury for simple
+windowing, and to keep the multi-external-monitor case simple. (An earlier
+design persisted external monitors under `ui_last/preview_geometry/<model>`;
+those keys are now orphaned and unused.) No monitor index is ever stored;
+lookups go through `_preview_monitor_by_key()`, so hot-plugging survives
+re-enumeration. A monitor that is absent keeps its record untouched: fallback
+opens never write to the absent monitor's slot, so its geometry restores when
+it is re-plugged within the same session.
+
+Known limits of the keying: changing a monitor's layout position or resolution
+mid-session changes its key (benign: next open falls back to centered-default);
+two identical panels physically swapped between ports inherit each other's
+records (benign: crossed geometry, no crash).
 
 ## Window lifecycle
 
@@ -39,18 +49,21 @@ monitor case simple.
 
 ## Placement
 
-`_resolve_target_monitor()` priority: (1) external monitor used this session, still
-connected; (2) monitor hosting the last preview, still connected; (3) main window's
-monitor; (4) primary monitor. Priorities 1–2 are skipped on Wayland (no client-side
-positioning).
+`_resolve_target_monitor()` priority: (1) an external monitor used this
+session, still connected (RAM table scan); (2) monitor hosting the last
+preview, still connected; (3) main window's monitor; (4) primary monitor,
+falling back to the first monitor. Priorities 1–2 are skipped on Wayland
+(no client-side positioning).
 
-`_apply_window_placement()` loads the resolved monitor's own record; on no match it
-centers at default size **without writing any record**. All placement helpers only
-*record* the target position (`_preview_has_target_pos/_preview_target_x/y`); the
-single actual `gtk_window_move()` happens in `dt_preview_window_spawn()` after
-mapping — pre-map moves are unreliable on X11/Win32. Maximize is applied after
-`gtk_window_present()` for the same reason; the pre-map maximize on Wayland is only
-a compositor hint (`default_size` set to monitor dimensions).
+`_apply_window_placement()` loads the resolved monitor's own session record;
+on no match it centers at default size **without writing any record**. All
+placement helpers only *record* the target position (`dt_preview_target_pos_t`,
+a local struct — never module globals, so no stale coordinate from a previous
+spawn can leak into an un-maximize restore); the single actual
+`gtk_window_move()` happens in `dt_preview_window_spawn()` after mapping —
+pre-map moves are unreliable on X11/Win32. Maximize is applied after
+`gtk_window_present()` for the same reason; the pre-map maximize on Wayland is
+only a compositor hint (`default_size` set to monitor dimensions).
 
 `_preview_restore_frame()` repositions an un-maximized window inside its monitor
 (clamped) or centers at default on an unusable record. It guards NULL `mon_geo` and
@@ -64,13 +77,41 @@ WM frames emitted before `GDK_WINDOW_STATE_MAXIMIZED` settles on X11/Win32, so t
 are not recorded as real geometry. A maximized preview the OS deports onto the main
 monitor (external unplugged) is not recorded: the guard in
 `_preview_window_store_geometry()` skips it, so the next open stays centered-default.
-Un-maximizing restores the pre-maximize frame from the monitor's record.
+Un-maximizing restores the pre-maximize frame from the monitor's record;
+`_preview_window_store_geometry()` is the single authoritative write path for
+geometry, and the un-maximize move uses a local target position.
+
+## Deportation semantics (monitor unplug while preview is shown)
+
+Each monitor's record is independent: geometry is stored per monitor, not per
+window. When the OS deports a preview onto the main monitor after an external
+unplug:
+
+
+- The WM decides the deported geometry; the next configure-event records that
+  live state into the **main monitor's** record — which is why the restored
+  position on the main monitor can mimic the external monitor's one. The
+  deported geometry itself is WM/OS-dependent (observed 2026-12-24: X11 WMs
+  commonly keep the window's size, Windows reverts to a default one); what the
+  code guarantees is only that each monitor's own record survives the unplug.
+  Fighting the WM over this is accepted as out of scope: it would couple us to
+  per-WM behaviours that may change between versions.
+- The external monitor's record (including any intermediate size set just
+  before the unplug) is left untouched by the tracked-disconnected guard, so
+  re-plugging the monitor and opening a preview restores that intermediate
+  size.
+
+Consequence: what is restored on reopen is the size associated with the
+monitor the window lands on, not the last size used anywhere. This is
+deliberate — monitors with different resolutions/DPI keep sizes that fit
+each of them.
 
 ## Hotplug
 
-Per-window `monitor-added`/`monitor-removed` handlers on the `GdkDisplay`
-(disconnected at destroy) re-maximize a maximized preview after a monitor-set change,
-guarded by `close_prepared` against close/hotplug races.
+A single per-window `monitor-added`/`monitor-removed` handler on the
+`GdkDisplay` (`_preview_window_monitor_changed`, disconnected at destroy)
+re-maximizes a maximized preview after a monitor-set change, guarded by
+`close_prepared` against close/hotplug races.
 
 ## Platform specifics
 
@@ -84,9 +125,13 @@ guarded by `close_prepared` against close/hotplug races.
 
 - Only one preview is geometry-tracked at a time; resizing an older window records
   nothing.
-- Identical monitor model strings are indistinguishable; `_preview_monitor_by_name()`
-  returns the first match, which may be the wrong physical panel of a matched pair.
+- Monitor keys use model + geometry, not the physical connector: two identical
+  panels swapped between ports inherit each other's records, and a layout change
+  mid-session invalidates the affected key (both benign, see above).
+- The `_external_geo[]` table drops the record when full and the key is unknown —
+  acceptable for window previews.
 - Color management still assumes the preview sits on the main window's monitor
   (FIXME in `_thumb_draw_image()`).
-- The position restore is not possible on Wayland (protocol forbids client-side positioning);
-size and target monitor are restored, position is compositor-dependent.
+- The position restore is not possible on Wayland (protocol forbids client-side
+  positioning); size and target monitor are restored, position is
+  compositor-dependent.
