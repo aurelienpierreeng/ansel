@@ -924,7 +924,7 @@ unchanged. Its white is the brightest point of its area, each channel's clearest
 its grey the density `DT_SLIDE_GREY_ABOVE_WHITE` = 0.75 above it in each channel: where a normally
 exposed slide shows the scene's mid grey, 18 % (below). The Cineon aims a negative's wand takes are densities of a
 normally exposed negative, which a slide is not. It sets the veil first, as its picker does, from the paper's D max,
-and the saturation to 0, as on a negative's paper.
+and the saturation to `DT_CIBACHROME_SATURATION` ("The saturation a Cibachrome starts with", below).
 
 **The slide's grey, from the films' data sheets.** *On top of `51185caa90`, 2026-12-07.* The wand first took the
 grey at `log10(0.90 / 0.18)` = 0.70 above the white, the density the slide shows at 18 % when it shows its white
@@ -1227,6 +1227,33 @@ Rendering regressions, against the build of "The film in the print": the slide w
 Velvia film and two negative settings render bit for bit as before; the prints without a film render bit for bit as
 the single list's with the mask, in its layout. CPU and OpenCL differ on the Velvia prints by up to 2.7e-3 on the
 short curve and 3.8e-3 on the soft one, by more than 1e-3 on 5 pixels each.
+
+### The saturation a Cibachrome starts with
+
+*On top of `7ed14483e4`, 2026-12-25.* `DT_CIBACHROME_SATURATION`, 0.15, is a look: the prints lacked saturation in use,
+and there is no print of a target on Cibachrome to measure the paper on. It is the value of the saturation slider,
+not a factor under it, so 0 % still prints the curve, the mask and the dyes alone, and an edit already made keeps
+its print. The print wand and the saturation's own set it, it is the slider's default on a Cibachrome, and
+choosing one in **print on** sets it, as leaving it sets 0, unless the saturation was changed by hand. v1, whose
+bias is in that field, is left alone.
+
+The value was chosen on the print's model in Python, 350 draws of channel densities, 0.1 to 1.8 D over the white and
+up to 0.35 or 0.7 D off the neutral, at the wand's contrast with the mask, against the slide as the module shows it
+without a print. The table gives the median chroma ratio at 0 and at 0.15, and the saturation that takes it to 1,
+for the two spreads:
+
+| | ratio at 0 | ratio at 0.15 | evened at |
+|---|---|---|---|
+| no film, short curve | 0.79 / 0.80 | 0.91 / 0.90 | 0.27 / 0.28 |
+| no film, soft curve | 0.88 / 0.86 | 1.00 / 0.96 | 0.16 / 0.20 |
+| Velvia under the Scanlight, short curve | 1.05 / 1.05 | 1.21 / 1.21 | −0.05 / −0.05 |
+| Velvia under the Scanlight, soft curve | 1.25 / 1.18 | 1.43 / 1.33 | −0.20 / −0.16 |
+
+With a film, that model prints more chroma than the IT8's export: 1.03 to 1.17 by hue on the short curve with
+Velvia, against 0.79 to 1.05 measured to the slide's CGATS (above). Those measured ratios average 0.92 on the short
+curve and 0.96 on the soft one; at the model's rate, about 0.11 of ratio per 0.1 of saturation, 0.08 and 0.04 would
+even them. 0.15 is a value between these and the prints without a film, so it leaves the short curve without a film
+under the slide and takes the prints with a film over it, the reds and oranges first. It has not been measured on an export.
 
 ## Dodge and burn
 

@@ -1477,7 +1477,7 @@ static void _auto_print_tooltip_update(dt_iop_negadoctor_gui_data_t *const g,
                                 "shows the mid grey of the scene, as a mid grey at 18 %.\n"
                                 "Not a light source, a specular reflection, dust\n"
                                 "or clear film, which a burnt sky shows: they are lighter than a white.\n"
-                                "It also sets the saturation to 0 %, where the colors follow the paper's curve.");
+                                "It also sets the saturation to its default on Cibachrome, 15 %.");
     gtk_widget_set_tooltip_text(g->auto_print, slide);
     gtk_widget_set_tooltip_text(g->auto_print_label, slide);
     return;
@@ -2259,8 +2259,10 @@ static void apply_auto_exposure(dt_iop_module_t *self)
 // neutral is an eigenvector of eigenvalue 1 and the other two multiply to the determinant, 0.32 to 0.40 for the
 // papers and 0.57 for the generic paper. The saturation makes up for it, so that the colors are as strong as
 // without a paper, in the paper's hues.
+// A slide printed on Cibachrome takes DT_CIBACHROME_SATURATION, its slider's default too; in v1 the field is the bias.
 static inline float _auto_saturation(const dt_iop_negadoctor_params_t *const p)
 {
+  if(p->version == DT_NEGADOCTOR_V2 && _slide_print(p)) return DT_CIBACHROME_SATURATION;
   if(!_paper_dyes(p) || _paper_mode(p)) return 0.0f;
 
   const float(*const M)[3] = dt_print_paper_dyes(p->paper);
@@ -2322,7 +2324,7 @@ static void _auto_print_without_paper(dt_iop_module_t *self, const dt_iop_negado
 // channel's densest value on the film, the grey 0.43 D clearer in each. A slide on Cibachrome takes its contrast for the grade: its white is each channel's
 // clearest value, a 90 % white, and its grey the density DT_SLIDE_GREY_ABOVE_WHITE above it in each, where
 // a normally exposed slide shows the scene's mid grey, 18 %, as the films' data sheets give it.
-// The paper has no gloss, and the colors follow its curve: no saturation.
+// The paper has no gloss, and the colors follow its curve: no saturation, but on Cibachrome (_auto_saturation()).
 static void _auto_print_on_paper(dt_iop_module_t *self, const dt_iop_negadoctor_data_t *const d)
 {
   dt_iop_negadoctor_gui_data_t *g = (dt_iop_negadoctor_gui_data_t *)dt_iop_gui_data(self);
@@ -2351,7 +2353,7 @@ static void _auto_print_on_paper(dt_iop_module_t *self, const dt_iop_negadoctor_
 
   dt_iop_negadoctor_data_t print = *d;
   print.paper_black = p->black;
-  print.paper_saturation = 1.0f;
+  print.paper_saturation = 1.0f + _auto_saturation(p);
   const float ev_low = dt_bauhaus_slider_get_hard_min(g->exposure);
   const float ev_high = dt_bauhaus_slider_get_hard_max(g->exposure);
   // Once the grade is clamped, the grey misses its aim and the white, which was picked, keeps it.
@@ -2368,7 +2370,7 @@ static void _auto_print_on_paper(dt_iop_module_t *self, const dt_iop_negadoctor_
   }
   p->gamma = 0.5f * (low + high);
   p->exposure = exp2f(_paper_ev_for_luminance(&print, white, p->gamma, NEGADOCTOR_WHITE_PRINT, ev_low, ev_high));
-  p->offset = 0.0f;
+  p->offset = _auto_saturation(p);
 }
 
 // Set the black first, then the print exposure and the grade from the film settings and that black, so that the
@@ -2489,8 +2491,18 @@ static void _layers_toggled(GtkToggleButton *toggle, dt_iop_module_t *self)
 static void _print_on_callback(GtkWidget *combobox, dt_iop_module_t *self)
 {
   if(dt_gui_widgets_suppressed()) return;
+  dt_iop_negadoctor_gui_data_t *g = (dt_iop_negadoctor_gui_data_t *)dt_iop_gui_data(self);
   dt_iop_negadoctor_params_t *p = (dt_iop_negadoctor_params_t *)self->params;
+
+  // The saturation goes with the paper as long as it is the one the paper starts with: one set by hand stays
+  const gboolean untouched = (p->offset == _auto_saturation(p));
   p->paper = (dt_print_paper_t)GPOINTER_TO_INT(dt_bauhaus_combobox_get_data(combobox));
+  if(untouched) p->offset = _auto_saturation(p);
+
+  dt_gui_freeze_begin();
+  dt_bauhaus_slider_set(g->saturation, p->offset);
+  dt_gui_freeze_end();
+
   gui_changed(self, combobox, NULL);
   dt_dev_add_history_item(self->dev, self, TRUE, TRUE);
 }
@@ -2910,7 +2922,8 @@ void gui_init(dt_iop_module_t *self)
                                                "and on a paper, its curve.\n"
                                                "Lower it to raise the grade without saturating the colors,\n"
                                                "-100 % prints in grey. The neutrals do not change.\n"
-                                               "The wand sets it to 0 %, and with the paper's primaries only,\n"
+                                               "The wand sets it to 0 %, to 15 % on Cibachrome,\n"
+                                               "and with the paper's primaries only,\n"
                                                "to what makes up for its dyes' desaturation."));
   dt_bauhaus_widget_set_quad_paint(g->saturation, dtgtk_cairo_paint_wand, 0, NULL);
   dt_bauhaus_widget_set_quad_toggle(g->saturation, FALSE);
@@ -2978,7 +2991,14 @@ void gui_changed(dt_iop_module_t *self, GtkWidget *w, void *previous)
     // the paper field goes back to the paper list's default when it holds a paper the new film stock does not
     // print on: a slide's or a black and white negative's
     if(w == g->film_stock && p->film_stock != DT_FILMSTOCK_SLIDE && !_is_paper(p->paper))
+    {
       p->paper = ((const dt_iop_negadoctor_params_t *)self->default_params)->paper;
+      // the saturation a Cibachrome starts with goes with it
+      if(p->version == DT_NEGADOCTOR_V2 && p->offset == DT_CIBACHROME_SATURATION) p->offset = 0.0f;
+      dt_gui_freeze_begin();
+      dt_bauhaus_slider_set(g->saturation, p->offset);
+      dt_gui_freeze_end();
+    }
     if(to_v2)
     {
       p->version = DT_NEGADOCTOR_V2;
@@ -3114,6 +3134,10 @@ void gui_changed(dt_iop_module_t *self, GtkWidget *w, void *previous)
   const gboolean veil = paper_mode || p->film_stock == DT_FILMSTOCK_SLIDE;
   if(IS_NULL_PTR(w) || w == g->film_stock || paper_mode != g->paper_mode)
     dt_bauhaus_slider_set_default(g->black, veil ? 0.0f : DT_PRINT_BLACK_WITHOUT_PAPER);
+  // Cibachrome starts more saturated than its curve and dyes print
+  dt_bauhaus_slider_set_default(g->saturation, (p->version == DT_NEGADOCTOR_V2 && _slide_print(p))
+                                                   ? DT_CIBACHROME_SATURATION
+                                                   : 0.0f);
   // a paper's curve has its own toe in the highlights, in place of the gloss
   gtk_widget_set_visible(g->soft_clip, !paper_mode);
   g->paper_mode = paper_mode;

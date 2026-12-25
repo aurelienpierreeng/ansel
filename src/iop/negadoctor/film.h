@@ -123,6 +123,11 @@ typedef enum dt_print_paper_t
 // red layer's share fits within 0.02 of 0, and a free 3 × 3 gains 0.02 at most. doc/negadoctor.md, "Cibachrome's
 // masking layer", has the measurements.
 #define DT_CIBACHROME_MASK -0.254f
+// The saturation a print on Cibachrome starts with, a look and not a measurement of the paper: no print of a target
+// was there to measure. At 0 the print has less chroma than the slide, without a film above all, 0.8 of it on the
+// short curve. The saturation that evens it runs from 0.04 to 0.28 with the film and the curve: 0.15 sits between
+// them. doc/negadoctor.md, "The saturation a Cibachrome starts with", has the figures.
+#define DT_CIBACHROME_SATURATION 0.15f
 
 /**
  * @brief @p film when its matrices exist under @p lightsource: none under white light, and for a film or a light
