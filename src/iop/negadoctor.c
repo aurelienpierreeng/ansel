@@ -157,8 +157,9 @@ typedef struct dt_iop_negadoctor_params_t
                                                $MIN: -5.0 $MAX: 5.0 $DEFAULT: 0.9245 $DESCRIPTION: "print exposure adjustment" */
   dt_iop_negadoctor_version_t version;      /* $DEFAULT: DT_NEGADOCTOR_V2 $DESCRIPTION: "version" */
   float black_point[4];                     /* v2 density of the blacks above the film base in each channel, as a fraction
-                                               of Cineon's D max, 2.046 D: the bias and the shadows color cast in one
-                                               $MIN: -1.0 $MAX: 1.0 $DEFAULT: 0.0 */
+                                               of Cineon's D max, 2.046 D: the bias and the shadows color cast in one.
+                                               The maximum lets the three share a density of 5 D and keep their color
+                                               $MIN: -1.0 $MAX: 5.0 $DEFAULT: 0.0 */
   dt_print_paper_t paper;                   /* v2 color negative: the paper whose dyes show the print; a slide:
                                                Ilfochrome Classic to print it on, none for any other value; v2
                                                black and white negative: a MULTIGRADE paper to print it on, none
@@ -274,11 +275,10 @@ typedef struct dt_iop_negadoctor_gui_data_t
   // page corrections
   GtkWidget *density_unit;
   GtkWidget *offset;
-  GtkWidget *black_point_row;
-  GtkWidget *black_point_label;
-  // after the black point picker: the densities above the film base of the pixel it took
+  // v2: the density the three black points share, which its picker measures, and which is no parameter of its own
+  GtkWidget *black_point;
+  // under it: the densities above the film base, channel by channel, of the pixel the picker took
   GtkWidget *black_point_density;
-  GtkWidget *black_point_sampler;
   GtkWidget *black_point_R;
   GtkWidget *black_point_G;
   GtkWidget *black_point_B;
@@ -1435,7 +1435,7 @@ static void toggle_stock_controls(dt_iop_module_t *const self)
                                         "On an Ilford Multigrade paper, it is the filter, 000 to 5."));
   gtk_widget_queue_draw(g->gamma);
   dt_negadoctor_dodge_gui_set_slide(self, slide, slide ? 1.0f / DT_SLIDE_GRADE : 1.0f);
-  gtk_label_set_text(GTK_LABEL(g->black_point_label), slide ? _("white point") : _("black point"));
+  dt_bauhaus_widget_set_label(g->black_point, slide ? N_("white point") : N_("black point"));
   dt_bauhaus_widget_set_label(g->black_point_R, slide ? N_("white point red") : N_("black point red"));
   dt_bauhaus_widget_set_label(g->black_point_G, slide ? N_("white point green") : N_("black point green"));
   dt_bauhaus_widget_set_label(g->black_point_B, slide ? N_("white point blue") : N_("black point blue"));
@@ -1450,15 +1450,19 @@ static void toggle_stock_controls(dt_iop_module_t *const self)
   dt_color_picker_set_extremes(g->exposure, white);
   dt_color_picker_set_extremes(g->D_max, _digital(p) ? DT_COLOR_PICKER_EXTREMES_MAX : DT_COLOR_PICKER_EXTREMES_MIN);
   dt_color_picker_set_extremes(g->offset, _digital(p) ? DT_COLOR_PICKER_EXTREMES_MIN : DT_COLOR_PICKER_EXTREMES_MAX);
-  gtk_widget_set_tooltip_text(g->black_point_sampler,
-                              slide ? _("Pick the whites from the image to set their level alone:\n"
-                                        "the three white points move together, so that the pixel the slide\n"
-                                        "shows light in all three channels is shown at the exposure.\n"
-                                        "The contrast of the layers and the white balance stay.")
-                                    : _("Pick the blacks from the image to set their level alone:\n"
-                                        "the three black points move together, so that the pixel the print\n"
-                                        "makes dark in all three channels prints at the paper black.\n"
-                                        "The contrast of the layers and the white balance stay."));
+  gtk_widget_set_tooltip_text(g->black_point,
+                              slide ? _("Density of the whites above the bare light,\n"
+                                        "which is shown at the exposure.\n"
+                                        "It moves the three white points together:\n"
+                                        "the contrast of the layers and the white balance stay.\n"
+                                        "The picker measures it on the pixel of the area\n"
+                                        "the slide shows light in all three channels.")
+                                    : _("Density of the blacks above the film base,\n"
+                                        "which is printed at the paper black.\n"
+                                        "It moves the three black points together:\n"
+                                        "the contrast of the layers and the white balance stay.\n"
+                                        "The picker measures it on the pixel of the area\n"
+                                        "the print makes dark in all three channels."));
 }
 
 
@@ -1568,6 +1572,59 @@ static void Dmin_picker_callback(GtkColorButton *widget, dt_iop_module_t *self)
   dt_dev_add_history_item(self->dev, self, TRUE, TRUE);
 }
 
+// The range of the black point slider, in D: it drags from the film base to 5 D, and still shows and takes the
+// densities below the base that older edits and the deep shadows of a digital image have
+#define NEGADOCTOR_BLACK_POINT_MIN (-DT_PRINT_REFERENCE_D_MAX)
+#define NEGADOCTOR_BLACK_POINT_MAX 5.0f
+
+// v2: one density for the three channels, in D: their mean, weighted by the contrasts of the layers. The print sees
+// wb_high[c] times each density, so of the black points this mean is their level: the white balance, which keeps the
+// mean corrected density of every pixel, keeps it, and a pixel that prints at the paper black in the mean of its
+// channels has the same.
+static float _level_density(const dt_iop_negadoctor_params_t *const p, const dt_aligned_pixel_t D)
+{
+  float sum = 0.0f;
+  float weights = 0.0f;
+  for(int c = 0; c < 3; c++)
+  {
+    sum += _layer_contrast(p, c) * D[c];
+    weights += _layer_contrast(p, c);
+  }
+  return sum / weights;
+}
+
+static float _black_point_level(const dt_iop_negadoctor_params_t *const p)
+{
+  dt_aligned_pixel_t D = { 0.0f };
+  for(int c = 0; c < 3; c++) D[c] = p->black_point[c] * DT_PRINT_REFERENCE_D_MAX;
+  return _level_density(p, D);
+}
+
+// Bring the three black points to a level, all by the same corrected density, so a neutral stays neutral
+static void _black_point_level_set(const dt_iop_negadoctor_gui_data_t *const g, dt_iop_negadoctor_params_t *const p,
+                                   const float level)
+{
+  const dt_aligned_pixel_t ones = { 1.0f / _layer_contrast(p, 0),
+                                    1.0f / _layer_contrast(p, 1),
+                                    1.0f / _layer_contrast(p, 2), 0.0f };
+  // the level that the same corrected density of 1 in every channel adds
+  const float unit_level = _level_density(p, ones);
+  const float corrected = (CLAMPF(level, NEGADOCTOR_BLACK_POINT_MIN, NEGADOCTOR_BLACK_POINT_MAX)
+                           - _black_point_level(p)) / unit_level;
+  for(int c = 0; c < 3; c++)
+    p->black_point[c] = CLAMPF(p->black_point[c] + corrected * ones[c] / DT_PRINT_REFERENCE_D_MAX,
+                               dt_bauhaus_slider_get_hard_min(g->black_point_R),
+                               dt_bauhaus_slider_get_hard_max(g->black_point_R));
+}
+
+// Show the level of the black points, which a layer contrast moves too, since it weighs them
+static void _black_point_level_show(dt_iop_negadoctor_gui_data_t *const g, const dt_iop_negadoctor_params_t *const p)
+{
+  dt_gui_freeze_begin();
+  dt_bauhaus_slider_set(g->black_point, _black_point_level(p));
+  dt_gui_freeze_end();
+}
+
 // Show the black points of both versions in their sliders, without going through their callbacks
 static void _black_point_sliders_set(dt_iop_negadoctor_gui_data_t *const g, const dt_iop_negadoctor_params_t *const p)
 {
@@ -1581,6 +1638,18 @@ static void _black_point_sliders_set(dt_iop_negadoctor_gui_data_t *const g, cons
   dt_bauhaus_slider_set(g->black_point_G, p->black_point[1]);
   dt_bauhaus_slider_set(g->black_point_B, p->black_point[2]);
   dt_gui_freeze_end();
+  _black_point_level_show(g, p);
+}
+
+static void _black_point_callback(GtkWidget *slider, dt_iop_module_t *self)
+{
+  if(dt_gui_widgets_suppressed()) return;
+  dt_iop_negadoctor_gui_data_t *const g = (dt_iop_negadoctor_gui_data_t *)dt_iop_gui_data(self);
+  dt_iop_negadoctor_params_t *const p = (dt_iop_negadoctor_params_t *)self->params;
+
+  _black_point_level_set(g, p, dt_bauhaus_slider_get(slider));
+  _black_point_sliders_set(g, p);
+  dt_iop_gui_changed(self, slider, NULL);
 }
 
 // Show the layer contrasts in their sliders, without going through their callbacks
@@ -1591,6 +1660,7 @@ static void _wb_high_sliders_set(dt_iop_negadoctor_gui_data_t *const g, const dt
   dt_bauhaus_slider_set(g->wb_high_G, p->wb_high[1]);
   dt_bauhaus_slider_set(g->wb_high_B, p->wb_high[2]);
   dt_gui_freeze_end();
+  _black_point_level_show(g, p);
 }
 
 // The bias and the v2 black points are stored as fractions of their unit, and their sliders show densities in the
@@ -1612,29 +1682,39 @@ static void _density_sliders_update(dt_iop_negadoctor_gui_data_t *const g, const
     dt_bauhaus_slider_set_format(sliders[k], _(formats[u]));
     gtk_widget_queue_draw(sliders[k]);
   }
+  // the level is in D already
+  dt_bauhaus_slider_set_factor(g->black_point, factors[u]);
+  dt_bauhaus_slider_set_digits(g->black_point, digits[u]);
+  dt_bauhaus_slider_set_format(g->black_point, _(formats[u]));
+  gtk_widget_queue_draw(g->black_point);
 }
 
-// The densities above the film base of the pixel the black point picker took, in the unit of the black points.
-// The pixel is kept rather than its densities, so a film base picked afterwards changes them.
+// The densities above the film base, in D, of the pixel the black point picker took
+static void _black_point_pixel_densities(const dt_iop_negadoctor_gui_data_t *const g,
+                                         const dt_iop_negadoctor_params_t *const p, dt_aligned_pixel_t D)
+{
+  dt_iop_negadoctor_data_t d;
+  _data_from_params(p, &d);
+  for(int c = 0; c < 3; c++)
+    D[c] = log10f(d.Dmin[c] / _scan_value(&d, g->black_point_pixel[c]));
+}
+
+// Tell those densities under the black point, in its unit, once a pixel is picked. The pixel is kept rather than
+// its densities, so a film base picked afterwards changes them.
 static void _black_point_density_update(dt_iop_negadoctor_gui_data_t *const g,
                                         const dt_iop_negadoctor_params_t *const p)
 {
-  if(!g->black_point_picked)
-  {
-    gtk_label_set_text(GTK_LABEL(g->black_point_density), "");
-    return;
-  }
+  const gboolean shown = g->black_point_picked && p->version == DT_NEGADOCTOR_V2;
+  gtk_widget_set_visible(g->black_point_density, shown);
+  if(!shown) return;
 
   const gboolean points
       = !g_strcmp0(dt_conf_get_string_const("plugins/darkroom/negadoctor/density_unit"), "printer points");
-  dt_iop_negadoctor_data_t d;
-  _data_from_params(p, &d);
-  dt_aligned_pixel_t D;
-  for(int c = 0; c < 3; c++)
-    D[c] = log10f(d.Dmin[c] / _scan_value(&d, g->black_point_pixel[c])) * (points ? 40.0f : 1.0f);
+  dt_aligned_pixel_t D = { 0.0f };
+  _black_point_pixel_densities(g, p, D);
 
-  gchar *text = points ? g_strdup_printf(_("%.1f / %.1f / %.1f pt"), D[0], D[1], D[2])
-                             : g_strdup_printf(_("%.3f / %.3f / %.3f D"), D[0], D[1], D[2]);
+  gchar *text = points ? g_strdup_printf(_("measured: %.1f / %.1f / %.1f pt"), D[0] * 40.0f, D[1] * 40.0f, D[2] * 40.0f)
+                       : g_strdup_printf(_("measured: %.3f / %.3f / %.3f D"), D[0], D[1], D[2]);
   gtk_label_set_text(GTK_LABEL(g->black_point_density), text);
   dt_free(text);
 }
@@ -1891,37 +1971,28 @@ static void apply_auto_offset(dt_iop_module_t *self)
   dt_dev_add_history_item(self->dev, self, TRUE, TRUE);
 }
 
-// v2: the level of the black points, which keeps the layer contrasts and the color the neutrals set. The pixel
-// is the one the print makes dark in all three channels: the darkest print of one channel can be a saturated
-// color instead, a red object being clear in blue and green on the film but dense in red.
+// v2: the level of the black points, the density of the pixel picked above the film base, which the slider then
+// shows. It keeps the layer contrasts and the color the neutrals set. The pixel is the one the print makes dark
+// in all three channels: the darkest print of one channel can be a saturated color instead, a red object being
+// clear in blue and green on the film but dense in red.
 static void apply_auto_black_point(dt_iop_module_t *self)
 {
   if(dt_gui_widgets_suppressed()) return;
   dt_iop_negadoctor_gui_data_t *g = (dt_iop_negadoctor_gui_data_t *)dt_iop_gui_data(self);
   dt_iop_negadoctor_params_t *p = (dt_iop_negadoctor_params_t *)self->params;
-  dt_iop_negadoctor_data_t d;
-  _data_from_params(p, &d);
 
   // The level of the blacks alone: the pixel the print makes dark in all channels prints at the paper black in
-  // the mean of its channels, and the three black points move by the same corrected density, so a neutral stays
-  // neutral. Without the pixel itself, each channel's darkest print stands in for it.
+  // the mean of its channels. Without the pixel itself, each channel's darkest print stands in for it.
   dt_aligned_pixel_t pixel;
   const gboolean located
       = !dt_iop_color_picker_get_extreme_pixel(self, DT_COLOR_PICKER_EXTREMES_MAX_OF_MIN, 0, pixel);
-  float corrected = 0.0f;
-  for(int c = 0; c < 3; c++)
-  {
-    g->black_point_pixel[c] = located ? pixel[c] : _picked_clearest(self, p)[c];
-    corrected += _corrected_density(&d, c, g->black_point_pixel[c]) / 3.0f;
-  }
+  for(int c = 0; c < 3; c++) g->black_point_pixel[c] = located ? pixel[c] : _picked_clearest(self, p)[c];
   g->black_point_picked = TRUE;
   _black_point_density_update(g, p);
 
-  for(int c = 0; c < 3; c++)
-    p->black_point[c] = CLAMPF(p->black_point[c] - corrected / (_layer_contrast(p, c) * _print_density_scale(p)),
-                               dt_bauhaus_slider_get_hard_min(g->black_point_R),
-                               dt_bauhaus_slider_get_hard_max(g->black_point_R));
-
+  dt_aligned_pixel_t D = { 0.0f };
+  _black_point_pixel_densities(g, p, D);
+  _black_point_level_set(g, p, _level_density(p, D));
   _black_point_sliders_set(g, p);
 
   dt_control_queue_redraw_widget(self->gui->widget);
@@ -2454,7 +2525,7 @@ void color_picker_apply(dt_iop_module_t *self, GtkWidget *picker, dt_dev_pixelpi
     apply_auto_neutrals(self, 1);
   else if(picker == g->offset)
     apply_auto_offset(self);
-  else if(picker == g->black_point_sampler)
+  else if(picker == g->black_point)
     apply_auto_black_point(self);
   else if(picker == g->D_max)
     apply_auto_Dmax(self);
@@ -2693,22 +2764,28 @@ void gui_init(dt_iop_module_t *self)
                                            "The exposure of the scanner is cancelled by the film base color,\n"
                                            "once it is picked on the same scan."));
 
-  // v2: one black point per channel, which holds both the bias and the shadows color cast
-  g->black_point_row = GTK_WIDGET(gtk_box_new(GTK_ORIENTATION_HORIZONTAL, DT_GUI_BOX_SPACING));
-  // its label, as the sliders', is set by toggle_stock_controls(): a slide shows the black points at white
-  g->black_point_label = dt_ui_label_new("");
-  gtk_box_pack_start(GTK_BOX(g->black_point_row), g->black_point_label, TRUE, TRUE, 0);
-  // the densities the picker took, left of the picker, which packs itself at the end of the row
+  // v2: one black point per channel, which holds both the bias and the shadows color cast, and the density the
+  // three share. Its label, as theirs, and its tooltip are set by toggle_stock_controls(): a slide shows the black
+  // points at white.
+  g->black_point = dt_bauhaus_slider_new_with_range(dt_bauhaus_get_global(), DT_GUI_MODULE(self),
+                                                    NEGADOCTOR_BLACK_POINT_MIN, NEGADOCTOR_BLACK_POINT_MAX, 0.01f,
+                                                    0.0f, 3);
+  dt_bauhaus_slider_set_soft_range(g->black_point, 0.0f, NEGADOCTOR_BLACK_POINT_MAX);
+  // it writes no parameter by itself: _black_point_callback() does, and commits
+  dt_bauhaus_set_use_default_callback(g->black_point);
+  dt_bauhaus_widget_set_label(g->black_point, N_("black point"));
+  g_signal_connect(G_OBJECT(g->black_point), "value-changed", G_CALLBACK(_black_point_callback), self);
+  dt_color_picker_new(self, DT_COLOR_PICKER_AREA, g->black_point);
+  dt_color_picker_set_extremes(g->black_point, DT_COLOR_PICKER_EXTREMES_MAX_OF_MIN);
+  dt_color_picker_set_channel_scale(g->black_point, _picker_channel_scale);
+  gtk_box_pack_start(GTK_BOX(page2), g->black_point, FALSE, FALSE, 0);
+
   g->black_point_density = dt_ui_label_new("");
   gtk_widget_set_tooltip_text(g->black_point_density,
                               _("Densities above the film base, in red, green and blue,\n"
                                 "of the pixel the black point picker took."));
-  gtk_box_pack_start(GTK_BOX(g->black_point_row), g->black_point_density, FALSE, FALSE, 0);
-  g->black_point_sampler = dt_color_picker_new(self, DT_COLOR_PICKER_AREA, g->black_point_row);
-  dt_color_picker_set_extremes(g->black_point_sampler, DT_COLOR_PICKER_EXTREMES_MAX_OF_MIN);
-  dt_color_picker_set_channel_scale(g->black_point_sampler, _picker_channel_scale);
-  // its tooltip depends on the film, and is set with the labels the film shows
-  gtk_box_pack_start(GTK_BOX(page2), g->black_point_row, FALSE, FALSE, 0);
+  gtk_widget_set_no_show_all(g->black_point_density, TRUE);
+  gtk_box_pack_start(GTK_BOX(page2), g->black_point_density, FALSE, FALSE, 0);
 
   // v2: the white balance of the frame, the color of the black points from one neutral, which keeps their level
   g->neutral_row[2] = GTK_WIDGET(gtk_box_new(GTK_ORIENTATION_HORIZONTAL, DT_GUI_BOX_SPACING));
@@ -2727,6 +2804,10 @@ void gui_init(dt_iop_module_t *self)
   dt_bauhaus_widget_set_label(g->black_point_G, N_("black point green"));
   g->black_point_B = dt_bauhaus_slider_from_params(self, "black_point[2]");
   dt_bauhaus_widget_set_label(g->black_point_B, N_("black point blue"));
+  // they drag over Cineon's range, and go further only when the density the three share takes them there
+  dt_bauhaus_slider_set_soft_range(g->black_point_R, -1.0f, 1.0f);
+  dt_bauhaus_slider_set_soft_range(g->black_point_G, -1.0f, 1.0f);
+  dt_bauhaus_slider_set_soft_range(g->black_point_B, -1.0f, 1.0f);
 
   GtkWidget *const black_points[3] = { g->black_point_R, g->black_point_G, g->black_point_B };
   const char *const black_point_tooltips[3] = {
@@ -3068,7 +3149,7 @@ void gui_changed(dt_iop_module_t *self, GtkWidget *w, void *previous)
     const gboolean v1 = (p->version == DT_NEGADOCTOR_V1);
     GtkWidget *const v1_widgets[7] = { g->offset, g->WB_low_section, g->WB_low_row,
                                        g->wb_low_R, g->wb_low_G, g->wb_low_B, g->WB_high_row };
-    GtkWidget *const v2_widgets[8] = { g->black_point_row, g->black_point_R, g->black_point_G, g->black_point_B,
+    GtkWidget *const v2_widgets[8] = { g->black_point, g->black_point_R, g->black_point_G, g->black_point_B,
                                        g->saturation, g->neutral_row[0], g->neutral_row[1], g->neutral_row[2] };
     for(int k = 0; k < 7; k++) gtk_widget_set_visible(v1_widgets[k], v1);
     for(int k = 0; k < 8; k++) gtk_widget_set_visible(v2_widgets[k], !v1);
@@ -3116,11 +3197,19 @@ void gui_changed(dt_iop_module_t *self, GtkWidget *w, void *previous)
     _auto_print_tooltip_update(g, p);
   }
 
-  // a film base picked or typed since moves the densities of the pixel the black point picker took
-  if(IS_NULL_PTR(w) || w == g->Dmin_R || w == g->Dmin_G || w == g->Dmin_B) _black_point_density_update(g, p);
+  // a film base picked or typed since moves the densities of the pixel the black point picker took, and so does a
+  // film stock that reads the scan otherwise; v1 has no such picker
+  if(IS_NULL_PTR(w) || w == g->Dmin_R || w == g->Dmin_G || w == g->Dmin_B || w == g->version || w == g->film_stock)
+    _black_point_density_update(g, p);
 
   // the unit of the black points is D max in v1 on a negative only
   if(IS_NULL_PTR(w) || w == g->D_max || w == g->version || w == g->film_stock) _density_sliders_update(g, p);
+
+  // the level of the black points: one of them or the contrast of a layer moves it, and a digital image's layers
+  // all weigh the same. After the unit, whose digits round what the slider holds.
+  if(IS_NULL_PTR(w) || w == g->black_point_R || w == g->black_point_G || w == g->black_point_B || w == g->wb_high_R
+     || w == g->wb_high_G || w == g->wb_high_B || w == g->version || w == g->film_stock)
+    _black_point_level_show(g, p);
 
   if(IS_NULL_PTR(w) || w == g->wb_low_R || w == g->wb_low_G || w == g->wb_low_B || w == g->version)
   {

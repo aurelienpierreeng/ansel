@@ -164,7 +164,8 @@ pixel, the level of the blacks, stays. The black point picker sets the level: al
 `−K / wb_high[c]`, the same corrected density in every channel, so a neutral stays neutral, `K` being the mean
 over the channels of the corrected density of the pixel the print makes dark in all three channels
 (`DT_COLOR_PICKER_EXTREMES_MAX_OF_MIN` on the corrected density, see [`color-picker.md`](color-picker.md)),
-which then prints at the paper black in the mean of its channels; the label after it gives that pixel's
+which then prints at the paper black in the mean of its channels; a line under its slider ("The black point has a
+slider of its own" below) gives that pixel's
 densities above the film base, in the unit of the black points, from the film base current when it is drawn.
 Taking the mean rather than its darkest
 channel is what makes the two commute; the paper black picker keeps that channel above the paper.
@@ -324,6 +325,35 @@ The aims crush the shadows wherever they sit: the print curve, `log(output)` aga
 whatever its parameters, so no grade, exposure and black fit grey, white and a shadow point of Cineon's
 line together. With the absolute aims, 0.30 D above the blacks printed at 0.001 to 0.003 against 0.033 on
 that line.
+
+### The black point has a slider of its own
+
+*On top of `7ed14483e4`, 2026-12-25.*
+
+In v2 the corrections page has a **black point** slider, **white point** on a slide, from 0 to 5 D above the film
+base (the bare light on a slide), with the black point picker on it. It shows the level of the three black points,
+the mean of their densities weighted by the contrasts of the layers:
+`level = 2.046 · Σ wb_high[c] · black_point[c] / Σ wb_high[c]` (`_black_point_level()`).
+
+That mean and no other, for two reasons. The picker brings the mean corrected density of its pixel to 0,
+`Σ wb_high[c] · (black_point[c] − D[c] / 2.046) = 0`, so the slider then shows the same mean of the pixel's
+densities `D[c]`: what the picker measured. And the white balance picker keeps the mean corrected density of every
+pixel, so it does not move the slider. A plain mean of the three would fail both once the layer contrasts differ.
+
+The slider moves the three black points by the same corrected density (`_black_point_level_set()`), as the picker
+does and through the same function, so a neutral stays neutral. A layer contrast moves the slider, since it weighs
+the mean, and not the black points. The level is no parameter: it is computed from `black_point[]`, so the params keep
+their layout and older edits their render.
+
+- **Below 0.** The slider drags from 0, but shows and takes a level down to −2.046 D. A digital image needs it: its
+  virtual negative has its base 4 EV under the mid grey, and the shadows below that read less than 0. Older edits
+  may have it too. Clamping the picker at 0 would have changed both.
+- **`black_point[]` goes up to 5** (10.2 D), from 1 (2.046 D), which a level of 5 D passes in every channel. Its three
+  sliders still drag over ±2.046 D.
+
+Checked in Python on 200,000 random draws of contrasts, black points and pixels: the picker gives the black points it
+gave before the slider, the slider shows the pixel's mean, the white balance keeps it, and going to 5 D and back gives the
+same black points, all within 1e-14 D.
 
 ## Black, then exposure, then grade
 
