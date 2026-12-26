@@ -1027,7 +1027,7 @@ GtkWidget *dt_masks_create_menu(dt_masks_form_gui_t *gui, dt_masks_form_t *form,
 
   /*  Operation */
 
-  if(!gui->creation && !(form->type & DT_MASKS_IS_PRIVATE) && (op_form) && !gui->node_selected)
+  if(!gui->creation && !(form->type & DT_MASKS_IS_PRIVATE) && op_form && !gui->node_selected)
   {
     menu_item = ctx_gtk_menu_item_new_with_markup(_("Operation"), menu, NULL, gui);
     GtkWidget *sub_menu = gtk_menu_new();

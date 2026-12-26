@@ -2747,29 +2747,26 @@ static gboolean dt_bauhaus_popup_draw(GtkWidget *widget, cairo_t *crf, gpointer 
       {
         const dt_bauhaus_combobox_entry_t *entry = g_ptr_array_index(d->entries, j);
         const double entry_height = _bh_get_combobox_entry_height(w, entry);
-        if(entry->is_separator && entry->label[0] != '\0')
+        // separators are hidden while keys filter the entries, and keep their place
+        const gboolean separator_shown = entry->is_separator && w->bauhaus->keys_cnt == 0;
+        if(separator_shown && entry->label[0] != '\0')
         {
-          // a section title, left-aligned against the right-aligned entries, hidden while keys filter them
-          if(w->bauhaus->keys_cnt == 0)
-          {
-            set_color(cr, text_color_insensitive);
-            GdkRectangle bounding_title = { .x = 0., .y = popup_y, .width = main_width, .height = entry_height };
-            show_pango_text(w, context, cr, &bounding_title, entry->label, BH_ALIGN_LEFT, BH_ALIGN_MIDDLE,
-                            PANGO_ELLIPSIZE_END, NULL, NULL, NULL, GTK_STATE_FLAG_INSENSITIVE);
-          }
-          popup_y += entry_height;
-          continue;
+          // a section title, left-aligned against the right-aligned entries
+          set_color(cr, text_color_insensitive);
+          GdkRectangle bounding_title = { .x = 0., .y = popup_y, .width = main_width, .height = entry_height };
+          show_pango_text(w, context, cr, &bounding_title, entry->label, BH_ALIGN_LEFT, BH_ALIGN_MIDDLE,
+                          PANGO_ELLIPSIZE_END, NULL, NULL, NULL, GTK_STATE_FLAG_INSENSITIVE);
+        }
+        else if(separator_shown)
+        {
+          cairo_set_source_rgba(cr, 0.5, 0.5, 0.5, 1.);
+          cairo_move_to(cr, 0., popup_y + 0.5 * entry_height);
+          cairo_line_to(cr, main_width, popup_y + 0.5 * entry_height);
+          cairo_set_line_width(cr, 1.);
+          cairo_stroke(cr);
         }
         if(entry->is_separator)
         {
-          if(w->bauhaus->keys_cnt == 0)
-          {
-            cairo_set_source_rgba(cr, 0.5, 0.5, 0.5, 1.);
-            cairo_move_to(cr, 0., popup_y + 0.5 * entry_height);
-            cairo_line_to(cr, main_width, popup_y + 0.5 * entry_height);
-            cairo_set_line_width(cr, 1.);
-            cairo_stroke(cr);
-          }
           popup_y += entry_height;
           continue;
         }

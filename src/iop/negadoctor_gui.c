@@ -303,8 +303,6 @@ static void toggle_stock_controls(dt_iop_module_t *const self)
     // Show color controls, but for a digital image, which has no film base
     setup_color_variables(g, !dt_iop_negadoctor_digital(p));
     dt_bauhaus_widget_set_label(g->Dmin_R, slide ? N_("bare light red") : N_("D min red component"));
-    dt_bauhaus_widget_set_label(g->Dmin_G, slide ? N_("bare light green") : N_("D min green component"));
-    dt_bauhaus_widget_set_label(g->Dmin_B, slide ? N_("bare light blue") : N_("D min blue component"));
   }
 
   // Only v1's print of a negative reads D max. A slide is not printed: its black points are the densities shown at
@@ -322,7 +320,27 @@ static void toggle_stock_controls(dt_iop_module_t *const self)
     dt_bauhaus_combobox_set_from_value(g->bw_paper, DT_PRINT_PAPER_NONE);
   dt_bauhaus_combobox_set_from_value(g->paper, p->paper);
   dt_gui_freeze_end();
-  dt_bauhaus_widget_set_label(g->gamma, slide ? N_("contrast") : N_("paper grade (gamma)"));
+  // the controls a slide names otherwise than a negative
+  const struct
+  {
+    GtkWidget *control;
+    const char *negative;
+    const char *slide;
+  } names[] = {
+    { g->Dmin_G, N_("D min green component"), N_("bare light green") },
+    { g->Dmin_B, N_("D min blue component"), N_("bare light blue") },
+    { g->black_point, N_("black point"), N_("white point") },
+    { g->black_point_R, N_("black point red"), N_("white point red") },
+    { g->black_point_G, N_("black point green"), N_("white point green") },
+    { g->black_point_B, N_("black point blue"), N_("white point blue") },
+    { g->black, N_("paper black (density correction)"), N_("veil") },
+    { g->exposure, N_("print exposure adjustment"), N_("exposure") },
+    { g->gamma, N_("paper grade (gamma)"), N_("contrast") },
+    { g->saturation, N_("paper saturation"), N_("saturation") },
+    { g->soft_clip, N_("paper gloss (specular highlights)"), N_("highlights roll-off") },
+  };
+  for(size_t k = 0; k < G_N_ELEMENTS(names); k++)
+    dt_bauhaus_widget_set_label(names[k].control, slide ? names[k].slide : names[k].negative);
   dt_bauhaus_slider_set_factor(g->gamma, slide ? 1.0f / DT_SLIDE_GRADE : 1.0f);
   gtk_widget_set_tooltip_text(g->gamma,
                               slide ? _("Scale the slide's densities about its white:\n"
@@ -339,15 +357,6 @@ static void toggle_stock_controls(dt_iop_module_t *const self)
                                         "On an Ilford Multigrade paper, it is the filter, 000 to 5."));
   gtk_widget_queue_draw(g->gamma);
   dt_negadoctor_dodge_gui_set_slide(self, slide, slide ? 1.0f / DT_SLIDE_GRADE : 1.0f);
-  dt_bauhaus_widget_set_label(g->black_point, slide ? N_("white point") : N_("black point"));
-  dt_bauhaus_widget_set_label(g->black_point_R, slide ? N_("white point red") : N_("black point red"));
-  dt_bauhaus_widget_set_label(g->black_point_G, slide ? N_("white point green") : N_("black point green"));
-  dt_bauhaus_widget_set_label(g->black_point_B, slide ? N_("white point blue") : N_("black point blue"));
-  dt_bauhaus_widget_set_label(g->black, slide ? N_("veil") : N_("paper black (density correction)"));
-  dt_bauhaus_widget_set_label(g->exposure, slide ? N_("exposure") : N_("print exposure adjustment"));
-  dt_bauhaus_widget_set_label(g->saturation, slide ? N_("saturation") : N_("paper saturation"));
-  dt_bauhaus_widget_set_label(g->soft_clip,
-                              slide ? N_("highlights roll-off") : N_("paper gloss (specular highlights)"));
   // a slide's brightest point is its clearest, and a digital image's its virtual negative's densest
   const dt_iop_color_picker_extremes_t white = (slide || dt_iop_negadoctor_digital(p)) ? DT_COLOR_PICKER_EXTREMES_MAX
                                                                       : DT_COLOR_PICKER_EXTREMES_MIN;
@@ -440,7 +449,9 @@ static void Dmin_picker_update(dt_iop_module_t *self)
 
   if(p->film_stock == DT_FILMSTOCK_NB)
   {
-    color.red = color.green = color.blue = p->Dmin[0];
+    color.red = p->Dmin[0];
+    color.green = p->Dmin[0];
+    color.blue = p->Dmin[0];
   }
   else
   {
@@ -716,7 +727,7 @@ static void WB_high_picker_callback(GtkColorButton *widget, dt_iop_module_t *sel
   dt_dev_add_history_item(self->dev, self, TRUE, TRUE);
 }
 
-static void Wb_low_norm_callback(GtkColorButton *widget, dt_iop_module_t *self)
+static void Wb_low_norm_callback(GtkColorButton *widget __attribute__((unused)), dt_iop_module_t *self)
 {
   if(dt_gui_widgets_suppressed()) return;
 
@@ -734,7 +745,7 @@ static void Wb_low_norm_callback(GtkColorButton *widget, dt_iop_module_t *self)
   dt_dev_add_history_item(self->dev, self, TRUE, TRUE);
 }
 
-static void Wb_high_norm_callback(GtkColorButton *widget, dt_iop_module_t *self)
+static void Wb_high_norm_callback(GtkColorButton *widget __attribute__((unused)), dt_iop_module_t *self)
 {
   if(dt_gui_widgets_suppressed()) return;
 
@@ -1425,7 +1436,7 @@ void color_picker_apply(dt_iop_module_t *self, GtkWidget *picker, dt_dev_pixelpi
                         dt_dev_pixelpipe_iop_t *piece __attribute__((unused)))
 {
   if(dt_gui_widgets_suppressed()) return;
-  dt_iop_negadoctor_gui_data_t *g = (dt_iop_negadoctor_gui_data_t *)dt_iop_gui_data(self);
+  const dt_iop_negadoctor_gui_data_t *const g = (const dt_iop_negadoctor_gui_data_t *)dt_iop_gui_data(self);
 
   if     (picker == g->Dmin_sampler)
     apply_auto_Dmin(self);
@@ -1503,7 +1514,8 @@ void gui_init(dt_iop_module_t *self)
   dt_ui_notebook_set_picker_owner(g->notebook, self);
 
   // Page FILM PROPERTIES
-  GtkWidget *page1 = self->gui->widget = dt_ui_notebook_page(g->notebook, N_("film properties"), NULL);
+  GtkWidget *const page1 = dt_ui_notebook_page(g->notebook, N_("film properties"), NULL);
+  self->gui->widget = page1;
 
   // A slide's light source and film
 
@@ -1629,7 +1641,7 @@ void gui_init(dt_iop_module_t *self)
   gtk_box_pack_start(GTK_BOX(row2), GTK_WIDGET(g->WB_high_picker), TRUE, TRUE, 0);
   g_signal_connect(G_OBJECT(g->WB_high_picker), "color-set", G_CALLBACK(WB_high_picker_callback), self);
 
-  g->WB_high_norm = dt_action_button_new((dt_lib_module_t *)self, N_("normalize"), Wb_high_norm_callback, self, _("normalize highlight white balance settings"), 0, 0);
+  g->WB_high_norm = dt_action_button_new((dt_lib_module_t *)self, N_("normalize"), &Wb_high_norm_callback, self, _("normalize highlight white balance settings"), 0, 0);
   gtk_box_pack_start(GTK_BOX(row2), GTK_WIDGET(g->WB_high_norm), FALSE, FALSE, 0);
 
   g->WB_high_sampler = dt_color_picker_new(self, DT_COLOR_PICKER_AREA, row2);
@@ -1657,7 +1669,8 @@ void gui_init(dt_iop_module_t *self)
   g_signal_connect(G_OBJECT(g->layers.toggle), "toggled", G_CALLBACK(_layers_toggled), self);
 
   // Page CORRECTIONS
-  GtkWidget *page2 = self->gui->widget = dt_ui_notebook_page(g->notebook, N_("corrections"), NULL);
+  GtkWidget *const page2 = dt_ui_notebook_page(g->notebook, N_("corrections"), NULL);
+  self->gui->widget = page2;
 
   // the black point, which the shadows color cast then corrects
   gtk_box_pack_start(GTK_BOX(page2), dt_ui_section_label_new(_("exposure of the film")), FALSE, FALSE, 0);
@@ -1750,7 +1763,7 @@ void gui_init(dt_iop_module_t *self)
   gtk_box_pack_start(GTK_BOX(row3), GTK_WIDGET(g->WB_low_picker), TRUE, TRUE, 0);
   g_signal_connect(G_OBJECT(g->WB_low_picker), "color-set", G_CALLBACK(WB_low_picker_callback), self);
 
-  g->WB_low_norm = dt_action_button_new((dt_lib_module_t *)self, N_("normalize"), Wb_low_norm_callback, self, _("normalize shadows white balance settings"), 0, 0);
+  g->WB_low_norm = dt_action_button_new((dt_lib_module_t *)self, N_("normalize"), &Wb_low_norm_callback, self, _("normalize shadows white balance settings"), 0, 0);
   gtk_box_pack_start(GTK_BOX(row3), GTK_WIDGET(g->WB_low_norm), FALSE, FALSE, 0);
 
   g->WB_low_sampler = dt_color_picker_new(self, DT_COLOR_PICKER_AREA, row3);
@@ -1780,7 +1793,8 @@ void gui_init(dt_iop_module_t *self)
                                              "recovering the global white balance in difficult cases."));
 
   // Page PRINT PROPERTIES
-  GtkWidget *page3 = self->gui->widget = dt_ui_notebook_page(g->notebook, N_("print properties"), NULL);
+  GtkWidget *const page3 = dt_ui_notebook_page(g->notebook, N_("print properties"), NULL);
+  self->gui->widget = page3;
 
   // the paper first: it decides what the sliders below do, which of them show and what the wand aims for.
   // Only v2's color negative prints on one, and gui_changed() hides the section otherwise.
@@ -1968,7 +1982,7 @@ void gui_cleanup(struct dt_iop_module_t *self)
   IOP_GUI_FREE;
 }
 
-void gui_changed(dt_iop_module_t *self, GtkWidget *w, void *previous)
+void gui_changed(dt_iop_module_t *self, GtkWidget *w, void *previous __attribute__((unused)))
 {
   dt_iop_negadoctor_params_t *p = (dt_iop_negadoctor_params_t *)self->params;
   dt_iop_negadoctor_gui_data_t *g = (dt_iop_negadoctor_gui_data_t *)dt_iop_gui_data(self);
@@ -2087,7 +2101,7 @@ void gui_changed(dt_iop_module_t *self, GtkWidget *w, void *previous)
   {
     const gboolean multigrade = dt_iop_negadoctor_multigrade(p) != DT_NEGADOCTOR_MULTIGRADE_NONE;
     dt_bauhaus_slider_set_offset(g->gamma, multigrade ? DT_NEGADOCTOR_MULTIGRADE_SHOWN : 0.0f);
-    dt_bauhaus_slider_set_text_func(g->gamma, multigrade ? dt_negadoctor_multigrade_filter_text : NULL);
+    dt_bauhaus_slider_set_text_func(g->gamma, multigrade ? &dt_negadoctor_multigrade_filter_text : NULL);
     dt_bauhaus_slider_set_hard_min(g->gamma, multigrade ? DT_NEGADOCTOR_MULTIGRADE_GRADE_000 : 1.0f);
     dt_bauhaus_slider_set_hard_max(g->gamma, multigrade ? DT_NEGADOCTOR_MULTIGRADE_GRADE_5 : 20.0f);
     dt_bauhaus_slider_set_soft_range(g->gamma, multigrade ? DT_NEGADOCTOR_MULTIGRADE_GRADE_000 : 1.0f,
