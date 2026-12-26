@@ -41,7 +41,8 @@ shadows color cast.
 - Without a paper, dodge and burn moves the corrected density by `log10 F` on the same scale as the light:
   `shift_scale` is `1 / 2.046` on a v2 negative, 1 on a slide, in v1 and on a paper, whose log exposure takes the
   light itself. The kernel takes it as its last argument.
-- The wand's grey stays `wb_high[c] · 0.43` corrected density clearer than the white: 0.43 D of the film.
+- The wand's grey is 0.43 D of the film clearer than the white, in the layer that the contrasts raise least
+  (`_grey_shift()`, below, *The wand's grey is as far from the white in the three layers*).
 
 Until this change, v2 stored its black points as fractions of the `D_max` param, its slider hidden: a colour
 negative's print moved with a value the user could no longer see. A v2 sidecar written then with `D_max` away
@@ -326,6 +327,42 @@ whatever its parameters, so no grade, exposure and black fit grey, white and a s
 line together. With the absolute aims, 0.30 D above the blacks printed at 0.001 to 0.003 against 0.033 on
 that line.
 
+### The wand's grey is as far from the white in the three layers
+
+*On top of `f93f0d6201`, 2026-12-26.*
+
+Cineon's 0.43 D is a distance between printing densities, where a grey has the same density in the three channels. A
+color negative reads so only once the layer contrasts have matched its layers, so `_grey_shift()` counts it on the
+corrected density: `0.43 · min(wb_high)` in every channel, which is 0.43 D of the film in the layer that the
+contrasts raise least, the one the two neutrals match the others to. With `0.43 · wb_high[c]` instead, 0.43 D of the
+film in every layer, the grey was too clear in the raised layers. It was no neutral, the grade came out too soft, and
+a neutral grey printed too light. A common factor on the three contrasts moves the grade alone, not the print.
+
+- **Black and white** keeps `0.43 · wb_high[c]`: a single layer of silver holds the grey, equally far from the white in
+  the three channels of the scan, and there the contrasts tone the print.
+- **A slide** takes `DT_SLIDE_GREY_ABOVE_WHITE`, the same corrected density in the three channels, and a **digital
+  image** has the same contrast in its three layers.
+
+**Measured** by calling the wand of `negadoctor_gui.c`, compiled with its sliders' limits stubbed, on a neutral white
+1.18 D above the base and a neutral grey 0.75 D above it, both in the hardest layer. The table gives what the grey
+prints at, against its 18 % aim, with `0.43 · wb_high[c]`; with `_grey_shift()` it is 18.0 % in every case.
+
+| Layer contrasts | None | Endura's primaries | Endura Premier | Portra Endura |
+|---|---|---|---|---|
+| 1.34 / 1.07 / 1 (slopes 0.47 / 0.59 / 0.63, Eastman 5245) | 33.0 % | 30.3 % | 26.6 % | 27.3 % |
+| 1 / 1.196 / 1.213 | 18.0 % | 20.2 % | 25.0 % | 25.0 % |
+| 1 / 1 / 1.34 | 18.0 % | 18.2 % | 19.8 % | 19.7 % |
+| equal | 18.0 % | 18.0 % | 18.0 % | 18.0 % |
+
+Without a paper, the error is that of the channel that shows the white lightest, here the first of three equal ones: red.
+v1 without a paper gives the same figures. Black and white with and without MULTIGRADE, slides shown and on
+Cibachrome, and digital images give the same grade and exposure with either.
+
+On two scanned frames, exported with `ansel-cli` with the settings found on a white of each, the grade goes from 4.799 to
+5.433 on Portra Endura (contrasts 1 / 1.196 / 1.213) and from 3.434 to 3.552 on Endura Premier (1 / 1 / 1.34). The
+white stays within 0.003 of its luminance, and the tones at 0.25 go to 0.172 and 0.230. The pickers were not run in
+the GUI.
+
 ### The black point has a slider of its own
 
 *On top of `7ed14483e4`, 2026-12-25.*
@@ -470,8 +507,8 @@ to 0, whatever the area (see "Black, then exposure, then grade" above); its slid
 modes the black is the none print's; switching modes keeps every slider, so the wand is the way to set them again.
 
 **The wand on a paper** aims at luminances, all three channels through curve, dyes and veil:
-`Y = Σ dt_iop_negadoctor_rec2020_to_xyz_d50[1][c] · print[c]`, the white at 0.90 and the grey, 0.43 film D clearer in each
-channel (`wb_high[c] · 0.43`), at 0.18. An inner bisection finds the exposure that prints the white at 0.90 for
+`Y = Σ dt_iop_negadoctor_rec2020_to_xyz_d50[1][c] · print[c]`, the white at 0.90 and the grey, clearer by `_grey_shift()`
+(above), at 0.18. An inner bisection finds the exposure that prints the white at 0.90 for
 a grade, an outer one the grade that prints the grey at 0.18; the white keeps its aim when the grade clamps.
 Aiming each channel on its own, as the none wand does, left the white below 0.90 once the dyes mixed the
 channels: measured in the GUI on Merlin 0021, the forehead went from L* 90 to 95, and every run printed Y
