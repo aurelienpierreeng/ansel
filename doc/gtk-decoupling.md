@@ -254,8 +254,8 @@ X-macro headers with the same `FULL_API_H` discipline, so Phase 2's split applie
 watermark's.
 
 Baseline: `toolkit_imageio` 13 → ~1. (It reads **12** today, so one has already gone; the
-other two live counters are `toolkit_develop_baseline=20` and `toolkit_iop_baseline=97`,
-unmoved — Phases 3 and 5 have not started.)
+other two live counters are `toolkit_develop_baseline=20`, unmoved, and `toolkit_iop_baseline=96`, one
+lower since `negadoctor` is split — Phase 5 has not started.)
 
 ### Phase 6 — the stragglers (1 PR)
 
