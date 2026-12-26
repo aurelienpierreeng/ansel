@@ -12,7 +12,7 @@
     Copyright (C) 2022 Hanno Schwalm.
     Copyright (C) 2022 Martin Bařinka.
     Copyright (C) 2022 Philipp Lutz.
-    Copyright (C) 2023, 2025 Guillaume Stutin.
+    Copyright (C) 2023, 2025-2026 Guillaume Stutin.
     Copyright (C) 2023 Luca Zulberti.
     
     Ansel is free software: you can redistribute it and/or modify
@@ -30,34 +30,33 @@
 */
 #ifdef HAVE_CONFIG_H
 #include "config.h"
-#include "common/conf.h"
 #endif
 
-#include "widgets/bauhaus.h"
-#include "system/macros.h"
-#include "system/openmp.h"
-#include "system/target_clones.h"
-#include "system/mem_alloc.h"
-#include "system/simd.h"
+#include "caches/pixelpipe_cache_alloc.h"
 #include "common/logging.h"
 #include "common/module_versioning.h"
 #include "common/opencl.h"
-#include "control/control.h"
 #include "develop/develop.h"
 #include "develop/imageop.h"
 #include "develop/imageop_math.h"
-#include "develop/imageop_gui.h"
-#include "math/openmp_maths.h"
-
-#include "gui/presets.h"
-#include "gui/color_picker_proxy.h"
+#include "develop/iop_profile.h"
+#include "develop/tiling.h"
 #include "iop/iop_api.h"
+#include "iop/negadoctor/dodge.h"
+#include "iop/negadoctor/film.h"
+#include "iop/negadoctor/multigrade.h"
+#include "math/matrices.h"
+#include "math/openmp_maths.h"
+#include "system/macros.h"
+#include "system/mem_alloc.h"
+#include "system/openmp.h"
+#include "system/simd.h"
+#include "system/target_clones.h"
 
 #include <glib.h>
 #include <math.h>
 #include <stdlib.h>
-#include "widgets/label.h"
-#include "widgets/notebook.h"
+#include "iop/negadoctor.h"
 
 /** DOCUMENTATION
  *
@@ -75,77 +74,40 @@
  *  - https://lists.gnu.org/archive/html/openexr-devel/2005-03/msg00009.html
  **/
 
- #define THRESHOLD 2.3283064365386963e-10f // -32 EV
+DT_MODULE_INTROSPECTION(3, dt_iop_negadoctor_params_t)
+
+#define THRESHOLD 2.3283064365386963e-10f // -32 EV
+
+// The darkest neutral a print is computed for, 2^-24: 7.2 D, past any paper's D max
+#define NEGADOCTOR_PAPER_FLOOR 5.9604645e-8f
+
+// Split-grade, how precisely the shift is solved: 2^-20 of the gap between the emulsions' own
+#define NEGADOCTOR_SPLIT_STEPS 20
+
+// Rec. 2020 primaries, white at D50 (Bradford), to XYZ D50: the RGB the paper matrices print in
+const dt_colormatrix_t dt_iop_negadoctor_rec2020_to_xyz_d50 = { { 0.6735155f, 0.1656973f, 0.1250829f, 0.0f },
+                                                      { 0.2790590f, 0.6753180f, 0.0456230f, 0.0f },
+                                                      { -0.0019324f, 0.0299778f, 0.7970592f, 0.0f } };
 
 
-DT_MODULE_INTROSPECTION(2, dt_iop_negadoctor_params_t)
-
-
-typedef enum dt_iop_negadoctor_filmstock_t
-{
-  // What kind of emulsion are we working on ?
-  DT_FILMSTOCK_NB = 0,   // $DESCRIPTION: "black and white film"
-  DT_FILMSTOCK_COLOR = 1 // $DESCRIPTION: "color film"
-} dt_iop_negadoctor_filmstock_t;
-
-
-typedef struct dt_iop_negadoctor_params_t
-{
-  dt_iop_negadoctor_filmstock_t film_stock; /* $DEFAULT: DT_FILMSTOCK_COLOR $DESCRIPTION: "film stock" */
-  float Dmin[4];                            /* color of film substrate
-                                               $MIN: 0.00001 $MAX: 1.5 $DEFAULT: 1.0 */
-  float wb_high[4];                         /* white balance RGB coeffs (illuminant)
-                                               $MIN: 0.25 $MAX: 2 $DEFAULT: 1.0 */
-  float wb_low[4];                          /* white balance RGB offsets (base light)
-                                               $MIN: 0.25 $MAX: 2 $DEFAULT: 1.0 */
-  float D_max;                              /* max density of film
-                                               $MIN: 0.1 $MAX: 6 $DEFAULT: 2.046 */
-  float offset;                             /* inversion offset
-                                               $MIN: -1.0 $MAX: 1.0 $DEFAULT: -0.05 $DESCRIPTION: "scan exposure bias" */
-  float black;                              /* display black level
-                                               $MIN: -0.5 $MAX: 0.5 $DEFAULT: 0.0755 $DESCRIPTION: "paper black (density correction)" */
-  float gamma;                              /* display gamma
-                                               $MIN: 1.0 $MAX: 8.0 $DEFAULT: 4.0 $DESCRIPTION: "paper grade (gamma)" */
-  float soft_clip;                          /* highlights roll-off
-                                               $MIN: 0.0001 $MAX: 1.0 $DEFAULT: 0.75 $DESCRIPTION: "paper gloss (specular highlights)" */
-  float exposure;                           /* extra exposure
-                                               $MIN: -2.0 $MAX: 2.0 $DEFAULT: 0.9245 $DESCRIPTION: "print exposure adjustment" */
-} dt_iop_negadoctor_params_t;
-
-
-typedef struct dt_iop_negadoctor_data_t
-{
-  dt_aligned_pixel_t Dmin;                // color of film substrate
-  dt_aligned_pixel_t wb_high;             // white balance RGB coeffs / Dmax
-  dt_aligned_pixel_t offset;              // inversion offset
-  float black;                            // display black level
-  float gamma;                            // display gamma
-  float soft_clip;                        // highlights roll-off
-  float soft_clip_comp;                   // 1 - softclip, complement to 1
-  float exposure;                         // extra exposure
-} dt_iop_negadoctor_data_t;
-
-
-typedef struct dt_iop_negadoctor_gui_data_t
-{
-  GtkNotebook *notebook;
-  GtkWidget *film_stock;
-  GtkWidget *Dmin_R, *Dmin_G, *Dmin_B;
-  GtkWidget *wb_high_R, *wb_high_G, *wb_high_B;
-  GtkWidget *wb_low_R, *wb_low_G, *wb_low_B;
-  GtkWidget *D_max;
-  GtkWidget *offset;
-  GtkWidget *black, *gamma, *soft_clip, *exposure;
-  GtkWidget *Dmin_picker, *Dmin_sampler;
-  GtkWidget *WB_high_picker, *WB_high_norm, *WB_high_sampler;
-  GtkWidget *WB_low_picker, *WB_low_norm, *WB_low_sampler;
-} dt_iop_negadoctor_gui_data_t;
+// A digital image printed as the color negative it would have made, on Cineon's aims: a negative of gamma 0.615,
+// 0.43 D between the mid grey and the diffuse white at 90 %, its mid grey 0.75 D above the film base (codes 470
+// and 95). Its transmission over the base is 10^-0.75 · (E / 0.18)^-0.615, E the image's linear value.
+#define NEGADOCTOR_DIGITAL_GAMMA 0.6152f
+#define NEGADOCTOR_DIGITAL_GREY 0.18f
+#define NEGADOCTOR_DIGITAL_GREY_DENSITY 0.75f
 
 
 typedef struct dt_iop_negadoctor_global_data_t
 {
   int kernel_negadoctor;
 } dt_iop_negadoctor_global_data_t;
+
+
+dt_iop_negadoctor_dodge_params_t *dt_negadoctor_dodge_params(dt_iop_module_t *self)
+{
+  return &((dt_iop_negadoctor_params_t *)self->params)->dodge;
+}
 
 
 const char *name()
@@ -169,7 +131,9 @@ const char **description(struct dt_iop_module_t *self)
 
 int flags()
 {
-  return IOP_FLAGS_INCLUDE_IN_STYLES | IOP_FLAGS_ALLOW_TILING | IOP_FLAGS_ONE_INSTANCE;
+  // dodge and burn draws its shapes in the module's own mask group, which blending holds
+  return IOP_FLAGS_INCLUDE_IN_STYLES | IOP_FLAGS_ALLOW_TILING | IOP_FLAGS_ONE_INSTANCE | IOP_FLAGS_SUPPORTS_BLENDING
+         | IOP_FLAGS_NO_MASKS | IOP_FLAGS_INTERNAL_MASKS;
 }
 
 
@@ -187,7 +151,42 @@ int default_colorspace(dt_iop_module_t *self, dt_dev_pixelpipe_t *pipe, const dt
 int legacy_params(dt_iop_module_t *self, const void *const old_params, const int old_version,
                   void *new_params, const int new_version)
 {
-  if(old_version == 1 && new_version == 2)
+  typedef struct dt_iop_negadoctor_params_v2_t
+  {
+    dt_iop_negadoctor_filmstock_t film_stock;
+    float Dmin[4];
+    float wb_high[4];
+    float wb_low[4];
+    float D_max;
+    float offset;
+    float black;
+    float gamma;
+    float soft_clip;
+    float exposure;
+  } dt_iop_negadoctor_params_v2_t;
+
+  if(new_version != 3 || old_version < 1 || old_version > 3) return 1;
+
+  dt_iop_negadoctor_params_t *n = (dt_iop_negadoctor_params_t *)new_params;
+  const dt_iop_negadoctor_params_t *d = (dt_iop_negadoctor_params_t *)self->default_params;
+  *n = *d; // start with a fresh copy of default parameters
+
+  // Version 3 before the paper is version 3 without the trailing `paper`, `print`, `light`, `film` and `dodge`. The
+  // history only hands a blob of the current version here when its size differs, so the edit keeps its v2 print,
+  // with the channels as the working RGB's primaries, as it was made. Version 3 had three other sizes, with the paper
+  // and the print but not the film, with the film but not the light, and without dodge and burn, which it cannot
+  // tell from that one: it had not shipped, and loses its paper.
+  if(old_version == 3)
+  {
+    memcpy(n, old_params, offsetof(dt_iop_negadoctor_params_t, paper));
+    n->print = DT_NEGADOCTOR_PRINT_NONE;
+    return 0;
+  }
+
+  // version 3 appends to version 2
+  if(old_version == 2) memcpy(n, old_params, sizeof(dt_iop_negadoctor_params_v2_t));
+
+  if(old_version == 1)
   {
     typedef struct dt_iop_negadoctor_params_v1_t
     {
@@ -203,11 +202,7 @@ int legacy_params(dt_iop_module_t *self, const void *const old_params, const int
       float exposure;                         // extra exposure
     } dt_iop_negadoctor_params_v1_t;
 
-    dt_iop_negadoctor_params_v1_t *o = (dt_iop_negadoctor_params_v1_t *)old_params;
-    dt_iop_negadoctor_params_t *n = (dt_iop_negadoctor_params_t *)new_params;
-    dt_iop_negadoctor_params_t *d = (dt_iop_negadoctor_params_t *)self->default_params;
-
-    *n = *d; // start with a fresh copy of default parameters
+    const dt_iop_negadoctor_params_v1_t *o = (const dt_iop_negadoctor_params_v1_t *)old_params;
 
     // WARNING: when copying the arrays in a for loop, gcc wrongly assumed
     //          that n and o were aligned and used AVX instructions for me,
@@ -231,40 +226,487 @@ int legacy_params(dt_iop_module_t *self, const void *const old_params, const int
     n->gamma = o->gamma;
     n->soft_clip = o->soft_clip;
     n->exposure = o->exposure;
-
-    return 0;
   }
-  return 1;
+
+  // older edits keep the shadows color cast that scales the bias, whose black points v2 would start from
+  n->version = DT_NEGADOCTOR_V1;
+  for(int c = 0; c < 4; c++) n->black_point[c] = n->offset * n->wb_low[c];
+  // and the channels as the working RGB's primaries, which v1 has no other way to print
+  n->print = DT_NEGADOCTOR_PRINT_NONE;
+  return 0;
 }
 
-void commit_params(dt_iop_module_t *self, dt_iop_params_t *p1, dt_dev_pixelpipe_t *pipe,
-                   dt_dev_pixelpipe_iop_t *piece)
+
+/* ------------------------------------------------------------------------------------------------------------
+ * What the params print: the film, the paper and the way through them
+ * ------------------------------------------------------------------------------------------------------------ */
+
+inline gboolean dt_iop_negadoctor_digital(const dt_iop_negadoctor_params_t *const p)
 {
-  const dt_iop_negadoctor_params_t *const p = (dt_iop_negadoctor_params_t *)p1;
-  dt_iop_negadoctor_data_t *const d = (dt_iop_negadoctor_data_t *)piece->data;
+  return p->film_stock == DT_FILMSTOCK_DIGITAL;
+}
+
+inline float dt_iop_negadoctor_layer_contrast(const dt_iop_negadoctor_params_t *const p, const int c)
+{
+  return (dt_iop_negadoctor_digital(p) && c < 3) ? 1.0f : p->wb_high[c];
+}
+
+inline float dt_iop_negadoctor_black_point(const dt_iop_negadoctor_params_t *const p, const int c)
+{
+  return (p->version == DT_NEGADOCTOR_V1) ? p->offset * p->wb_low[c] : p->black_point[c];
+}
+
+inline float dt_iop_negadoctor_black_point_unit(const dt_iop_negadoctor_params_t *const p)
+{
+  return (p->version == DT_NEGADOCTOR_V1 && p->film_stock != DT_FILMSTOCK_SLIDE) ? p->D_max
+                                                                               : DT_PRINT_REFERENCE_D_MAX;
+}
+
+inline float dt_iop_negadoctor_print_density_scale(const dt_iop_negadoctor_params_t *const p)
+{
+  return (p->film_stock == DT_FILMSTOCK_SLIDE) ? dt_iop_negadoctor_black_point_unit(p) : 1.0f;
+}
+
+inline gboolean dt_iop_negadoctor_color_negative(const dt_iop_negadoctor_params_t *const p)
+{
+  return p->film_stock == DT_FILMSTOCK_COLOR || dt_iop_negadoctor_digital(p);
+}
+
+
+inline gboolean dt_iop_negadoctor_is_paper(const dt_print_paper_t paper)
+{
+  return paper > DT_PRINT_PAPER_NONE && paper < DT_PRINT_PAPER_ILFOCHROME_CLASSIC;
+}
+
+inline gboolean dt_iop_negadoctor_paper_dyes(const dt_iop_negadoctor_params_t *const p)
+{
+  return p->version == DT_NEGADOCTOR_V2 && dt_iop_negadoctor_color_negative(p) && p->print != DT_NEGADOCTOR_PRINT_NONE
+         && dt_iop_negadoctor_is_paper(p->paper);
+}
+
+inline dt_negadoctor_multigrade_t dt_iop_negadoctor_multigrade(const dt_iop_negadoctor_params_t *const p)
+{
+  if(p->version != DT_NEGADOCTOR_V2 || p->film_stock != DT_FILMSTOCK_NB) return DT_NEGADOCTOR_MULTIGRADE_NONE;
+  if(p->paper == DT_PRINT_PAPER_ILFORD_MULTIGRADE_FB_CLASSIC) return DT_NEGADOCTOR_MULTIGRADE_FB_CLASSIC;
+  if(p->paper == DT_PRINT_PAPER_ILFORD_MULTIGRADE_RC_DELUXE) return DT_NEGADOCTOR_MULTIGRADE_RC_DELUXE;
+  return DT_NEGADOCTOR_MULTIGRADE_NONE;
+}
+
+inline gboolean dt_iop_negadoctor_slide_print(const dt_iop_negadoctor_params_t *const p)
+{
+  return p->film_stock == DT_FILMSTOCK_SLIDE
+         && (p->paper == DT_PRINT_PAPER_ILFOCHROME_CLASSIC
+             || p->paper == DT_PRINT_PAPER_ILFOCHROME_CLASSIC_SOFT);
+}
+
+// The film whose matrices show or print this slide: none under white light, which the camera's input profile already
+// sees as colors, and none for a film or a light this build does not know
+static inline dt_slide_film_t _slide_film(const dt_iop_negadoctor_params_t *const p)
+{
+  return (p->film_stock == DT_FILMSTOCK_SLIDE) ? dt_slide_film_known(p->lightsource, p->film) : DT_SLIDE_FILM_NONE;
+}
+
+// Whether this slide is shown, not printed, through its film's dyes
+static inline gboolean _slide_dyes(const dt_iop_negadoctor_params_t *const p)
+{
+  return _slide_film(p) != DT_SLIDE_FILM_NONE && !dt_iop_negadoctor_slide_print(p);
+}
+
+inline gboolean dt_iop_negadoctor_paper_mode(const dt_iop_negadoctor_params_t *const p)
+{
+  return (dt_iop_negadoctor_paper_dyes(p) && p->print == DT_NEGADOCTOR_PRINT_PAPER)
+         || dt_iop_negadoctor_slide_print(p) || dt_iop_negadoctor_multigrade(p) != DT_NEGADOCTOR_MULTIGRADE_NONE;
+}
+
+
+/* ------------------------------------------------------------------------------------------------------------
+ * The paper's curve, and the log exposure the print gives it
+ * ------------------------------------------------------------------------------------------------------------ */
+
+inline float dt_iop_negadoctor_paper_curve_density(const dt_iop_negadoctor_data_t *const d, const float x)
+{
+  float D = 0.0f;
+  for(int k = 0; k < 3; k++)
+    D += d->paper_amplitude[k] * (0.5f + 0.5f * erff((x - d->paper_center[k]) * d->paper_scale[k]));
+  return D;
+}
+
+// The log exposure at which the paper prints a neutral of density D, from its curve, which rises on a negative
+// paper and falls on a positive one: by bisection
+static float _paper_log_exposure(const dt_iop_negadoctor_data_t *const d, const float D)
+{
+  float low = -10.0f;
+  float high = 10.0f;
+  const gboolean rises
+      = dt_iop_negadoctor_paper_curve_density(d, high) > dt_iop_negadoctor_paper_curve_density(d, low);
+  for(int k = 0; k < 48; k++)
+  {
+    const float mid = 0.5f * (low + high);
+    if((dt_iop_negadoctor_paper_curve_density(d, mid) < D) == rises)
+      low = mid;
+    else
+      high = mid;
+  }
+  return 0.5f * (low + high);
+}
+
+// The offset of the paper's log exposure at the grade, the contrast and the print exposure, x_white the log
+// exposure of its white
+static inline float _paper_offset(const float x_white, const float grade, const float contrast, const float exposure)
+{
+  return -contrast * DT_PRINT_GREY_DENSITY
+         - 0.25f * grade * log10f(fmaxf(exposure, 1e-6f) / DT_PRINT_EXPOSURE) + (1.0f - 0.25f * grade) * x_white;
+}
+
+void dt_iop_negadoctor_paper_at_grade(dt_iop_negadoctor_data_t *const d, const float grade, const float exposure)
+{
+  d->paper_grade = grade;
+  d->paper_white_gap = 0.0f;
+
+  // A slide printed on Cibachrome prints its densities, unscaled, at its contrast, the grade over the normal one:
+  // one density, one log exposure at 1. Its white, the densities its white points show at 0, prints at the paper's
+  // white, which the exposure moves. The exposure moves the slide's densities before the contrast, as on a
+  // negative's paper before the grade: the contrast turns the print about the white the exposure sets,
+  // x = x_white + contrast · (layer + log10(exposure)), and dodge and burn moves it as the exposure does.
+  if(d->slide_print)
+  {
+    d->paper_contrast = grade / DT_SLIDE_GRADE;
+    d->paper_exposure = d->paper_white + d->paper_contrast * log10f(fmaxf(exposure, 1e-6f));
+    d->dodge_scale = d->paper_contrast;
+    return;
+  }
+
+  if(d->multigrade == DT_NEGADOCTOR_MULTIGRADE_NONE)
+  {
+    d->paper_contrast = d->paper_grade * DT_PRINT_LOG_EXPOSURE_PER_GRADE;
+    d->paper_exposure = _paper_offset(d->paper_white, d->paper_grade, d->paper_contrast, exposure);
+    d->dodge_scale = 0.25f * d->paper_grade;
+    return;
+  }
+
+  // A MULTIGRADE paper takes the grade as a filter, which changes its curve and not the contrast of its log
+  // exposure: the film prints one density, white balance included, as one log exposure, as an enlarger does, and
+  // the filter gives the contrast. Each filter's log exposure moves by the gap between its white and filter 2's, so the
+  // grade turns the print about the white as on the other papers: the white a filter prints at 90 % prints there
+  // through every filter. Its emulsions take the filter's green and blue light in their own proportions:
+  // emulsion[0] holds each one's share of green, emulsion[1] the contrast, exposure and scale of its log exposure.
+  float light[2];
+  float green_share[3];
+  dt_negadoctor_multigrade_light(d->multigrade, DT_NEGADOCTOR_MULTIGRADE_GRADE_2, light);
+  dt_negadoctor_multigrade_curve(d->multigrade, light, d->paper_amplitude, d->paper_center, d->paper_scale,
+                                 green_share);
+  const float normal_white = _paper_log_exposure(d, -log10f(DT_PRINT_WHITE));
+  dt_negadoctor_multigrade_light(d->multigrade, grade, light);
+  dt_negadoctor_multigrade_curve(d->multigrade, light, d->paper_amplitude, d->paper_center, d->paper_scale,
+                                 green_share);
+  d->paper_grade = 4.0f;
+  d->paper_white = normal_white;
+  d->paper_white_gap = _paper_log_exposure(d, -log10f(DT_PRINT_WHITE)) - normal_white;
+  d->paper_contrast = DT_PRINT_REFERENCE_D_MAX;
+  d->paper_exposure = _paper_offset(d->paper_white, d->paper_grade, d->paper_contrast, exposure) + d->paper_white_gap;
+  d->dodge_scale = 0.25f * d->paper_grade;
+
+  for(int i = 0; i < 3; i++) d->emulsion[0][i] = green_share[i];
+  d->emulsion[0][3] = 1.0f;
+  d->emulsion[1][0] = d->paper_contrast;
+  d->emulsion[1][1] = d->paper_exposure;
+  d->emulsion[1][2] = d->dodge_scale;
+  d->emulsion[1][3] = 0.0f;
+}
+
+
+inline float dt_iop_negadoctor_unglossed(const float print, const float soft_clip)
+{
+  return (print > soft_clip) ? soft_clip - (1.0f - soft_clip) * logf(1.0f - (print - soft_clip) / (1.0f - soft_clip))
+                             : print;
+}
+
+inline float dt_iop_negadoctor_log_pivot(const dt_iop_negadoctor_params_t *const p, const float gamma)
+{
+  if(p->version != DT_NEGADOCTOR_V2 || dt_iop_negadoctor_paper_mode(p)) return 0.0f;
+  const float normal = (p->film_stock == DT_FILMSTOCK_SLIDE) ? 1.0f : DT_SLIDE_GRADE;
+  return log10f(dt_iop_negadoctor_unglossed(NEGADOCTOR_WHITE_PRINT, p->soft_clip)) * (1.0f / gamma - 1.0f / normal);
+}
+
+
+void dt_iop_negadoctor_data_from_params(const dt_iop_negadoctor_params_t *const p, dt_iop_negadoctor_data_t *const d)
+{
+  // the densities as fractions of their unit, wb_high[c] · (black_point[c] − D / unit), counted in D on a slide
+  const gboolean slide = (p->film_stock == DT_FILMSTOCK_SLIDE);
+  const gboolean v2 = (p->version == DT_NEGADOCTOR_V2);
+  const float density_scale = dt_iop_negadoctor_print_density_scale(p);
 
   // keep WB_high even in B&W mode to apply sepia or warm tone look
-  // but premultiply it aheard with Dmax to spare one div per pixel
-  for(size_t c = 0; c < 4; c++) d->wb_high[c] = p->wb_high[c] / p->D_max;
+  // but premultiply it aheard with the unit to spare one div per pixel
+  for(size_t c = 0; c < 4; c++)
+    d->wb_high[c] = dt_iop_negadoctor_layer_contrast(p, c) / dt_iop_negadoctor_black_point_unit(p) * density_scale;
 
-  for(size_t c = 0; c < 4; c++) d->offset[c] = p->wb_high[c] * p->offset * p->wb_low[c];
+  for(size_t c = 0; c < 4; c++)
+    d->offset[c] = dt_iop_negadoctor_layer_contrast(p, c) * dt_iop_negadoctor_black_point(p, c) * density_scale;
 
-  // ensure we use a monochrome Dmin for B&W film
-  if(p->film_stock == DT_FILMSTOCK_COLOR)
-    for(size_t c = 0; c < 4; c++) d->Dmin[c] = p->Dmin[c];
-  else if(p->film_stock == DT_FILMSTOCK_NB)
-    for(size_t c = 0; c < 4; c++) d->Dmin[c] = p->Dmin[0];
+  // ensure we use a monochrome Dmin for B&W film; a digital image's virtual negative is read over its own base
+  for(size_t c = 0; c < 4; c++)
+  {
+    const size_t mono = (p->film_stock == DT_FILMSTOCK_NB) ? 0 : c;
+    d->Dmin[c] = dt_iop_negadoctor_digital(p) ? 1.0f : p->Dmin[mono];
+  }
+  d->input_power = dt_iop_negadoctor_digital(p) ? -NEGADOCTOR_DIGITAL_GAMMA : 1.0f;
+  d->input_gain = dt_iop_negadoctor_digital(p) ? powf(10.0f, -NEGADOCTOR_DIGITAL_GREY_DENSITY)
+                                    * powf(NEGADOCTOR_DIGITAL_GREY, NEGADOCTOR_DIGITAL_GAMMA)
+                              : 1.0f;
 
-  // arithmetic trick allowing to rewrite the pixel inversion as FMA
-  d->black = -p->exposure * (1.0f + p->black);
+  // The print, rewritten for FMA as -(exposure · 10^corrected + black). A slide is viewed, not printed: it shows
+  // the light through it, exposure · 10^-D, its black points the densities shown at white. Its black takes a veil off that light and keeps the white. Its contrast, the
+  // grade over the normal one, raises that light to its power: it scales the densities about the white.
+  // grades below 1 are a MULTIGRADE paper's filters below 00; without one, grade 1 is the softest
+  const float grade
+      = (dt_iop_negadoctor_multigrade(p) != DT_NEGADOCTOR_MULTIGRADE_NONE) ? p->gamma : fmaxf(p->gamma, 1.0f);
+  d->gamma = slide ? grade / DT_SLIDE_GRADE : grade;
+  // in v2 without a paper, the grade turns the print about the white (dt_iop_negadoctor_log_pivot())
+  const float exposure = p->exposure * powf(10.0f, dt_iop_negadoctor_log_pivot(p, d->gamma));
+  const float light = exposure / (1.0f - p->black);
+  d->exposure = slide ? -light : exposure;
+  d->black = slide ? light * p->black : -exposure * (1.0f + p->black);
 
   // highlights soft clip
   d->soft_clip = p->soft_clip;
   d->soft_clip_comp = 1.0f - p->soft_clip;
 
-  // copy
-  d->exposure = p->exposure;
-  d->gamma = p->gamma;
+  // v2 keeps its saturation in the field v1 uses for the bias: 0 raises the channels' ratios to the grade, as
+  // v1 always does, -1 drops them, +1 doubles their power
+  d->color_gamma = (p->version == DT_NEGADOCTOR_V2) ? d->gamma * (1.0f + p->offset) : d->gamma;
+
+  // A paper's curve and dyes in v2 on a color negative, or its dyes alone; a black and white negative keeps its
+  // toning, and prints on a MULTIGRADE paper through its curve alone.
+  // A slide's film dyes take the paper's dyes' place, after its contrast; a slide printed takes the paper's, its
+  // film taking the scan to the paper's layers first, both computed for the light it is scanned under.
+  d->paper = dt_iop_negadoctor_paper_mode(p);
+  // Dodge and burn multiplies the light: on a paper, its log exposure takes it; without one, it moves the corrected
+  // density, on the scale v2 reads a negative's
+  d->shift_scale = (d->paper || slide || !v2) ? 1.0f : 1.0f / DT_PRINT_REFERENCE_D_MAX;
+  d->dyes = (dt_iop_negadoctor_paper_dyes(p) && !d->paper) || _slide_dyes(p);
+  d->slide_print = dt_iop_negadoctor_slide_print(p);
+  d->multigrade = dt_iop_negadoctor_multigrade(p);
+
+  const dt_slide_film_t film = _slide_film(p);
+  const dt_print_paper_t paper_dyes
+      = (dt_iop_negadoctor_paper_dyes(p) || d->slide_print) ? p->paper : DT_PRINT_PAPER_NONE;
+  const float(*const dyes)[3]
+      = _slide_dyes(p) ? dt_slide_film_shown(p->lightsource, film) : dt_print_paper_dyes(paper_dyes);
+  const float(*const printed)[3] = dt_slide_film_print(p->lightsource, d->slide_print ? film : DT_SLIDE_FILM_NONE);
+  for(int i = 0; i < 4; i++)
+    for(int j = 0; j < 4; j++)
+    {
+      d->paper_density[i][j] = (i < 3 && j < 3) ? dyes[i][j] : 0.0f;
+      d->print_density[i][j] = (i < 3 && j < 3) ? printed[i][j] : 0.0f;
+    }
+  // Cibachrome's dyes through its mask, M · K, K the identity with its yellow row (0, k, 1 - k)
+  if(d->slide_print)
+    for(int i = 0; i < 3; i++)
+    {
+      d->paper_density[i][1] += DT_CIBACHROME_MASK * d->paper_density[i][2];
+      d->paper_density[i][2] *= 1.0f - DT_CIBACHROME_MASK;
+    }
+
+  // a MULTIGRADE paper's curve depends on the filter: dt_iop_negadoctor_paper_at_grade() sets it
+  const dt_print_paper_t curve
+      = (d->paper && d->multigrade == DT_NEGADOCTOR_MULTIGRADE_NONE) ? p->paper : DT_PRINT_PAPER_NONE;
+  dt_print_paper_curve(curve, d->paper_amplitude, d->paper_center, d->paper_scale);
+  d->paper_amplitude[3] = 0.0f;
+  d->paper_center[3] = 0.0f;
+  d->paper_scale[3] = 1.0f;
+  d->paper_white = d->paper ? _paper_log_exposure(d, -log10f(DT_PRINT_WHITE)) : 0.0f;
+  dt_iop_negadoctor_paper_at_grade(d, grade, p->exposure);
+  d->paper_saturation = 1.0f + p->offset;
+  d->paper_black = p->black;
+
+  // Dodge and burn multiplies the light a layer gets, as the print exposure does: on a negative's paper, its log
+  // exposure moves with the grade about the white (_paper_offset), and with the exposure's sign, which lightens
+  // the print as the light falls; a slide's on Cibachrome with its contrast, as the exposure moves it. Without a
+  // paper, the light shifts the corrected density before the print. _paper_at_grade() set both papers'.
+  d->dodge = p->dodge;
+
+  // Split-grade: the paper as two emulsions, a soft and a hard one, lit by a filter in its own shares, each share
+  // doubled so that at equal shares each gets the print's light. Each emulsion is the paper at its own grade
+  // about the paper's speed point, the log exposure at which it prints a density of 0.6, as multigrade filters
+  // of the normal range keep their speed there: a hard emulsion stays white in the highlights longer and
+  // blackens sooner. Without a paper the density has no toe to turn about: each emulsion is the print at its
+  // grade. A MULTIGRADE paper has its own three emulsions, which the filters' green and blue light take in
+  // their proportions: dt_iop_negadoctor_paper_at_grade() set them.
+  d->grade = grade;
+  d->dodge_split = dt_negadoctor_dodge_split(&p->dodge, d->multigrade, grade);
+  if(d->multigrade != DT_NEGADOCTOR_MULTIGRADE_NONE) return;
+  float share[2];
+  dt_negadoctor_dodge_emulsions(DT_NEGADOCTOR_MULTIGRADE_NONE, grade, share);
+  const float speed_point = d->paper ? _paper_log_exposure(d, DT_PRINT_SPEED_DENSITY) : 0.0f;
+  // which way the density goes as the light's shift grows, for the solver: a pixel where both emulsions are
+  // already black, or white, cannot tell it. The scale on the shift is positive: on a paper, the way of its
+  // curve; without one, the sign of the exposure, the density being -log10(-(exposure · 10^(corrected + shift)
+  // + black)).
+  const gboolean paper_rises = dt_iop_negadoctor_paper_curve_density(d, speed_point + 1.0f)
+                               > dt_iop_negadoctor_paper_curve_density(d, speed_point - 1.0f);
+  const gboolean density_rises = d->paper ? paper_rises : d->exposure > 0.0f;
+  const float rises = density_rises ? 1.0f : 0.0f;
+  for(int e = 0; e < 2; e++)
+  {
+    const float ratio = (e ? NEGADOCTOR_DODGE_HARD_GRADE : NEGADOCTOR_DODGE_SOFT_GRADE) / grade;
+    const float lit = log10f(2.0f * share[e]);
+    float *const emulsion = d->emulsion[e];
+    emulsion[3] = rises;
+    if(d->paper)
+    {
+      // x_e = speed point + ratio · (x + scale · lit - speed point), x the print's log exposure
+      emulsion[0] = ratio * d->paper_contrast;
+      emulsion[1] = (1.0f - ratio) * speed_point + ratio * (d->paper_exposure + d->dodge_scale * lit);
+      emulsion[2] = ratio * d->dodge_scale;
+    }
+    else
+    {
+      emulsion[0] = ratio * d->gamma;
+      emulsion[1] = d->shift_scale * lit;
+      emulsion[2] = 0.0f;
+    }
+  }
+}
+
+void commit_params(dt_iop_module_t *self, dt_iop_params_t *p1, dt_dev_pixelpipe_t *pipe,
+                   dt_dev_pixelpipe_iop_t *piece)
+{
+  dt_iop_negadoctor_data_from_params((const dt_iop_negadoctor_params_t *)p1, (dt_iop_negadoctor_data_t *)piece->data);
+}
+
+
+/* ------------------------------------------------------------------------------------------------------------
+ * The pixels: what process() and process_cl() compute, and the pickers solve against
+ * ------------------------------------------------------------------------------------------------------------ */
+
+inline float dt_iop_negadoctor_scan_value(const dt_iop_negadoctor_data_t *const d, const float v)
+{
+  const float clamped = fmaxf(v, THRESHOLD);
+  return (d->input_power == 1.0f) ? clamped : d->input_gain * powf(clamped, d->input_power);
+}
+
+
+// The density the two emulsions of a paper print together, log10 of the factors on their light ls and lh. On a
+// MULTIGRADE paper, those on the green and the blue light, which each of its three emulsions takes in its own
+// proportions.
+static inline float _paper_emulsions(const dt_iop_negadoctor_data_t *const d, const float layer, const float ls,
+                                     const float lh)
+{
+  if(d->multigrade != DT_NEGADOCTOR_MULTIGRADE_NONE)
+  {
+    const float x = d->emulsion[1][0] * layer + d->emulsion[1][1];
+    const float green = fast_exp10f(ls);
+    const float blue = fast_exp10f(lh);
+    float D = 0.0f;
+    for(int k = 0; k < 3; k++)
+    {
+      const float light = log10f(d->emulsion[0][k] * green + (1.0f - d->emulsion[0][k]) * blue);
+      D += d->paper_amplitude[k]
+           * (0.5f + 0.5f * erff((x + d->emulsion[1][2] * light - d->paper_center[k]) * d->paper_scale[k]));
+    }
+    return D;
+  }
+  return dt_iop_negadoctor_paper_curve_density(d, d->emulsion[0][0] * layer + d->emulsion[0][1]
+                                                      + d->emulsion[0][2] * ls)
+         + dt_iop_negadoctor_paper_curve_density(d, d->emulsion[1][0] * layer + d->emulsion[1][1]
+                                                        + d->emulsion[1][2] * lh);
+}
+
+// The density without a paper, its grade aside, of the light through the corrected density moved by s
+static inline float _light_density(const dt_iop_negadoctor_data_t *const d, const float corrected, const float s)
+{
+  return -log10f(fmaxf(-(d->exposure * fast_exp10f(corrected + s) + d->black), NEGADOCTOR_PAPER_FLOOR));
+}
+
+static inline float _light_emulsions(const dt_iop_negadoctor_data_t *const d, const float corrected, const float ls,
+                                     const float lh)
+{
+  return d->emulsion[0][0] * _light_density(d, corrected, ls + d->emulsion[0][1])
+         + d->emulsion[1][0] * _light_density(d, corrected, lh + d->emulsion[1][1]);
+}
+
+// Split-grade: the shift of the log light that prints, at the print's grade, what the two emulsions print with
+// their own light. Both darken alike as the light grows, or both lighten, the way emulsion[0][3] says, so the
+// shift lies between theirs: by bisection. Where they get the same light, it is theirs, and the print is the one
+// of a single grade.
+static inline float _split_shift(const dt_iop_negadoctor_data_t *const d, const gboolean paper, const float v,
+                                 const float ls, const float lh)
+{
+  if(ls == lh) return ls;
+  float low = fminf(ls, lh);
+  float high = fmaxf(ls, lh);
+  const float target = paper ? _paper_emulsions(d, v, ls, lh) : _light_emulsions(d, v, ls, lh);
+  const gboolean rises = d->emulsion[0][3] > 0.0f;
+  for(int k = 0; k < NEGADOCTOR_SPLIT_STEPS; k++)
+  {
+    const float mid = 0.5f * (low + high);
+    const float density = paper ? _paper_emulsions(d, v, mid, mid) : _light_emulsions(d, v, mid, mid);
+    if((density < target) == rises)
+      low = mid;
+    else
+      high = mid;
+  }
+  return 0.5f * (low + high);
+}
+
+inline float dt_iop_negadoctor_dye_density(const dt_iop_negadoctor_data_t *const d, const dt_aligned_pixel_t D,
+                                           const int c)
+{
+  return d->paper_density[c][0] * D[0] + d->paper_density[c][1] * D[1] + d->paper_density[c][2] * D[2];
+}
+
+inline void dt_iop_negadoctor_paper_print(const dt_iop_negadoctor_data_t *const d, const dt_aligned_pixel_t corrected,
+                                          const dt_aligned_pixel_t shift, const float *const shift_hard,
+                                          dt_aligned_pixel_t print)
+{
+  dt_aligned_pixel_t D = { 0.0f, 0.0f, 0.0f, 0.0f };
+  for(int c = 0; c < 3; c++)
+  {
+    const float layer = d->print_density[c][0] * corrected[0] + d->print_density[c][1] * corrected[1]
+                        + d->print_density[c][2] * corrected[2];
+    // split-grade, shift being the soft emulsion's light: the shift of the light at the print's grade
+    const float s = IS_NULL_PTR(shift_hard) ? shift[c] : _split_shift(d, TRUE, layer, shift[c], shift_hard[c]);
+    D[c] = dt_iop_negadoctor_paper_curve_density(d, d->paper_contrast * layer + d->paper_exposure
+                                                        + d->dodge_scale * s);
+  }
+
+  if(d->paper_saturation != 1.0f)
+  {
+    float grey = 0.0f;
+    for(int c = 0; c < 3; c++) grey += dt_iop_negadoctor_rec2020_to_xyz_d50[1][c] * fast_exp10f(-D[c]);
+    const float neutral = -log10f(fmaxf(grey, NEGADOCTOR_PAPER_FLOOR));
+    for(int c = 0; c < 3; c++) D[c] = neutral + d->paper_saturation * (D[c] - neutral);
+  }
+
+  for(int c = 0; c < 3; c++)
+    print[c] = fmaxf(
+        (fast_exp10f(-dt_iop_negadoctor_dye_density(d, D, c)) + d->paper_black) / (1.0f + d->paper_black), 0.0f);
+  print[3] = 0.0f;
+}
+
+// The luminance weights of the print's RGB: Rec. 2020's through a paper's dyes, else the pipe's working RGB's,
+// Rec. 2020's when it is not a matrix profile
+static void _print_luminance(const dt_dev_pixelpipe_t *const pipe, const dt_iop_negadoctor_data_t *const d,
+                             dt_aligned_pixel_t luminance)
+{
+  const dt_iop_order_iccprofile_info_t *const work_profile = dt_ioppr_get_pipe_work_profile_info(pipe);
+  const gboolean matrix = !d->paper && !d->dyes && !IS_NULL_PTR(work_profile) && !isnan(work_profile->matrix_in[0][0]);
+  for(int c = 0; c < 3; c++)
+    luminance[c] = matrix ? work_profile->matrix_in[1][c] : dt_iop_negadoctor_rec2020_to_xyz_d50[1][c];
+  luminance[3] = 0.0f;
+}
+
+// The paper's Rec. 2020 to the pipe's working RGB: none when that is linear Rec. 2020 or not a matrix profile
+static void _paper_to_work(const dt_dev_pixelpipe_t *const pipe, dt_colormatrix_t to_work)
+{
+  const dt_iop_order_iccprofile_info_t *const work_profile = dt_ioppr_get_pipe_work_profile_info(pipe);
+  const gboolean convert = !IS_NULL_PTR(work_profile) && !isnan(work_profile->matrix_in[0][0])
+                           && work_profile->type != DT_COLORSPACE_LIN_REC2020;
+  for(int i = 0; i < 4; i++)
+    for(int j = 0; j < 4; j++) to_work[i][j] = (i == j && i < 3) ? 1.0f : 0.0f;
+  // XYZ D50 to the working RGB after Rec. 2020 to XYZ D50
+  if(convert) mat3SSEmul(to_work, work_profile->matrix_out, dt_iop_negadoctor_rec2020_to_xyz_d50);
 }
 
 
@@ -277,34 +719,104 @@ int process(struct dt_iop_module_t *const self, const dt_dev_pixelpipe_t *const 
   const dt_iop_negadoctor_data_t *const d = piece->data;
   const float *const restrict in = (float *)ivoid;
   float *const restrict out = (float *)ovoid;
-  __OMP_FOR_SIMD__(aligned(in, out:64) collapse(2))
-  for(size_t k = 0; k < (size_t)roi_out->height * roi_out->width * 4; k += 4)
+  // Dodge and burn: log10 of the factor on the light of each layer, written in the output, which each pixel reads
+  // before it writes its own. A shape of its own grade lights the hard emulsion apart: the output then holds the
+  // soft one's light, and a map of its own the hard one's.
+  const size_t npixels = (size_t)roi_out->height * roi_out->width;
+  float *hard = NULL;
+  if(d->dodge_split && dt_negadoctor_dodge_has_shapes(pipe, piece))
   {
+    hard = dt_pixelpipe_cache_alloc_align_float(4 * npixels, pipe);
+    if(IS_NULL_PTR(hard)) return 1;
+  }
+  const int dodged = dt_negadoctor_dodge_map(self, pipe, piece, &d->dodge, d->multigrade, d->grade, roi_out, out, hard);
+  if(dodged < 0)
+  {
+    dt_pixelpipe_cache_free_align(hard);
+    return 1;
+  }
+  const float *const restrict shift_hard_map = (dodged > 0) ? hard : NULL;
+  // Without a paper, the paper grade raises the luminance of the print to its power, and the ratios of the channels
+  // to the luminance to color_gamma: at color_gamma = gamma this is each channel raised to gamma.
+  const gboolean saturate = (d->color_gamma != d->gamma);
+  dt_aligned_pixel_t luminance;
+  _print_luminance(pipe, d, luminance);
+  dt_colormatrix_t to_work;
+  _paper_to_work(pipe, to_work);
+  const gboolean paper = d->paper;
+  const gboolean dyes = d->dyes;
+
+  __OMP_FOR_SIMD__(aligned(in, out:64))
+  for(size_t k = 0; k < 4 * npixels; k += 4)
+  {
+    const float *const restrict pix_in = in + k;
+    float *const restrict pix_out = out + k;
+    const float *const restrict Dmin = __builtin_assume_aligned(d->Dmin, 16);
+
+    dt_aligned_pixel_t corrected_de;
+    dt_aligned_pixel_t shift;
     for(size_t c = 0; c < 4; c++)
     {
-      // Unpack vectors one by one with extra pragmas to be sure the compiler understands they can be vectorized
-      const float *const restrict pix_in = in + k;
-      float *const restrict pix_out = out + k;
-      const float *const restrict Dmin = __builtin_assume_aligned(d->Dmin, 16);
-      const float *const restrict wb_high = __builtin_assume_aligned(d->wb_high, 16);
-      const float *const restrict offset = __builtin_assume_aligned(d->offset, 16);
-
       // Convert transmission to density using Dmin as a fulcrum
-      const float density = - log10f(Dmin[c] / fmaxf(pix_in[c], THRESHOLD)); // threshold to -32 EV
+      const float density = - log10f(Dmin[c] / dt_iop_negadoctor_scan_value(d, pix_in[c]));
 
       // Correct density in log space
-      const float corrected_de = wb_high[c] * density + offset[c];
-
-      // Print density on paper : ((1 - 10^corrected_de + black) * exposure)^gamma rewritten for FMA
-      const float print_linear = -(d->exposure * fast_exp10f(corrected_de) + d->black);
-      const float print_gamma = powf(fmaxf(print_linear, 0.0f), d->gamma); // note : this is always > 0
-
-      // Compress highlights. from https://lists.gnu.org/archive/html/openexr-devel/2005-03/msg00009.html
-      pix_out[c] =  (print_gamma > d->soft_clip) ? d->soft_clip + (1.0f - fast_expf(-(print_gamma - d->soft_clip) / d->soft_clip_comp)) * d->soft_clip_comp
-                                                 : print_gamma;
+      corrected_de[c] = d->wb_high[c] * density + d->offset[c];
+      shift[c] = dodged ? d->shift_scale * pix_out[c] : 0.0f;
     }
+    const float *const shift_hard = IS_NULL_PTR(shift_hard_map) ? NULL : shift_hard_map + k;
+    // without a paper, split-grade gives the light of the print's grade here
+    if(!paper && !IS_NULL_PTR(shift_hard))
+      for(size_t c = 0; c < 3; c++)
+        shift[c] = _split_shift(d, FALSE, corrected_de[c], shift[c], d->shift_scale * shift_hard[c]);
+
+    dt_aligned_pixel_t print = { 0.0f, 0.0f, 0.0f, 0.0f };
+    if(paper) dt_iop_negadoctor_paper_print(d, corrected_de, shift, shift_hard, print);
+
+    // Without a paper, print density : ((1 - 10^corrected_de + black) * exposure)^gamma rewritten for FMA. Each
+    // step below is its own branch, which a paper skips.
+    dt_aligned_pixel_t print_linear = { 0.0f, 0.0f, 0.0f, 0.0f };
+    if(!paper)
+      for(size_t c = 0; c < 4; c++)
+        print_linear[c] = fmaxf(-(d->exposure * fast_exp10f(corrected_de[c] + shift[c]) + d->black), 0.0f);
+
+    // note : the print is always >= 0
+    if(!paper && !saturate)
+      for(size_t c = 0; c < 4; c++) print[c] = powf(print_linear[c], d->gamma);
+
+    // the grade on the luminance, color_gamma on the channels' ratios to it; a black luminance prints black
+    const float grey = luminance[0] * print_linear[0] + luminance[1] * print_linear[1] + luminance[2] * print_linear[2];
+    if(!paper && saturate && grey > 0.0f)
+    {
+      const float grey_gamma = powf(grey, d->gamma);
+      for(size_t c = 0; c < 4; c++) print[c] = grey_gamma * powf(print_linear[c] / grey, d->color_gamma);
+    }
+
+    // The paper's dyes alone, without its curve, 10^-(M . D) on the print's channel densities, before the gloss,
+    // which is the surface's. The floor, 2^-24, is 7.2 D, past any paper's D max.
+    if(dyes)
+    {
+      dt_aligned_pixel_t D = { 0.0f, 0.0f, 0.0f, 0.0f };
+      for(int c = 0; c < 3; c++) D[c] = -log10f(fmaxf(print[c], NEGADOCTOR_PAPER_FLOOR));
+      for(int c = 0; c < 3; c++) print[c] = fast_exp10f(-dt_iop_negadoctor_dye_density(d, D, c));
+    }
+
+    // Compress highlights. from https://lists.gnu.org/archive/html/openexr-devel/2005-03/msg00009.html
+    // A paper's curve has its own toe, which takes the highlights to its white: no gloss.
+    dt_aligned_pixel_t glossed;
+    for(size_t c = 0; c < 4; c++)
+      glossed[c] = (!paper && print[c] > d->soft_clip)
+                       ? d->soft_clip + (1.0f - fast_expf(-(print[c] - d->soft_clip) / d->soft_clip_comp)) * d->soft_clip_comp
+                       : print[c];
+
+    // the paper's Rec. 2020 to the working RGB
+    for(size_t c = 0; c < 4; c++)
+      pix_out[c] = ((paper || dyes) && c < 3)
+                       ? to_work[c][0] * glossed[0] + to_work[c][1] * glossed[1] + to_work[c][2] * glossed[2]
+                       : glossed[c];
   }
 
+  dt_pixelpipe_cache_free_align(hard);
   if(pipe->mask_display & DT_DEV_PIXELPIPE_DISPLAY_MASK)
     dt_iop_alpha_copy(ivoid, ovoid, roi_out->width, roi_out->height);
   return 0;
@@ -326,23 +838,93 @@ int process_cl(struct dt_iop_module_t *const self, const dt_dev_pixelpipe_t *con
   const int height = roi_in->height;
 
   size_t sizes[] = { ROUNDUPDWD(width, devid), ROUNDUPDHT(height, devid), 1 };
+  dt_aligned_pixel_t luminance;
+  _print_luminance(pipe, d, luminance);
+  dt_colormatrix_t to_work;
+  _paper_to_work(pipe, to_work);
+  // 2 on a MULTIGRADE paper, whose split-grade takes the green and the blue light
+  const int paper = d->paper ? 1 + (d->multigrade != DT_NEGADOCTOR_MULTIGRADE_NONE) : 0;
+  const int dyes = d->dyes;
 
-  dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 0, sizeof(cl_mem), (void *)&dev_in);
-  dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 1, sizeof(cl_mem), (void *)&dev_out);
-  dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 2, sizeof(int), (void *)&width);
-  dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 3, sizeof(int), (void *)&height);
-  dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 4, 4 * sizeof(float), (void *)&d->Dmin);
-  dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 5, 4 * sizeof(float), (void *)&d->wb_high);
-  dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 6, 4 * sizeof(float), (void *)&d->offset);
-  dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 7, sizeof(float), (void *)&d->exposure);
-  dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 8, sizeof(float), (void *)&d->black);
-  dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 9, sizeof(float), (void *)&d->gamma);
-  dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 10, sizeof(float), (void *)&d->soft_clip);
-  dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 11, sizeof(float), (void *)&d->soft_clip_comp);
+  dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 0, sizeof(cl_mem), &dev_in);
+  dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 1, sizeof(cl_mem), &dev_out);
+  dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 2, sizeof(int), &width);
+  dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 3, sizeof(int), &height);
+  dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 4, 4 * sizeof(float), &d->Dmin);
+  dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 5, 4 * sizeof(float), &d->wb_high);
+  dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 6, 4 * sizeof(float), &d->offset);
+  dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 7, sizeof(float), &d->exposure);
+  dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 8, sizeof(float), &d->black);
+  dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 9, sizeof(float), &d->gamma);
+  dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 10, sizeof(float), &d->soft_clip);
+  dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 11, sizeof(float), &d->soft_clip_comp);
+  dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 12, 4 * sizeof(float), &luminance);
+  dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 13, sizeof(float), &d->color_gamma);
+  dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 14, sizeof(int), &paper);
+  for(int c = 0; c < 3; c++)
+  {
+    dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 15 + c, 4 * sizeof(float), d->paper_density[c]);
+    dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 18 + c, 4 * sizeof(float), to_work[c]);
+  }
+  dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 21, 4 * sizeof(float), &d->paper_amplitude);
+  dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 22, 4 * sizeof(float), &d->paper_center);
+  dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 23, 4 * sizeof(float), &d->paper_scale);
+  dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 24, sizeof(float), &d->paper_contrast);
+  dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 25, sizeof(float), &d->paper_exposure);
+  dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 26, sizeof(float), &d->paper_saturation);
+  dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 27, sizeof(float), &d->paper_black);
+  dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 28, sizeof(int), &dyes);
+  for(int c = 0; c < 3; c++)
+    dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 29 + c, 4 * sizeof(float), d->print_density[c]);
+
+  // Dodge and burn's map is drawn on the CPU, as the masks are, and read by the kernel: without a shape here,
+  // the input stands in for it, unread. A shape of its own grade lights the hard emulsion apart, in a map of
+  // its own: dodged is then 2.
+  cl_mem dev_dodge = NULL;
+  cl_mem dev_hard = NULL;
+  int dodged = 0;
+  if(dt_negadoctor_dodge_has_shapes(pipe, piece))
+  {
+    const size_t npixels = (size_t)width * height;
+    float *map = dt_pixelpipe_cache_alloc_align_float(4 * npixels, pipe);
+    float *hard = d->dodge_split ? dt_pixelpipe_cache_alloc_align_float(4 * npixels, pipe) : NULL;
+    if(IS_NULL_PTR(map) || (d->dodge_split && IS_NULL_PTR(hard)))
+    {
+      dt_pixelpipe_cache_free_align(map);
+      dt_pixelpipe_cache_free_align(hard);
+      goto error;
+    }
+    dodged = dt_negadoctor_dodge_map(self, pipe, piece, &d->dodge, d->multigrade, d->grade, roi_in, map, hard);
+    if(dodged > 0) dev_dodge = dt_opencl_copy_host_to_device(devid, map, width, height, 4 * sizeof(float));
+    if(dodged > 0 && !IS_NULL_PTR(hard))
+    {
+      dev_hard = dt_opencl_copy_host_to_device(devid, hard, width, height, 4 * sizeof(float));
+      dodged = 2;
+    }
+    dt_pixelpipe_cache_free_align(map);
+    dt_pixelpipe_cache_free_align(hard);
+    if(dodged < 0 || (dodged > 0 && IS_NULL_PTR(dev_dodge)) || (dodged == 2 && IS_NULL_PTR(dev_hard)))
+    {
+      dt_opencl_release_mem_object(dev_dodge);
+      dt_opencl_release_mem_object(dev_hard);
+      goto error;
+    }
+  }
+  dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 32, sizeof(cl_mem), dodged ? &dev_dodge : &dev_in);
+  dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 33, sizeof(int), &dodged);
+  dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 34, sizeof(float), &d->dodge_scale);
+  dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 35, sizeof(cl_mem), (dodged == 2) ? &dev_hard : &dev_in);
+  dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 36, 4 * sizeof(float), d->emulsion[0]);
+  dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 37, 4 * sizeof(float), d->emulsion[1]);
+  dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 38, sizeof(float), &d->shift_scale);
+  dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 39, sizeof(float), &d->input_power);
+  dt_opencl_set_kernel_arg(devid, gd->kernel_negadoctor, 40, sizeof(float), &d->input_gain);
 
   err = dt_opencl_enqueue_kernel_2d(devid, gd->kernel_negadoctor, sizes);
+  dt_opencl_release_mem_object(dev_dodge);
+  dt_opencl_release_mem_object(dev_hard);
   if(err != CL_SUCCESS) goto error;
-    return TRUE;
+  return TRUE;
 
 error:
   dt_print(DT_DEBUG_OPENCL, "[opencl_negadoctor] couldn't enqueue kernel! %d\n", err);
@@ -362,38 +944,6 @@ void init(dt_iop_module_t *module)
   d->Dmin[2] = 0.25f;
 }
 
-void init_presets(dt_iop_module_so_t *self)
-{
-  dt_iop_negadoctor_params_t tmp = (dt_iop_negadoctor_params_t){ .film_stock = DT_FILMSTOCK_COLOR,
-                                                                 .Dmin = { 1.13f, 0.49f, 0.27f, 0.0f},
-                                                                 .wb_high = { 1.0f, 1.0f, 1.0f, 0.0f },
-                                                                 .wb_low = { 1.0f, 1.0f, 1.0f, 0.0f },
-                                                                 .D_max = 1.6f,
-                                                                 .offset = -0.05f,
-                                                                 .gamma = 4.0f,
-                                                                 .soft_clip = 0.75f,
-                                                                 .exposure = 0.9245f,
-                                                                 .black = 0.0755f };
-
-
-  dt_gui_presets_add_generic(_("color film"), self->op,
-                             self->version(), &tmp, sizeof(tmp), 1);
-
-  dt_iop_negadoctor_params_t tmq = (dt_iop_negadoctor_params_t){ .film_stock = DT_FILMSTOCK_NB,
-                                                                 .Dmin = { 1.0f, 1.0f, 1.0f, 0.0f},
-                                                                 .wb_high = { 1.0f, 1.0f, 1.0f, 0.0f },
-                                                                 .wb_low = { 1.0f, 1.0f, 1.0f, 0.0f },
-                                                                 .D_max = 2.2f,
-                                                                 .offset = -0.05f,
-                                                                 .gamma = 5.0f,
-                                                                 .soft_clip = 0.75f,
-                                                                 .exposure = 1.f,
-                                                                 .black = 0.0755f };
-
-
-  dt_gui_presets_add_generic(_("black and white film"), self->op,
-                             self->version(), &tmq, sizeof(tmq), 1);
-}
 
 void init_global(dt_iop_module_so_t *module)
 {
@@ -425,700 +975,26 @@ void cleanup_pipe(struct dt_iop_module_t *self, dt_dev_pixelpipe_t *pipe, dt_dev
   piece->data = NULL;
 }
 
-
-/* Global GUI stuff */
-
-static void setup_color_variables(dt_iop_negadoctor_gui_data_t *const g, const gint state)
+void tiling_callback(struct dt_iop_module_t *self __attribute__((unused)), const struct dt_dev_pixelpipe_t *pipe,
+                     const struct dt_dev_pixelpipe_iop_t *piece, struct dt_develop_tiling_t *tiling)
 {
-  gtk_widget_set_visible(g->Dmin_G, state);
-  gtk_widget_set_visible(g->Dmin_B, state);
+  // the input and the output, the map of dodge and burn written in the output, and a shape's mask, a quarter of
+  // a buffer; on the GPU the map on the host while it is uploaded, then on the device. Split-grade adds the hard
+  // emulsion's map, on the host and on the device.
+  const dt_iop_negadoctor_data_t *const d = (const dt_iop_negadoctor_data_t *)piece->data;
+  const gboolean dodged = dt_negadoctor_dodge_has_shapes(pipe, piece);
+  const float split = (dodged && d->dodge_split) ? 1.0f : 0.0f;
+  tiling->factor = (dodged ? 2.25f : 2.0f) + split;
+  tiling->factor_cl = (dodged ? 3.0f : 2.0f) + split;
+  tiling->maxbuf = 1.0f;
+  tiling->maxbuf_cl = 1.0f;
+  tiling->overhead = 0;
+  tiling->overlap = 0;
+  tiling->xalign = 1;
+  tiling->yalign = 1;
 }
 
 
-static void toggle_stock_controls(dt_iop_module_t *const self)
-{
-  dt_iop_negadoctor_gui_data_t *const g = (dt_iop_negadoctor_gui_data_t *)dt_iop_gui_data(self);
-  const dt_iop_negadoctor_params_t *const p = (dt_iop_negadoctor_params_t *)self->params;
-
-  if(p->film_stock == DT_FILMSTOCK_NB)
-  {
-    // Hide color controls
-    setup_color_variables(g, FALSE);
-    dt_bauhaus_widget_set_label(g->Dmin_R, N_("D min"));
-  }
-  else if(p->film_stock == DT_FILMSTOCK_COLOR)
-  {
-    // Show color controls
-    setup_color_variables(g, TRUE);
-    dt_bauhaus_widget_set_label(g->Dmin_R, N_("D min red component"));
-  }
-  else
-  {
-    // We shouldn't be there
-    fprintf(stderr, "negadoctor film stock: undefined behaviour\n");
-  }
-}
-
-
-static void Dmin_picker_update(dt_iop_module_t *self)
-{
-  dt_iop_negadoctor_gui_data_t *const g = (dt_iop_negadoctor_gui_data_t *)dt_iop_gui_data(self);
-  const dt_iop_negadoctor_params_t *const p = (dt_iop_negadoctor_params_t *)self->params;
-
-  GdkRGBA color;
-  color.alpha = 1.0f;
-
-  if(p->film_stock == DT_FILMSTOCK_COLOR)
-  {
-    color.red = p->Dmin[0];
-    color.green = p->Dmin[1];
-    color.blue = p->Dmin[2];
-  }
-  else if(p->film_stock == DT_FILMSTOCK_NB)
-  {
-    color.red = color.green = color.blue = p->Dmin[0];
-  }
-
-  gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(g->Dmin_picker), &color);
-}
-
-static void Dmin_picker_callback(GtkColorButton *widget, dt_iop_module_t *self)
-{
-  if(dt_gui_widgets_suppressed()) return;
-  dt_iop_negadoctor_gui_data_t *g = (dt_iop_negadoctor_gui_data_t *)dt_iop_gui_data(self);
-  dt_iop_negadoctor_params_t *p = (dt_iop_negadoctor_params_t *)self->params;
-
-  dt_iop_color_picker_reset(self, TRUE);
-
-  GdkRGBA c;
-  gtk_color_chooser_get_rgba(GTK_COLOR_CHOOSER(widget), &c);
-  p->Dmin[0] = c.red;
-  p->Dmin[1] = c.green;
-  p->Dmin[2] = c.blue;
-
-  dt_gui_freeze_begin();
-  dt_bauhaus_slider_set(g->Dmin_R, p->Dmin[0]);
-  dt_bauhaus_slider_set(g->Dmin_G, p->Dmin[1]);
-  dt_bauhaus_slider_set(g->Dmin_B, p->Dmin[2]);
-  dt_gui_freeze_end();
-
-  Dmin_picker_update(self);
-  dt_iop_color_picker_reset(self, TRUE);
-  dt_dev_add_history_item(self->dev, self, TRUE, TRUE);
-}
-
-static void WB_low_picker_update(dt_iop_module_t *self)
-{
-  dt_iop_negadoctor_gui_data_t *const g = (dt_iop_negadoctor_gui_data_t *)dt_iop_gui_data(self);
-  const dt_iop_negadoctor_params_t *const p = (dt_iop_negadoctor_params_t *)self->params;
-
-  GdkRGBA color;
-  color.alpha = 1.0f;
-
-  dt_aligned_pixel_t WB_low_invert;
-  for(size_t c = 0; c < 3; ++c) WB_low_invert[c] = 2.0f - p->wb_low[c];
-  const float WB_low_max = v_maxf(WB_low_invert);
-  for(size_t c = 0; c < 3; ++c) WB_low_invert[c] /= WB_low_max;
-
-  color.red = WB_low_invert[0];
-  color.green = WB_low_invert[1];
-  color.blue = WB_low_invert[2];
-
-  gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(g->WB_low_picker), &color);
-}
-
-static void WB_low_picker_callback(GtkColorButton *widget, dt_iop_module_t *self)
-{
-  if(dt_gui_widgets_suppressed()) return;
-  dt_iop_negadoctor_gui_data_t *g = (dt_iop_negadoctor_gui_data_t *)dt_iop_gui_data(self);
-  dt_iop_negadoctor_params_t *p = (dt_iop_negadoctor_params_t *)self->params;
-
-  dt_iop_color_picker_reset(self, TRUE);
-
-  GdkRGBA c;
-  gtk_color_chooser_get_rgba(GTK_COLOR_CHOOSER(widget), &c);
-
-  dt_aligned_pixel_t RGB = { 2.0f - c.red, 2.0f - c.green, 2.0f - c.blue };
-
-  float RGB_min = v_minf(RGB);
-  for(size_t k = 0; k < 3; k++) p->wb_low[k] = RGB[k] / RGB_min;
-
-  dt_gui_freeze_begin();
-  dt_bauhaus_slider_set(g->wb_low_R, p->wb_low[0]);
-  dt_bauhaus_slider_set(g->wb_low_G, p->wb_low[1]);
-  dt_bauhaus_slider_set(g->wb_low_B, p->wb_low[2]);
-  dt_gui_freeze_end();
-
-  WB_low_picker_update(self);
-  dt_iop_color_picker_reset(self, TRUE);
-  dt_dev_add_history_item(self->dev, self, TRUE, TRUE);
-}
-
-
-static void WB_high_picker_update(dt_iop_module_t *self)
-{
-  dt_iop_negadoctor_gui_data_t *const g = (dt_iop_negadoctor_gui_data_t *)dt_iop_gui_data(self);
-  const dt_iop_negadoctor_params_t *const p = (dt_iop_negadoctor_params_t *)self->params;
-
-  GdkRGBA color;
-  color.alpha = 1.0f;
-
-  dt_aligned_pixel_t WB_high_invert;
-  for(size_t c = 0; c < 3; ++c) WB_high_invert[c] = 2.0f - p->wb_high[c];
-  const float WB_high_max = v_maxf(WB_high_invert);
-  for(size_t c = 0; c < 3; ++c) WB_high_invert[c] /= WB_high_max;
-
-  color.red = WB_high_invert[0];
-  color.green = WB_high_invert[1];
-  color.blue = WB_high_invert[2];
-
-  gtk_color_chooser_set_rgba(GTK_COLOR_CHOOSER(g->WB_high_picker), &color);
-}
-
-static void WB_high_picker_callback(GtkColorButton *widget, dt_iop_module_t *self)
-{
-  if(dt_gui_widgets_suppressed()) return;
-  dt_iop_negadoctor_gui_data_t *g = (dt_iop_negadoctor_gui_data_t *)dt_iop_gui_data(self);
-  dt_iop_negadoctor_params_t *p = (dt_iop_negadoctor_params_t *)self->params;
-
-  dt_iop_color_picker_reset(self, TRUE);
-
-  GdkRGBA c;
-  gtk_color_chooser_get_rgba(GTK_COLOR_CHOOSER(widget), &c);
-
-  dt_aligned_pixel_t RGB = { 2.0f - c.red, 2.0f - c.green, 2.0f - c.blue };
-  float RGB_min = v_minf(RGB);
-  for(size_t k = 0; k < 3; k++) p->wb_high[k] = RGB[k] / RGB_min;
-
-  dt_gui_freeze_begin();
-  dt_bauhaus_slider_set(g->wb_high_R, p->wb_high[0]);
-  dt_bauhaus_slider_set(g->wb_high_G, p->wb_high[1]);
-  dt_bauhaus_slider_set(g->wb_high_B, p->wb_high[2]);
-  dt_gui_freeze_end();
-
-  WB_high_picker_update(self);
-  dt_iop_color_picker_reset(self, TRUE);
-  dt_dev_add_history_item(self->dev, self, TRUE, TRUE);
-}
-
-static void Wb_low_norm_callback(GtkColorButton *widget, dt_iop_module_t *self)
-{
-  if(dt_gui_widgets_suppressed()) return;
-
-  dt_iop_negadoctor_gui_data_t *const g = (dt_iop_negadoctor_gui_data_t *)dt_iop_gui_data(self);
-  dt_iop_negadoctor_params_t *p = (dt_iop_negadoctor_params_t *)self->params;
-
-
-  const float WB_low_max = v_maxf(p->wb_low);
-  for(size_t c = 0; c < 3; ++c)
-    p->wb_low[c] /= WB_low_max;
-
-
-  dt_gui_freeze_begin();
-  dt_bauhaus_slider_set(g->wb_low_R, p->wb_low[0]);
-  dt_bauhaus_slider_set(g->wb_low_G, p->wb_low[1]);
-  dt_bauhaus_slider_set(g->wb_low_B, p->wb_low[2]);
-  dt_gui_freeze_end();
-
-  WB_low_picker_update(self);
-  dt_control_queue_redraw_widget(self->gui->widget);
-  dt_dev_add_history_item(self->dev, self, TRUE, TRUE);
-}
-
-static void Wb_high_norm_callback(GtkColorButton *widget, dt_iop_module_t *self)
-{
-  if(dt_gui_widgets_suppressed()) return;
-
-  dt_iop_negadoctor_gui_data_t *const g = (dt_iop_negadoctor_gui_data_t *)dt_iop_gui_data(self);
-  dt_iop_negadoctor_params_t *p = (dt_iop_negadoctor_params_t *)self->params;
-
-  const float WB_high_min = v_minf(p->wb_high);
-  for(size_t c = 0; c < 3; ++c)
-    p->wb_high[c] /= WB_high_min;
-
-
-  dt_gui_freeze_begin();
-  dt_bauhaus_slider_set(g->wb_high_R, p->wb_high[0]);
-  dt_bauhaus_slider_set(g->wb_high_G, p->wb_high[1]);
-  dt_bauhaus_slider_set(g->wb_high_B, p->wb_high[2]);
-  dt_gui_freeze_end();
-
-  WB_low_picker_update(self);
-  dt_control_queue_redraw_widget(self->gui->widget);
-  dt_dev_add_history_item(self->dev, self, TRUE, TRUE);
-}
-
-/* Color pickers auto-tuners */
-
-// measure Dmin from the film edges first
-static void apply_auto_Dmin(dt_iop_module_t *self)
-{
-  if(dt_gui_widgets_suppressed()) return;
-  dt_iop_negadoctor_gui_data_t *g = (dt_iop_negadoctor_gui_data_t *)dt_iop_gui_data(self);
-  dt_iop_negadoctor_params_t *p = (dt_iop_negadoctor_params_t *)self->params;
-
-  for(int k = 0; k < 4; k++) p->Dmin[k] = self->picked_color[k];
-
-  dt_gui_freeze_begin();
-  dt_bauhaus_slider_set(g->Dmin_R, p->Dmin[0]);
-  dt_bauhaus_slider_set(g->Dmin_G, p->Dmin[1]);
-  dt_bauhaus_slider_set(g->Dmin_B, p->Dmin[2]);
-  dt_gui_freeze_end();
-
-  Dmin_picker_update(self);
-  dt_control_queue_redraw_widget(self->gui->widget);
-  dt_dev_add_history_item(self->dev, self, TRUE, TRUE);
-}
-
-// from Dmin, find out the range of density values of the film and compute Dmax
-static void apply_auto_Dmax(dt_iop_module_t *self)
-{
-  if(dt_gui_widgets_suppressed()) return;
-  dt_iop_negadoctor_gui_data_t *g = (dt_iop_negadoctor_gui_data_t *)dt_iop_gui_data(self);
-  dt_iop_negadoctor_params_t *p = (dt_iop_negadoctor_params_t *)self->params;
-
-  dt_aligned_pixel_t RGB;
-  for(int c = 0; c < 3; c++)
-  {
-    RGB[c] = log10f(p->Dmin[c] / fmaxf(self->picked_color_min[c], THRESHOLD));
-  }
-
-  // Take the max(RGB) for safety. Big values unclip whites
-  p->D_max = v_maxf(RGB);
-
-  dt_gui_freeze_begin();
-  dt_bauhaus_slider_set(g->D_max, p->D_max);
-  dt_gui_freeze_end();
-
-  dt_control_queue_redraw_widget(self->gui->widget);
-  dt_dev_add_history_item(self->dev, self, TRUE, TRUE);
-}
-
-// from Dmax, compute the offset so the range of density is rescaled between [0; 1]
-static void apply_auto_offset(dt_iop_module_t *self)
-{
-  if(dt_gui_widgets_suppressed()) return;
-  dt_iop_negadoctor_gui_data_t *g = (dt_iop_negadoctor_gui_data_t *)dt_iop_gui_data(self);
-  dt_iop_negadoctor_params_t *p = (dt_iop_negadoctor_params_t *)self->params;
-
-  dt_aligned_pixel_t RGB;
-  for(int c = 0; c < 3; c++)
-    RGB[c] = log10f(p->Dmin[c] / fmaxf(self->picked_color_max[c], THRESHOLD)) / p->D_max;
-
-  // Take the min(RGB) for safety. Negative values unclip blacks
-  p->offset = v_minf(RGB);
-
-  dt_gui_freeze_begin();
-  dt_bauhaus_slider_set(g->offset, p->offset);
-  dt_gui_freeze_end();
-
-  dt_control_queue_redraw_widget(self->gui->widget);
-  dt_dev_add_history_item(self->dev, self, TRUE, TRUE);
-}
-
-// from Dmax and offset, compute the white balance correction as multipliers of the offset
-// such that offset x wb[c] make black monochrome
-static void apply_auto_WB_low(dt_iop_module_t *self)
-{
-  if(dt_gui_widgets_suppressed()) return;
-  dt_iop_negadoctor_gui_data_t *g = (dt_iop_negadoctor_gui_data_t *)dt_iop_gui_data(self);
-  dt_iop_negadoctor_params_t *p = (dt_iop_negadoctor_params_t *)self->params;
-
-  dt_aligned_pixel_t RGB_min;
-  for(int c = 0; c < 3; c++)
-    RGB_min[c] = log10f(p->Dmin[c] / fmaxf(self->picked_color[c], THRESHOLD)) / p->D_max;
-
-  const float RGB_v_min = v_minf(RGB_min); // warning: can be negative
-  for(int c = 0; c < 3; c++) p->wb_low[c] =  RGB_v_min / RGB_min[c];
-
-  dt_gui_freeze_begin();
-  dt_bauhaus_slider_set(g->wb_low_R, p->wb_low[0]);
-  dt_bauhaus_slider_set(g->wb_low_G, p->wb_low[1]);
-  dt_bauhaus_slider_set(g->wb_low_B, p->wb_low[2]);
-  dt_gui_freeze_end();
-
-  WB_low_picker_update(self);
-  dt_control_queue_redraw_widget(self->gui->widget);
-  dt_dev_add_history_item(self->dev, self, TRUE, TRUE);
-}
-
-// from Dmax, offset and white balance multipliers, compute the white balance of the illuminant as multipliers of 1/Dmax
-// such that WB[c] / Dmax make white monochrome
-static void apply_auto_WB_high(dt_iop_module_t *self)
-{
-  if(dt_gui_widgets_suppressed()) return;
-  dt_iop_negadoctor_gui_data_t *g = (dt_iop_negadoctor_gui_data_t *)dt_iop_gui_data(self);
-  dt_iop_negadoctor_params_t *p = (dt_iop_negadoctor_params_t *)self->params;
-
-  dt_aligned_pixel_t RGB_min;
-  for(int c = 0; c < 3; c++)
-    RGB_min[c] = fabsf(-1.0f / (p->offset * p->wb_low[c] - log10f(p->Dmin[c] / fmaxf(self->picked_color[c], THRESHOLD)) / p->D_max));
-
-  const float RGB_v_min = v_minf(RGB_min); // warning : must be positive
-  for(int c = 0; c < 3; c++) p->wb_high[c] = RGB_min[c] / RGB_v_min;
-
-  dt_gui_freeze_begin();
-  dt_bauhaus_slider_set(g->wb_high_R, p->wb_high[0]);
-  dt_bauhaus_slider_set(g->wb_high_G, p->wb_high[1]);
-  dt_bauhaus_slider_set(g->wb_high_B, p->wb_high[2]);
-  dt_gui_freeze_end();
-
-  WB_high_picker_update(self);
-  dt_control_queue_redraw_widget(self->gui->widget);
-  dt_dev_add_history_item(self->dev, self, TRUE, TRUE);
-}
-
-// from Dmax, offset and both white balances, compute the print black adjustment
-// such that the printed values range from 0 to + infinity
-static void apply_auto_black(dt_iop_module_t *self)
-{
-  if(dt_gui_widgets_suppressed()) return;
-  dt_iop_negadoctor_gui_data_t *g = (dt_iop_negadoctor_gui_data_t *)dt_iop_gui_data(self);
-  dt_iop_negadoctor_params_t *p = (dt_iop_negadoctor_params_t *)self->params;
-
-  dt_aligned_pixel_t RGB;
-  for(int c = 0; c < 3; c++)
-  {
-    RGB[c] = -log10f(p->Dmin[c] / fmaxf(self->picked_color_max[c], THRESHOLD));
-    RGB[c] *= p->wb_high[c] / p->D_max;
-    RGB[c] += p->wb_low[c] * p->offset * p->wb_high[c];
-    RGB[c] = 0.1f - (1.0f - fast_exp10f(RGB[c])); // actually, remap between -3.32 EV and infinity for safety because gamma comes later
-  }
-  p->black = v_maxf(RGB);
-
-  dt_gui_freeze_begin();
-  dt_bauhaus_slider_set(g->black, p->black);
-  dt_gui_freeze_end();
-
-  dt_control_queue_redraw_widget(self->gui->widget);
-  dt_dev_add_history_item(self->dev, self, TRUE, TRUE);
-}
-
-// from Dmax, offset, both white balances, and printblack, compute the print exposure adjustment as a scaling factor
-// such that the printed values range from 0 to 1
-static void apply_auto_exposure(dt_iop_module_t *self)
-{
-  if(dt_gui_widgets_suppressed()) return;
-  dt_iop_negadoctor_gui_data_t *g = (dt_iop_negadoctor_gui_data_t *)dt_iop_gui_data(self);
-  dt_iop_negadoctor_params_t *p = (dt_iop_negadoctor_params_t *)self->params;
-
-  dt_aligned_pixel_t RGB;
-  for(int c = 0; c < 3; c++)
-  {
-    RGB[c] = -log10f(p->Dmin[c] / fmaxf(self->picked_color_min[c], THRESHOLD));
-    RGB[c] *= p->wb_high[c] / p->D_max;
-    RGB[c] += p->wb_low[c] * p->offset;
-    RGB[c] = 0.96f / (1.0f - fast_exp10f(RGB[c]) + p->black); // actually, remap in [0; 0.96] for safety
-  }
-  p->exposure = v_minf(RGB);
-
-  dt_gui_freeze_begin();
-  dt_bauhaus_slider_set(g->exposure, log2f(p->exposure));
-  dt_gui_freeze_end();
-
-  dt_control_queue_redraw_widget(self->gui->widget);
-  dt_dev_add_history_item(self->dev, self, TRUE, TRUE);
-}
-
-
-void color_picker_apply(dt_iop_module_t *self, GtkWidget *picker, dt_dev_pixelpipe_t *pipe, dt_dev_pixelpipe_iop_t *piece)
-{
-  (void)pipe;
-  (void)piece;
-  if(dt_gui_widgets_suppressed()) return;
-  dt_iop_negadoctor_gui_data_t *g = (dt_iop_negadoctor_gui_data_t *)dt_iop_gui_data(self);
-
-  if     (picker == g->Dmin_sampler)
-    apply_auto_Dmin(self);
-  else if(picker == g->WB_high_sampler)
-    apply_auto_WB_high(self);
-  else if(picker == g->offset)
-    apply_auto_offset(self);
-  else if(picker == g->D_max)
-    apply_auto_Dmax(self);
-  else if(picker == g->WB_low_sampler)
-    apply_auto_WB_low(self);
-  else if(picker == g->exposure)
-    apply_auto_exposure(self);
-  else if(picker == g->black)
-    apply_auto_black(self);
-  else
-    fprintf(stderr, "[negadoctor] unknown color picker\n");
-}
-
-void gui_init(dt_iop_module_t *self)
-{
-  dt_iop_negadoctor_gui_data_t *g = IOP_GUI_ALLOC(negadoctor);
-
-  g->notebook = dt_ui_notebook_new();
-  // Each page holds its own pickers (Dmin, D_max, offset, white balance samplers,
-  // black/exposure); reset any active one when the page it lives on is switched
-  // away from.
-  dt_ui_notebook_set_picker_owner(g->notebook, self);
-
-  // Page FILM PROPERTIES
-  GtkWidget *page1 = self->gui->widget = dt_ui_notebook_page(g->notebook, N_("film properties"), NULL);
-
-  // Dmin
-
-  gtk_box_pack_start(GTK_BOX(page1), dt_ui_section_label_new(_("color of the film base")), FALSE, FALSE, 0);
-
-  GtkWidget *row1 = GTK_WIDGET(gtk_box_new(GTK_ORIENTATION_HORIZONTAL, DT_GUI_BOX_SPACING));
-
-  g->Dmin_picker = gtk_color_button_new();
-  gtk_color_chooser_set_use_alpha(GTK_COLOR_CHOOSER(g->Dmin_picker), FALSE);
-  gtk_color_button_set_title(GTK_COLOR_BUTTON(g->Dmin_picker), _("select color of film material from a swatch"));
-  gtk_box_pack_start(GTK_BOX(row1), GTK_WIDGET(g->Dmin_picker), TRUE, TRUE, 0);
-  g_signal_connect(G_OBJECT(g->Dmin_picker), "color-set", G_CALLBACK(Dmin_picker_callback), self);
-
-  g->Dmin_sampler = dt_color_picker_new(self, DT_COLOR_PICKER_AREA, row1);
-  gtk_widget_set_tooltip_text(g->Dmin_sampler , _("pick color of film material from image"));
-
-  gtk_box_pack_start(GTK_BOX(page1), GTK_WIDGET(row1), FALSE, FALSE, 0);
-
-  g->Dmin_R = dt_bauhaus_slider_from_params(self, "Dmin[0]");
-  dt_bauhaus_slider_set_digits(g->Dmin_R, 4);
-  dt_bauhaus_slider_set_format(g->Dmin_R, "%");
-  dt_bauhaus_slider_set_factor(g->Dmin_R, 100);
-  dt_bauhaus_widget_set_label(g->Dmin_R, N_("D min red component"));
-  gtk_widget_set_tooltip_text(g->Dmin_R, _("adjust the color and shade of the film transparent base.\n"
-                                           "this value depends on the film material, \n"
-                                           "the chemical fog produced while developing the film,\n"
-                                           "and the scanner white balance."));
-
-  g->Dmin_G = dt_bauhaus_slider_from_params(self, "Dmin[1]");
-  dt_bauhaus_slider_set_digits(g->Dmin_G, 4);
-  dt_bauhaus_slider_set_format(g->Dmin_G, "%");
-  dt_bauhaus_slider_set_factor(g->Dmin_G, 100);
-  dt_bauhaus_widget_set_label(g->Dmin_G, N_("D min green component"));
-  gtk_widget_set_tooltip_text(g->Dmin_G, _("adjust the color and shade of the film transparent base.\n"
-                                           "this value depends on the film material, \n"
-                                           "the chemical fog produced while developing the film,\n"
-                                           "and the scanner white balance."));
-
-  g->Dmin_B = dt_bauhaus_slider_from_params(self, "Dmin[2]");
-  dt_bauhaus_slider_set_digits(g->Dmin_B, 4);
-  dt_bauhaus_slider_set_format(g->Dmin_B, "%");
-  dt_bauhaus_slider_set_factor(g->Dmin_B, 100);
-  dt_bauhaus_widget_set_label(g->Dmin_B, N_("D min blue component"));
-  gtk_widget_set_tooltip_text(g->Dmin_B, _("adjust the color and shade of the film transparent base.\n"
-                                           "this value depends on the film material, \n"
-                                           "the chemical fog produced while developing the film,\n"
-                                           "and the scanner white balance."));
-
-  // D max and scanner bias
-
-  gtk_box_pack_start(GTK_BOX(page1), dt_ui_section_label_new(_("dynamic range of the film")), FALSE, FALSE, 0);
-
-  g->D_max = dt_color_picker_new(self, DT_COLOR_PICKER_AREA, dt_bauhaus_slider_from_params(self, "D_max"));
-  dt_bauhaus_slider_set_format(g->D_max, " dB");
-  gtk_widget_set_tooltip_text(g->D_max, _("maximum density of the film, corresponding to white after inversion.\n"
-                                          "this value depends on the film specifications, the developing process,\n"
-                                          "the dynamic range of the scene and the scanner exposure settings."));
-
-  gtk_box_pack_start(GTK_BOX(page1), dt_ui_section_label_new(_("scanner exposure settings")), FALSE, FALSE, 0);
-
-  g->offset = dt_color_picker_new(self, DT_COLOR_PICKER_AREA, dt_bauhaus_slider_from_params(self, "offset"));
-  dt_bauhaus_slider_set_format(g->offset, " dB");
-  gtk_widget_set_tooltip_text(g->offset, _("correct the exposure of the scanner, for all RGB channels,\n"
-                                           "before the inversion, so blacks are neither clipped or too pale."));
-
-  // Page CORRECTIONS
-  GtkWidget *page2 = self->gui->widget = dt_ui_notebook_page(g->notebook, N_("corrections"), NULL);
-
-  // WB shadows
-  gtk_box_pack_start(GTK_BOX(page2), dt_ui_section_label_new(_("shadows color cast")), FALSE, FALSE, 0);
-
-  GtkWidget *row3 = GTK_WIDGET(gtk_box_new(GTK_ORIENTATION_HORIZONTAL, DT_GUI_BOX_SPACING));
-
-  g->WB_low_picker = gtk_color_button_new();
-  gtk_color_chooser_set_use_alpha(GTK_COLOR_CHOOSER(g->WB_low_picker), FALSE);
-  gtk_color_button_set_title(GTK_COLOR_BUTTON(g->WB_low_picker), _("select color of shadows from a swatch"));
-  gtk_box_pack_start(GTK_BOX(row3), GTK_WIDGET(g->WB_low_picker), TRUE, TRUE, 0);
-  g_signal_connect(G_OBJECT(g->WB_low_picker), "color-set", G_CALLBACK(WB_low_picker_callback), self);
-
-  g->WB_low_norm = dt_action_button_new((dt_lib_module_t *)self, N_("normalize"), Wb_low_norm_callback, self, _("normalize shadows white balance settings"), 0, 0);
-  gtk_box_pack_start(GTK_BOX(row3), GTK_WIDGET(g->WB_low_norm), FALSE, FALSE, 0);
-
-  g->WB_low_sampler = dt_color_picker_new(self, DT_COLOR_PICKER_AREA, row3);
-  gtk_widget_set_tooltip_text(g->WB_low_sampler, _("pick shadows color from image"));
-
-  gtk_box_pack_start(GTK_BOX(page2), GTK_WIDGET(row3), FALSE, FALSE, 0);
-
-  g->wb_low_R = dt_bauhaus_slider_from_params(self, "wb_low[0]");
-  dt_bauhaus_widget_set_label(g->wb_low_R, N_("shadows red offset"));
-  gtk_widget_set_tooltip_text(g->wb_low_R, _("correct the color cast in shadows so blacks are\n"
-                                             "truly achromatic. Setting this value before\n"
-                                             "the highlights illuminant white balance will help\n"
-                                             "recovering the global white balance in difficult cases."));
-
-  g->wb_low_G = dt_bauhaus_slider_from_params(self, "wb_low[1]");
-  dt_bauhaus_widget_set_label(g->wb_low_G, N_("shadows green offset"));
-  gtk_widget_set_tooltip_text(g->wb_low_G, _("correct the color cast in shadows so blacks are\n"
-                                             "truly achromatic. Setting this value before\n"
-                                             "the highlights illuminant white balance will help\n"
-                                             "recovering the global white balance in difficult cases."));
-
-  g->wb_low_B = dt_bauhaus_slider_from_params(self, "wb_low[2]");
-  dt_bauhaus_widget_set_label(g->wb_low_B, N_("shadows blue offset"));
-  gtk_widget_set_tooltip_text(g->wb_low_B, _("correct the color cast in shadows so blacks are\n"
-                                             "truly achromatic. Setting this value before\n"
-                                             "the highlights illuminant white balance will help\n"
-                                             "recovering the global white balance in difficult cases."));
-
-  // WB highlights
-  gtk_box_pack_start(GTK_BOX(page2), dt_ui_section_label_new(_("highlights white balance")), FALSE, FALSE, 0);
-
-  GtkWidget *row2 = GTK_WIDGET(gtk_box_new(GTK_ORIENTATION_HORIZONTAL, DT_GUI_BOX_SPACING));
-
-  g->WB_high_picker = gtk_color_button_new();
-  gtk_color_chooser_set_use_alpha(GTK_COLOR_CHOOSER(g->WB_high_picker), FALSE);
-  gtk_color_button_set_title(GTK_COLOR_BUTTON(g->WB_high_picker), _("select color of illuminant from a swatch"));
-  gtk_box_pack_start(GTK_BOX(row2), GTK_WIDGET(g->WB_high_picker), TRUE, TRUE, 0);
-  g_signal_connect(G_OBJECT(g->WB_high_picker), "color-set", G_CALLBACK(WB_high_picker_callback), self);
-
-  g->WB_high_norm = dt_action_button_new((dt_lib_module_t *)self, N_("normalize"), Wb_high_norm_callback, self, _("normalize highlight white balance settings"), 0, 0);
-  gtk_box_pack_start(GTK_BOX(row2), GTK_WIDGET(g->WB_high_norm), FALSE, FALSE, 0);
-
-  g->WB_high_sampler = dt_color_picker_new(self, DT_COLOR_PICKER_AREA, row2);
-  gtk_widget_set_tooltip_text(g->WB_high_sampler , _("pick illuminant color from image"));
-
-  gtk_box_pack_start(GTK_BOX(page2), GTK_WIDGET(row2), FALSE, FALSE, 0);
-
-  g->wb_high_R = dt_bauhaus_slider_from_params(self, "wb_high[0]");
-  dt_bauhaus_widget_set_label(g->wb_high_R, N_("illuminant red gain"));
-  gtk_widget_set_tooltip_text(g->wb_high_R, _("correct the color of the illuminant so whites are\n"
-                                              "truly achromatic. Setting this value after\n"
-                                              "the shadows color cast will help\n"
-                                              "recovering the global white balance in difficult cases."));
-
-  g->wb_high_G = dt_bauhaus_slider_from_params(self, "wb_high[1]");
-  dt_bauhaus_widget_set_label(g->wb_high_G, N_("illuminant green gain"));
-  gtk_widget_set_tooltip_text(g->wb_high_G, _("correct the color of the illuminant so whites are\n"
-                                              "truly achromatic. Setting this value after\n"
-                                              "the shadows color cast will help\n"
-                                              "recovering the global white balance in difficult cases."));
-
-  g->wb_high_B = dt_bauhaus_slider_from_params(self, "wb_high[2]");
-  dt_bauhaus_widget_set_label(g->wb_high_B, N_("illuminant blue gain"));
-  gtk_widget_set_tooltip_text(g->wb_high_B, _("correct the color of the illuminant so whites are\n"
-                                              "truly achromatic. Setting this value after\n"
-                                              "the shadows color cast will help\n"
-                                              "recovering the global white balance in difficult cases."));
-
-  // Page PRINT PROPERTIES
-  GtkWidget *page3 = self->gui->widget = dt_ui_notebook_page(g->notebook, N_("print properties"), NULL);
-
-  // print corrections
-  gtk_box_pack_start(GTK_BOX(page3), dt_ui_section_label_new(_("virtual paper properties")), FALSE, FALSE, 0);
-
-  g->black = dt_color_picker_new(self, DT_COLOR_PICKER_AREA, dt_bauhaus_slider_from_params(self, "black"));
-  dt_bauhaus_slider_set_digits(g->black, 4);
-  dt_bauhaus_slider_set_factor(g->black, 100);
-  dt_bauhaus_slider_set_format(g->black, "%");
-  gtk_widget_set_tooltip_text(g->black, _("correct the density of black after the inversion,\n"
-                                          "to adjust the global contrast while avoiding clipping shadows."));
-
-  g->gamma = dt_bauhaus_slider_from_params(self, "gamma");
-  dt_bauhaus_widget_set_label(g->gamma, N_("paper grade (gamma)"));
-  gtk_widget_set_tooltip_text(g->gamma, _("select the grade of the virtual paper, which is actually\n"
-                                          "equivalent to applying a gamma. it compensates the film D max\n"
-                                          "and recovers the contrast. use a high grade for high D max."));
-
-  g->soft_clip = dt_bauhaus_slider_from_params(self, "soft_clip");
-  dt_bauhaus_slider_set_factor(g->soft_clip, 100);
-  dt_bauhaus_slider_set_digits(g->soft_clip, 4);
-  dt_bauhaus_slider_set_format(g->soft_clip, "%");
-  gtk_widget_set_tooltip_text(g->soft_clip, _("gradually compress specular highlights past this value\n"
-                                              "to avoid clipping while pushing the exposure for mid-tones.\n"
-                                              "this somewhat reproduces the behaviour of matte paper."));
-
-  gtk_box_pack_start(GTK_BOX(page3), dt_ui_section_label_new(_("virtual print emulation")), FALSE, FALSE, 0);
-
-  g->exposure = dt_color_picker_new(self, DT_COLOR_PICKER_AREA, dt_bauhaus_slider_from_params(self, "exposure"));
-  dt_bauhaus_slider_set_soft_min(g->exposure, -1.0);
-  dt_bauhaus_slider_set_soft_max(g->exposure, 1.0);
-  dt_bauhaus_slider_set_default(g->exposure, 0.0);
-  dt_bauhaus_slider_set_format(g->exposure, _(" EV"));
-  gtk_widget_set_tooltip_text(g->exposure, _("correct the printing exposure after inversion to adjust\n"
-                                             "the global contrast and avoid clipping highlights."));
-
-  // start building top level widget
-  self->gui->widget = gtk_box_new(GTK_ORIENTATION_VERTICAL, DT_GUI_BOX_SPACING);
-
-  // Film emulsion
-  g->film_stock = dt_bauhaus_combobox_from_params(self, "film_stock");
-  gtk_widget_set_tooltip_text(g->film_stock, _("toggle on or off the color controls"));
-
-  gtk_box_pack_start(GTK_BOX(self->gui->widget), GTK_WIDGET(g->notebook), FALSE, FALSE, 0);
-  const int active_page = dt_conf_get_int("plugins/darkroom/negadoctor/gui_page");
-  gtk_widget_show(gtk_notebook_get_nth_page(g->notebook, active_page));
-  gtk_notebook_set_current_page(g->notebook, active_page);
-
-}
-
-void gui_cleanup(struct dt_iop_module_t *self)
-{
-  dt_iop_negadoctor_gui_data_t *g = (dt_iop_negadoctor_gui_data_t *)dt_iop_gui_data(self);
-  if(!IS_NULL_PTR(g) && GTK_IS_NOTEBOOK(g->notebook))
-    dt_conf_set_int("plugins/darkroom/negadoctor/gui_page", gtk_notebook_get_current_page(g->notebook));
-  IOP_GUI_FREE;
-}
-
-void gui_changed(dt_iop_module_t *self, GtkWidget *w, void *previous)
-{
-  dt_iop_negadoctor_params_t *p = (dt_iop_negadoctor_params_t *)self->params;
-  dt_iop_negadoctor_gui_data_t *g = (dt_iop_negadoctor_gui_data_t *)dt_iop_gui_data(self);
-  if(IS_NULL_PTR(w) || w == g->film_stock)
-  {
-    toggle_stock_controls(self);
-    Dmin_picker_update(self);
-  }
-  else if(w == g->Dmin_R && p->film_stock == DT_FILMSTOCK_NB)
-  {
-    dt_bauhaus_slider_set(g->Dmin_G, p->Dmin[0]);
-    dt_bauhaus_slider_set(g->Dmin_B, p->Dmin[0]);
-  }
-  else if(w == g->Dmin_R || w == g->Dmin_G || w == g->Dmin_B)
-  {
-    Dmin_picker_update(self);
-  }
-  else if(w == g->exposure)
-  {
-    p->exposure = powf(2.0f, p->exposure);
-  }
-
-  if(IS_NULL_PTR(w) || w == g->wb_high_R || w == g->wb_high_G || w == g->wb_high_B)
-  {
-    WB_high_picker_update(self);
-  }
-
-  if(IS_NULL_PTR(w) || w == g->wb_low_R || w == g->wb_low_G || w == g->wb_low_B)
-  {
-    WB_low_picker_update(self);
-  }
-}
-
-
-void gui_update(dt_iop_module_t *const self)
-{
-  // let gui slider match current parameters:
-  dt_iop_negadoctor_gui_data_t *const g = (dt_iop_negadoctor_gui_data_t *)dt_iop_gui_data(self);
-  const dt_iop_negadoctor_params_t *const p = (dt_iop_negadoctor_params_t *)self->params;
-
-  dt_iop_color_picker_reset(self, TRUE);
-
-
-  dt_bauhaus_slider_set(g->exposure, log2f(p->exposure));     // warning: GUI is in EV
-
-  // Update custom stuff
-  gui_changed(self, NULL, NULL);
-}
-
-void gui_reset(dt_iop_module_t *self)
-{
-  dt_iop_color_picker_reset(self, TRUE);
-}
 // clang-format off
 // modelines: These editor modelines have been set for all relevant files by tools/update_modelines.py
 // vim: shiftwidth=2 expandtab tabstop=2 cindent

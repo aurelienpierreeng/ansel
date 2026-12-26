@@ -7,6 +7,7 @@
     Copyright (C) 2020-2021 Pascal Obry.
     Copyright (C) 2022 Martin Bařinka.
     Copyright (C) 2025 Alynx Zhou.
+    Copyright (C) 2026 Guillaume Stutin.
     
     darktable is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -100,7 +101,7 @@ static inline dt_iop_gui_data_t *_iop_gui_alloc(dt_iop_module_t *module, size_t 
     dt_free_align(self->gui->gui_data);                 \
     self->gui->gui_data = NULL;                         \
   }                                                     \
-  self->gui->gui_data = NULL;
+  self->gui->gui_data = NULL
 
 #include "widgets/paint.h"   // DTGTKCairoPaintIconFunc, named in three declarations below
 

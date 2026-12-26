@@ -1,6 +1,7 @@
 /*
     This file is part of Ansel,
     Copyright (C) 2026 Aurélien PIERRE.
+    Copyright (C) 2026 Guillaume Stutin.
 
     Ansel is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -122,9 +123,9 @@ const char *dt_masks_type_name(dt_masks_type_t type);
  * An id-keyed signature is the only shape that cannot get this wrong, which is why it takes ids
  * and hands the result back rather than letting anyone hold a row.
  *
- * @param operation DT_MASKS_STATE_INVERSE toggles inversion; any of UNION / INTERSECTION /
- *                  DIFFERENCE / EXCLUSION replaces the combination operator. Anything else is
- *                  INVALID.
+ * @param operation DT_MASKS_STATE_INVERSE toggles inversion and DT_MASKS_STATE_HIDDEN whether the
+ *                  shape shows on the image; any of UNION / INTERSECTION / DIFFERENCE / EXCLUSION
+ *                  replaces the combination operator. Anything else is INVALID.
  * @param out (may be NULL) receives the row AFTER the change, including its index -- the caller
  *            usually needs both to refresh its own view, and this is the only pointer-free way to
  *            get them.
@@ -216,8 +217,8 @@ int dt_masks_group_find_holder(struct dt_develop_t *dev, int formid);
  *
  * The catalogue a caller offers a destination group from -- the shape manager's "Attach to the
  * group" -- BY VALUE, so the caller neither walks dev->forms nor holds a pointer into a
- * refcounted form. Retouch and spot groups come too; a caller that must not offer them filters on
- * dt_masks_form_info_t.is_retouch.
+ * refcounted form. Private groups -- retouch's, spots', a module's own -- come too; a caller that
+ * must not offer them filters on dt_masks_form_info_t.is_private.
  *
  * Takes the masks lock for reading across the walk.
  *

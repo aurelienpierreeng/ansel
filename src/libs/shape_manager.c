@@ -1670,7 +1670,7 @@ static void _menu_append_existing_shapes(GtkMenuShell *menu, dt_masks_form_t *gr
   {
     const dt_masks_form_t *form = (const dt_masks_form_t *)forms->data;
     dt_masks_form_info_t info;
-    if(!dt_masks_form_get_info(form, &info) || (info.type & (DT_MASKS_CLONE | DT_MASKS_NON_CLONE))
+    if(!dt_masks_form_get_info(form, &info) || (info.type & DT_MASKS_IS_PRIVATE)
        || info.formid == grpid)
       continue;
 
@@ -1718,7 +1718,7 @@ static void _menu_append_join_group(GtkMenuShell *menu, dt_shape_manager_list_t 
   gboolean any = FALSE;
   for(guint g = 0; g < count; g++)
   {
-    if(groups[g].is_retouch || !IS_NULL_PTR(g_list_find(ids, GINT_TO_POINTER(groups[g].formid)))) continue;
+    if(groups[g].is_private || !IS_NULL_PTR(g_list_find(ids, GINT_TO_POINTER(groups[g].formid)))) continue;
 
     gboolean joinable = FALSE;
     for(const GList *id = ids; id && !joinable; id = g_list_next(id))
@@ -2366,8 +2366,8 @@ static void _tree_append_row(GtkTreeStore *treestore, GtkTreeIter *toplevel, dt_
 static void _shape_manager_list_recurs(GtkTreeStore *treestore, GtkTreeIter *toplevel,
                                        dt_shape_manager_t *lm, const _tree_row_t *row)
 {
-  // Clone sources belong to retouch's own UI, not to this tree.
-  if(row->form->type & (DT_MASKS_CLONE | DT_MASKS_NON_CLONE)) return;
+  // Private shapes belong to their module's own UI, not to this tree.
+  if(row->form->type & DT_MASKS_IS_PRIVATE) return;
 
   _tree_row_t self = *row;
   if((self.form->type & DT_MASKS_GROUP) && self.grp_id == 0 && IS_NULL_PTR(self.module))
