@@ -380,12 +380,12 @@ static void _auto_print_tooltip_update(dt_iop_negadoctor_gui_data_t *const g,
     const char *const slide = _("Set the veil, then the exposure and the contrast from the slide settings:\n"
                                 "the veil as its own picker sets it, which takes the paper's D max\n"
                                 "to the screen's black, whatever the image;\n"
-                                "then pick a white that should keep its detail, as for the exposure:\n"
-                                "the brightest point of the area prints as a white at 90 %\n"
-                                "and a density 0.75 D above it, where a normally exposed slide\n"
-                                "shows the mid grey of the scene, as a mid grey at 18 %.\n"
+                                "then pick a highlight with detail, as for the exposure:\n"
+                                "the brightest point of the area prints at 90 %\n"
+                                "and the mid tones, 0.75 D above it, where a normally exposed slide\n"
+                                "shows them, at 18 %.\n"
                                 "Not a light source, a specular reflection, dust\n"
-                                "or clear film, which a burnt sky shows: they are lighter than a white.\n"
+                                "or clear film, which a burnt sky shows: they are lighter than any detail.\n"
                                 "It also sets the saturation to its default on Cibachrome, 15 %.");
     gtk_widget_set_tooltip_text(g->auto_print, slide);
     gtk_widget_set_tooltip_text(g->auto_print_label, slide);
@@ -397,12 +397,12 @@ static void _auto_print_tooltip_update(dt_iop_negadoctor_gui_data_t *const g,
     const char *const shown = _("Set the veil, then the exposure and the contrast from the slide settings:\n"
                                 "the veil as its own picker sets it, in that picker's area,\n"
                                 "the whole image if it was never used;\n"
-                                "then pick a white that should keep its detail, as for the exposure:\n"
-                                "the brightest point of the area shows as a white at 90 %\n"
-                                "and a density 0.75 D above it, where a normally exposed slide\n"
-                                "shows the mid grey of the scene, as a mid grey at 18 %.\n"
+                                "then pick a highlight with detail, as for the exposure:\n"
+                                "the brightest point of the area shows at 90 %\n"
+                                "and the mid tones, 0.75 D above it, where a normally exposed slide\n"
+                                "shows them, at 18 %.\n"
                                 "Not a light source, a specular reflection, dust\n"
-                                "or clear film, which a burnt sky shows: they are lighter than a white.\n"
+                                "or clear film, which a burnt sky shows: they are lighter than any detail.\n"
                                 "It also sets the saturation to 0 %, where the colors follow the contrast.");
     gtk_widget_set_tooltip_text(g->auto_print, shown);
     gtk_widget_set_tooltip_text(g->auto_print_label, shown);
@@ -414,9 +414,9 @@ static void _auto_print_tooltip_update(dt_iop_negadoctor_gui_data_t *const g,
                               "the paper black as its own picker sets it, in that picker's area,\n"
                               "the whole image if it was never used, and on a full paper profile\n"
                               "from the paper's D max, whatever the image;\n"
-                              "then pick a white that should keep its detail, as for the print exposure:\n"
-                              "the brightest point of the area prints as a white at 90 %\n"
-                              "and a density 0.43 D clearer than it as a mid grey at 18 %, as in the Cineon aims.\n"
+                              "then pick a highlight with detail, as for the print exposure:\n"
+                              "the brightest point of the area prints at 90 %\n"
+                              "and the mid tones, 0.43 D clearer than it, at 18 %, as in the Cineon aims.\n"
                               "Not a light source, a specular reflection or dust.");
   gchar *text = saturation_shown
                     ? g_strconcat(tones, "\n",
