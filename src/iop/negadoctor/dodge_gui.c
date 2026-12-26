@@ -778,7 +778,7 @@ void dt_negadoctor_dodge_gui_set_multigrade(const dt_iop_module_t *self, const g
   dt_negadoctor_dodge_gui_t *g = dt_negadoctor_dodge_gui(self);
   if(IS_NULL_PTR(g)) return;
   dt_bauhaus_slider_set_offset(g->grade, multigrade ? DT_NEGADOCTOR_MULTIGRADE_SHOWN : 0.0f);
-  dt_bauhaus_slider_set_text_func(g->grade, multigrade ? dt_negadoctor_multigrade_filter_text : NULL);
+  dt_bauhaus_slider_set_text_func(g->grade, multigrade ? &dt_negadoctor_multigrade_filter_text : NULL);
   dt_bauhaus_slider_set_hard_min(g->grade, multigrade ? DT_NEGADOCTOR_MULTIGRADE_GRADE_000 : 1.0f);
   dt_bauhaus_slider_set_hard_max(g->grade, multigrade ? DT_NEGADOCTOR_MULTIGRADE_GRADE_5 : 20.0f);
   dt_bauhaus_slider_set_soft_range(g->grade, multigrade ? DT_NEGADOCTOR_MULTIGRADE_GRADE_000 : 1.0f,
