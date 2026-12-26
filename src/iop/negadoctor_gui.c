@@ -1253,14 +1253,26 @@ static inline float _auto_saturation(const dt_iop_negadoctor_params_t *const p)
   return 1.0f / sqrtf(det) - 1.0f;
 }
 
+// What the wand adds to the corrected density of the white in channel c to find the mid grey's.
+// On a color negative, the layer contrasts match the three layers, so that a grey sits as far from the white in each:
+// the same distance for the three, NEGADOCTOR_WHITE_ABOVE_GREY on the film in the layer they raise least, which
+// the others are matched to. A black and white film holds the grey in a single layer of silver, as far from the
+// white in the three channels of the scan, and there the contrasts tone the print, grey included.
+static inline float _grey_shift(const dt_iop_negadoctor_params_t *const p, const dt_iop_negadoctor_data_t *const d,
+                                const int c)
+{
+  if(p->film_stock == DT_FILMSTOCK_SLIDE) return -DT_SLIDE_GREY_ABOVE_WHITE;
+  return NEGADOCTOR_WHITE_ABOVE_GREY * ((p->film_stock == DT_FILMSTOCK_NB) ? d->wb_high[c] : v_minf(d->wb_high));
+}
+
 // The wand's grade and exposure without a paper, on a negative or a slide shown: the white, the brightest point of
 // the area, shows at 90 % and the grey at 18 %, both before the gloss, in the channel that shows the white lightest.
 // The white is each channel's densest value on a negative's film, and the grey NEGADOCTOR_WHITE_ABOVE_GREY clearer
-// in each, as in the Cineon aims; on a slide, each channel's clearest value, and the grey DT_SLIDE_GREY_ABOVE_WHITE
-// denser in each, where a normally exposed slide shows the scene's mid grey. At both, the print shows
-// log10 = gamma · (log10(exposure) + pivot - shown) (_shown_density()): the difference between them gives the grade,
-// and the white the exposure, as its picker sets it. In v2 the grade turns the print about that white, and the
-// exposure is the one its picker gives at any grade; in v1, the one at the grade found.
+// (_grey_shift()), as in the Cineon aims; on a slide, each channel's clearest value, and the grey
+// DT_SLIDE_GREY_ABOVE_WHITE denser in each, where a normally exposed slide shows the scene's mid grey. At both,
+// the print shows log10 = gamma · (log10(exposure) + pivot - shown) (_shown_density()): the difference between
+// them gives the grade, and the white the exposure, as its picker sets it. In v2 the grade turns the print about
+// that white, and the exposure is the one its picker gives at any grade; in v1, the one at the grade found.
 static void _auto_print_without_paper(dt_iop_module_t *self, const dt_iop_negadoctor_data_t *const d)
 {
   dt_iop_negadoctor_gui_data_t *g = (dt_iop_negadoctor_gui_data_t *)dt_iop_gui_data(self);
@@ -1269,8 +1281,7 @@ static void _auto_print_without_paper(dt_iop_module_t *self, const dt_iop_negado
   const gboolean slide = (p->film_stock == DT_FILMSTOCK_SLIDE);
   const float *const value = slide ? self->picked_color_max : _picked_densest(self, p);
   dt_aligned_pixel_t grey_shift = { 0.0f };
-  for(int c = 0; c < 3; c++)
-    grey_shift[c] = slide ? -DT_SLIDE_GREY_ABOVE_WHITE : d->wb_high[c] * NEGADOCTOR_WHITE_ABOVE_GREY;
+  for(int c = 0; c < 3; c++) grey_shift[c] = _grey_shift(p, d, c);
   dt_aligned_pixel_t white = { 0.0f };
   dt_aligned_pixel_t grey = { 0.0f };
   _shown_density(p, d, value, _no_shift, white);
@@ -1302,29 +1313,23 @@ static void _auto_print_without_paper(dt_iop_module_t *self, const dt_iop_negado
 // prints as light as the aim. For a grade, one exposure prints the white at its aim; with the white held there, a
 // higher grade prints the grey darker: both by bisection. The exposure is then the one the exposure picker gives at
 // that grade; the grade turns the print about the paper's white, so that it moves it little. The white is each
-// channel's densest value on the film, the grey 0.43 D clearer in each. A slide on Cibachrome takes its contrast for the grade: its white is each channel's
-// clearest value, a 90 % white, and its grey the density DT_SLIDE_GREY_ABOVE_WHITE above it in each, where
-// a normally exposed slide shows the scene's mid grey, 18 %, as the films' data sheets give it.
+// channel's densest value on the film, the grey 0.43 D clearer (_grey_shift()). A slide on Cibachrome takes its
+// contrast for the grade: its white is each channel's clearest value, a 90 % white, and its grey the density
+// DT_SLIDE_GREY_ABOVE_WHITE above it in each, where a normally exposed slide shows the scene's mid grey, 18 %, as
+// the films' data sheets give it.
 // The paper has no gloss, and the colors follow its curve: no saturation, but on Cibachrome (_auto_saturation()).
 static void _auto_print_on_paper(dt_iop_module_t *self, const dt_iop_negadoctor_data_t *const d)
 {
   dt_iop_negadoctor_gui_data_t *g = (dt_iop_negadoctor_gui_data_t *)dt_iop_gui_data(self);
   dt_iop_negadoctor_params_t *p = (dt_iop_negadoctor_params_t *)self->params;
 
+  const float *const value = d->slide_print ? self->picked_color_max : _picked_densest(self, p);
   dt_aligned_pixel_t white = { 0.0f };
   dt_aligned_pixel_t grey = { 0.0f };
   for(int c = 0; c < 3; c++)
   {
-    if(d->slide_print)
-    {
-      white[c] = _corrected_density(d, c, self->picked_color_max[c]);
-      grey[c] = white[c] - DT_SLIDE_GREY_ABOVE_WHITE;
-    }
-    else
-    {
-      white[c] = _corrected_density(d, c, _picked_densest(self, p)[c]);
-      grey[c] = white[c] + d->wb_high[c] * NEGADOCTOR_WHITE_ABOVE_GREY;
-    }
+    white[c] = _corrected_density(d, c, value[c]);
+    grey[c] = white[c] + _grey_shift(p, d, c);
   }
   // the channel that prints the white lightest: a negative's smallest corrected density, a slide's largest
   dt_iop_color_picker_set_deciding_channel(self, d->slide_print ? _channel_of_max(white) : _channel_of_min(white));
