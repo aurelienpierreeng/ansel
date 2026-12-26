@@ -261,6 +261,7 @@ src/iop/lut3d.c
 src/iop/shape_manager.c
 src/iop/monochrome.c
 src/iop/negadoctor.c
+src/iop/negadoctor_gui.c
 src/iop/nlmeans.c
 src/iop/overexposed.c
 src/iop/profile_gamma.c

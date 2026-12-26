@@ -624,7 +624,7 @@ findings=$((findings + masks_findings))
 # NAMES a toolkit symbol", not "IOP objects no longer link against GTK". Both are worth having;
 # they are not the same claim.
 toolkit_develop_baseline=20
-toolkit_iop_baseline=97
+toolkit_iop_baseline=96
 toolkit_imageio_baseline=12
 toolkit_pixel_baseline=0
 toolkit_caches_baseline=0
