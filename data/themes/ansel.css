@@ -1365,7 +1365,10 @@ filechooser row:hover .sidebar-icon {
   font-style: italic;
 }
 
-#about-dialog scrolledwindow {
+/* The credits page is a viewport inside a scrolledwindow, and the desktop theme paints that
+ * viewport with its own view colour: under Adwaita (Flatpak) it is white, like our text. */
+#about-dialog scrolledwindow,
+#about-dialog viewport {
   background: @bg_color;
 }
 
