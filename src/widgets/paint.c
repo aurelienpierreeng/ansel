@@ -34,6 +34,7 @@
     Copyright (C) 2021 Harald.
     Copyright (C) 2021-2022 Nicolas Auffray.
     Copyright (C) 2022 Martin Bařinka.
+    Copyright (C) 2026 Guillaume Stutin.
     
     darktable is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -3177,6 +3178,54 @@ void dtgtk_cairo_paint_tool_heal(cairo_t *cr, gint x, gint y, gint w, gint h, gi
   cairo_set_fill_rule(cr, CAIRO_FILL_RULE_EVEN_ODD);
   cairo_fill(cr);
   cairo_stroke(cr);
+
+  FINISH
+}
+
+void dtgtk_cairo_paint_tool_dust(cairo_t *cr, gint x, gint y, gint w, gint h, gint flags, void *data)
+{
+  // the button's current colour (#333 when the source is not a solid one)
+  double r = 0.2, g = 0.2, b = 0.2, a = 1.0;
+  cairo_pattern_get_rgba(cairo_get_source(cr), &r, &g, &b, &a);
+
+  PREAMBLE(1, 1, 0, 0)
+
+  // every coordinate, width and radius below is a fraction of the icon's unit square, which the drawing fills
+
+  // the whole drawing fades slightly from its top-left corner to its bottom-right one
+  cairo_pattern_t *fade = cairo_pattern_create_linear(0.0417, 0.0417, 0.8333, 0.8333);
+  cairo_pattern_add_color_stop_rgba(fade, 0.0, r, g, b, a);
+  cairo_pattern_add_color_stop_rgba(fade, 0.5, r, g, b, 0.9 * a);
+  cairo_pattern_add_color_stop_rgba(fade, 1.0, r, g, b, 0.55 * a);
+  cairo_set_source(cr, fade);
+  cairo_pattern_destroy(fade);
+
+  // scratches, thin next to the specks: a pixel to a pixel and a half wide at the size of a button
+  static const struct { double p[8], width; } curves[] = {
+    { { 0.1250, 0.1667, 0.2917, 0.3750, 0.4583, 0.5833, 0.7500, 0.8333 }, 0.0844 },
+    { { 0.3125, 0.0417, 0.4375, 0.2500, 0.6458, 0.4583, 0.9375, 0.6667 }, 0.0563 },
+  };
+  for(size_t i = 0; i < sizeof(curves) / sizeof(curves[0]); i++)
+  {
+    const double *p = curves[i].p;
+    cairo_set_line_width(cr, curves[i].width);
+    cairo_move_to(cr, p[0], p[1]);
+    cairo_curve_to(cr, p[2], p[3], p[4], p[5], p[6], p[7]);
+    cairo_stroke(cr);
+  }
+
+  // specks of dust: x, y, radius. Enlarged, as the radii alone are a fraction of a pixel at the size of a button
+  const double enlarge = 1.9;
+  static const double dust[][3] = {
+    { 0.1250, 0.5000, 0.0458 }, { 0.1667, 0.7083, 0.0375 }, { 0.0625, 0.0625, 0.0271 },
+    { 0.6042, 0.1042, 0.0396 }, { 0.4167, 0.8750, 0.0250 }, { 0.9167, 0.3333, 0.0250 },
+  };
+  for(size_t i = 0; i < sizeof(dust) / sizeof(dust[0]); i++)
+  {
+    cairo_new_sub_path(cr);
+    cairo_arc(cr, dust[i][0], dust[i][1], dust[i][2] * enlarge, 0, 2 * M_PI);
+    cairo_fill(cr);
+  }
 
   FINISH
 }

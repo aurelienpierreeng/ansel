@@ -4,6 +4,7 @@
     Copyright (C) 2020, 2022 Pascal Obry.
     Copyright (C) 2021 Ralf Brown.
     Copyright (C) 2022 Martin Bařinka.
+    Copyright (C) 2026 Guillaume Stutin.
     
     darktable is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -21,6 +22,8 @@
 
 #ifndef DT_PIXEL_HEAL_H
 #define DT_PIXEL_HEAL_H
+
+#include <stddef.h>
 
 /** The domain the source-to-destination difference is interpolated in.
  *
@@ -49,7 +52,17 @@ typedef struct dt_heal_solver_t
 void dt_heal(const float *const src_buffer, float *dest_buffer, const float *const mask_buffer, const int width,
              const int height, const int ch, const dt_heal_solver_t solver);
 
+/** Encode `pixels` four-channel pixels in `domain`, as dt_heal() does before it solves: a repair that
+ * builds its own source there (pixel/heal_dust.h) heals the encoded buffers in the linear domain. */
+void dt_heal_encode(const float *in, float *out, size_t pixels, dt_heal_domain_t domain);
+
+/** The inverse of dt_heal_encode(), into `dest` where `mask` is not 0 only: the rest of `dest` is
+ * left exactly as it came. */
+void dt_heal_decode_masked(const float *encoded, float *dest, const float *mask, size_t pixels,
+                           dt_heal_domain_t domain);
+
 #ifdef HAVE_OPENCL
+#include <CL/cl.h>   // cl_mem, cl_int. conditional-ok: only the declarations below, in this same #ifdef, use them
 
 typedef struct dt_heal_cl_global_t
 {

@@ -191,6 +191,18 @@ next run, `dt_dev_pixelpipe_process()` reads the request, resolves the target pi
 output is published under its `global_hash`, which releases its write lock and raises
 `DT_SIGNAL_CACHELINE_READY`.
 
+The GUI reads that output on the CPU, so this one run leaves it in RAM whatever the sealed policy
+says (`gui_target` in `dt_dev_pixelpipe_process_rec()`): computed on the GPU, it is read back; already
+cached device-only, its host copy is made in place, and the write lock that copy takes raises the
+signal as it goes. Any enabled module's output can be asked for that way, one the policy never keeps
+in RAM included.
+
+> **Measured 2026-12-29 on top of `178123f873`**, with OpenCL on a GTX 1050 Ti, on a 6064 × 4040 scan:
+> the output of `demosaic`, 392 MB, is only on the GPU once the image is displayed. The first stroke of
+> the retouch dust brush, which reads it, waited 197 ms for it; the seven strokes after it, at zooms
+> from 24 % to 158 %, found it in RAM. A run that leaves the policy to decide ends on the
+> device-only line with neither a host copy nor a signal, and the wait is never served.
+
 This is why fetching a module *input* passes the *previous* piece to `peek_gui()`: the request then
 targets the previous module, and the partial recompute stops exactly where the wanted buffer is
 produced.
@@ -480,13 +492,14 @@ preview backbuffer via `peek_gui(piece == NULL)`, keyed on the published
 picker keeps re-dirtying it, or the awaited module hash never publishes), the
 backbuffer is never refreshed and the scopes stay blank.
 
-A **secondary** way the same wait never settles, even when `H_gui == H_pipe`: an
+A **secondary** way a wait is served for nothing, even when `H_gui == H_pipe`: an
 OpenCL device-only publish. If the worker writes the output only to vRAM and keeps it
-device-only, `peek_gui` (`preferred_devid = -1`) reports a miss on restart,
-re-requests, the pipe republishes device-only, and the loop never converges. The
-reporters saw the bug with OpenCL both on and off, so this is not the primary cause
-here, but it is the same symptom and the same instrumentation catches it (a
-served → re-queued → served cycle on one hash, the cacheline present but device-only).
+device-only, `peek_gui` (`preferred_devid = -1`) reports a miss on restart and
+re-requests. The run of a module request leaves its output in RAM (section 3), so the
+wait settles then: only a run already under way when the request was made can still wake
+the waiter on a device-only line, once. The instrumentation below shows it as a
+served → re-queued → served cycle on one hash, the cacheline present but device-only; a
+cycle that never ends means the host copy fails.
 
 ### Confirming it with the supervisor
 
@@ -605,7 +618,7 @@ This matters whenever a module's cachelines were computed device-only before any
 needed a host copy of them — e.g. focusing a color-picker/histogram-consuming module for
 the first time on an image where the module (and its upstream piece) already rendered
 once, collapsed, before the picker ever engaged `_seal_opencl_cache_policy()`'s host
-requirement for it.
+requirement for it. The run of a module request wants the copy as well, for the output requested.
 
 **Field signature** (`-d dev`): `[pipeline] module=X writable-exact-hit ... has_host_data=0
 cache_ram_output=1` followed immediately by `[pipeline] module=X exact-hit was

@@ -214,6 +214,15 @@ rules that were each paid for by a reported defect:
   choosing cuts. Every ordering of those cuts moved the artefact somewhere else (#1352). The
   answer travels as the same skip ranges every consumer already reads; the rasteriser keeps
   every spoke, because a spoke inside another disc paints nothing new and costs nothing.
+- **A skip range may resume at the outline's end: the contour then closes on its first
+  sample.** A closed outline's last samples come back over its first ones, within the repeat
+  distance, and a fold just before the seam joins them. Measured 2026-11-25 against
+  `758fecc592`, on the 33 polygons the retouch dust brush traced on a 6064×4040 scan (2 px
+  feather, 5 to 97 nodes, outlines rebuilt at full size from the sidecar): all 33 end on such a
+  range, 26 hiding about a pixel of border, 7 hiding 8 to 11 px of it, up to 18 % of the
+  outline. `dt_masks_point_in_form_exact()` closes the contour on the first sample there and
+  follows no other range from it (`tests/unittests/test_masks_point_in_form.c`): reading it as a
+  backward jump would walk the fold, and log "does not move forward" on every pointer motion.
 - **Near and far discs are told apart by index, never by position.** A window along the walk
   is exhaustive for folds, joints and caps; a bucket grid of index *runs* finds the discs a
   hairpin or a crossing brings back from far along the walk, dismissing near runs in one
