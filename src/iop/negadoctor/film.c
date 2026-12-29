@@ -33,8 +33,10 @@
 // - CineStill's CS-LITE+ (626, 538 and 460 nm, 25, 27 and 27 nm wide, read from a published spectrometer plot):
 //   0.73 / 1.68, 1.33 / 3.11, 1.07 / 2.50, 1.18 / 2.79, against 4.2 to 5.3 / 7.3 to 8.5;
 // - Cute New Design's RGB lights (650, 540 and 450 nm, their published peaks, 25 nm wide): 0.76 / 1.73,
-//   1.41 / 3.20, 1.12 / 2.56, 1.37 / 3.29, against 5.2 to 6.4 / 8.6 to 10.4.
-// Another light's matrices are 1.1 to 2.3 mean on these, 0.2 to 1.2 more than their own: the green's peak moves
+//   1.41 / 3.20, 1.12 / 2.56, 1.37 / 3.29, against 5.2 to 6.4 / 8.6 to 10.4;
+// - Tone Photographic's toneScan RGB System (660, 530 and 448 nm, its published peaks, 25 nm wide): 0.76 / 1.76,
+//   1.37 / 3.11, 1.10 / 2.51, 1.28 / 3.11, against 5.8 to 6.5 / 9.9 to 11.1.
+// Another light's matrices are 0.9 to 2.3 mean on these, 0.1 to 1.2 more than their own: the green's peak moves
 // them the most, the red's the least. Computed, not measured. Under white light, which the camera's input profile
 // already sees as colors, or without a film, there is none: dt_slide_film_known() never picks those entries.
 static const float _film_shown[][DT_SLIDE_FILM_KODACHROME_64 + 1][3][3] = {
@@ -79,6 +81,20 @@ static const float _film_shown[][DT_SLIDE_FILM_KODACHROME_64 + 1][3][3] = {
     [DT_SLIDE_FILM_KODACHROME_64] = { { 0.6262319f, 0.3890824f, -0.0153142f },
                                       { 0.1004790f, 0.8854946f, 0.0140264f },
                                       { 0.0081297f, 0.0949313f, 0.8969390f } },
+  },
+  [DT_SCAN_LIGHTSOURCE_TONESCAN] = {
+    [DT_SLIDE_FILM_FUJICHROME_PROVIA_100F] = { { 0.7028562f, 0.3140209f, -0.0168772f },
+                                               { 0.1403349f, 0.8673814f, -0.0077163f },
+                                               { 0.0005632f, 0.1035035f, 0.8959333f } },
+    [DT_SLIDE_FILM_FUJICHROME_VELVIA_100] = { { 0.6834879f, 0.3371646f, -0.0206524f },
+                                              { 0.1039823f, 0.8996122f, -0.0035945f },
+                                              { 0.0041027f, 0.1016488f, 0.8942485f } },
+    [DT_SLIDE_FILM_KODAK_EKTACHROME_E100] = { { 0.6580789f, 0.3876400f, -0.0457189f },
+                                              { 0.1026883f, 0.9126229f, -0.0153112f },
+                                              { 0.0022160f, 0.0809776f, 0.9168064f } },
+    [DT_SLIDE_FILM_KODACHROME_64] = { { 0.6290793f, 0.4019673f, -0.0310466f },
+                                      { 0.1139356f, 0.9054388f, -0.0193744f },
+                                      { 0.0055589f, 0.0985354f, 0.8959057f } },
   },
 };
 
@@ -138,6 +154,20 @@ static const float _film_print[][DT_SLIDE_FILM_KODACHROME_64 + 1][3][3] = {
     [DT_SLIDE_FILM_KODACHROME_64] = { { 0.9686057f, 0.0282544f, 0.0031399f },
                                       { 0.0026074f, 0.9665818f, 0.0308108f },
                                       { 0.0226037f, 0.0347090f, 0.9426873f } },
+  },
+  [DT_SCAN_LIGHTSOURCE_TONESCAN] = {
+    [DT_SLIDE_FILM_FUJICHROME_PROVIA_100F] = { { 0.9509548f, 0.0449941f, 0.0040511f },
+                                               { 0.0487010f, 0.9490859f, 0.0022131f },
+                                               { 0.0186776f, 0.0207825f, 0.9605399f } },
+    [DT_SLIDE_FILM_FUJICHROME_VELVIA_100] = { { 0.9566724f, 0.0404891f, 0.0028385f },
+                                              { 0.0268846f, 0.9720653f, 0.0010501f },
+                                              { 0.0098867f, 0.0059216f, 0.9841918f } },
+    [DT_SLIDE_FILM_KODAK_EKTACHROME_E100] = { { 0.9439553f, 0.0568255f, -0.0007808f },
+                                              { 0.0316259f, 0.9795468f, -0.0111726f },
+                                              { 0.0144111f, 0.0125907f, 0.9729982f } },
+    [DT_SLIDE_FILM_KODACHROME_64] = { { 0.9612567f, 0.0378240f, 0.0009193f },
+                                      { 0.0171147f, 0.9846186f, -0.0017333f },
+                                      { 0.0192086f, 0.0373823f, 0.9434091f } },
   },
 };
 
@@ -273,7 +303,7 @@ static const float _identity[3][3] = { { 1.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f 
 
 dt_slide_film_t dt_slide_film_known(const dt_scan_lightsource_t lightsource, const dt_slide_film_t film)
 {
-  const int rgb = lightsource > DT_SCAN_LIGHTSOURCE_WHITE && lightsource <= DT_SCAN_LIGHTSOURCE_CUTENEW;
+  const int rgb = lightsource > DT_SCAN_LIGHTSOURCE_WHITE && lightsource <= DT_SCAN_LIGHTSOURCE_TONESCAN;
   const int known = film > DT_SLIDE_FILM_NONE && film <= DT_SLIDE_FILM_KODACHROME_64;
   return (rgb && known) ? film : DT_SLIDE_FILM_NONE;
 }

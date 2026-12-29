@@ -52,7 +52,8 @@ typedef enum dt_scan_lightsource_t
   DT_SCAN_LIGHTSOURCE_WHITE = 0,       // $DESCRIPTION: "White light"
   DT_SCAN_LIGHTSOURCE_SCANLIGHT = 1,   // $DESCRIPTION: "Scanlight RGB (665, 525, 455 nm)"
   DT_SCAN_LIGHTSOURCE_CSLITE_PLUS = 2, // $DESCRIPTION: "CineStill CS-LITE+ (626, 538, 460 nm)"
-  DT_SCAN_LIGHTSOURCE_CUTENEW = 3      // $DESCRIPTION: "Cute New Design RGB (650, 540, 450 nm)"
+  DT_SCAN_LIGHTSOURCE_CUTENEW = 3,     // $DESCRIPTION: "Cute New Design RGB (650, 540, 450 nm)"
+  DT_SCAN_LIGHTSOURCE_TONESCAN = 4     // $DESCRIPTION: "toneScan RGB (660, 530, 448 nm)"
 } dt_scan_lightsource_t;
 
 // The paper v2 prints on: its curve and the colors its three dyes show. None, which the paper list does not offer,

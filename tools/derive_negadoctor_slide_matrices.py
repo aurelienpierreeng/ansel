@@ -37,7 +37,8 @@ indexed by its `dt_scan_lightsource_t`:
   TJ-S2835UG5W8TLC6B blue): the defaults, 665, 525 and 455 nm, their widths, which no data sheet found gives,
   25 nm;
 - CineStill's CS-LITE+: --led 626 538 460 --fwhm 25 27 27, read from a published spectrometer plot of it;
-- Cute New Design's RGB lights: --led 650 540 450, their published peaks, 25 nm wide.
+- Cute New Design's RGB lights: --led 650 540 450, their published peaks, 25 nm wide;
+- Tone Photographic's toneScan RGB System: --led 660 530 448, its published peaks, 25 nm wide.
 
 The matrices change with the LEDs, the green's peak the most and the red's the least: measure them if you can.
 
@@ -83,7 +84,7 @@ FILMS = {
     "KODACHROME_64": "kodak_kodachrome_64.json",
 }
 
-# Rec. 2020 primaries, white at D50 (Bradford), to XYZ D50: as negadoctor's _rec2020_to_xyz_d50
+# Rec. 2020 primaries, white at D50 (Bradford), to XYZ D50: as negadoctor's dt_iop_negadoctor_rec2020_to_xyz_d50
 REC2020_D50 = np.array([[0.6735155, 0.1656973, 0.1250829],
                         [0.2790590, 0.6753180, 0.0456230],
                         [-0.0019324, 0.0299778, 0.7970592]])

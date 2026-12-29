@@ -832,8 +832,9 @@ Measured with `ansel-cli` on the synthetic TIFF, CPU and OpenCL:
 ### The light source
 
 *On top of `51185caa90`, 2026-12-05.* The film's matrices hold for one set of LEDs only, so a slide also names
-the light it is scanned under: the `lightsource` field, `dt_scan_lightsource_t`, before `film`. It takes four
-values: white light (the default), the Scanlight, CineStill's CS-LITE+ and Cute New Design's RGB lights.
+the light it is scanned under: the `lightsource` field, `dt_scan_lightsource_t`, before `film`. It takes five
+values: white light (the default), the Scanlight, CineStill's CS-LITE+, Cute New Design's RGB lights and, since
+2026-12-27 (on top of `4753c5a2c1`), Tone Photographic's toneScan RGB System.
 `_film_shown` and `_film_print` are indexed `[lightsource][film]`. `dt_slide_film_known()`, which `_slide_film()`
 calls, gives no film under white light, because the camera's input profile already sees the dyes as colours; it
 also gives none for a light or a film this build does not know. A version 3 blob with the film but not the light
@@ -871,20 +872,23 @@ What each light is, as far as published:
 | Scanlight, v4 and big (jackw01) | 665 / 525 / 455 | 25, assumed | the project's pages; its BOM names Honglitronic HL-AS-2835D15FC, Tongjia TJ-S2835UG5W8TLC2G and TJ-S2835UG5W8TLC6B, whose data sheets were not found |
 | CineStill CS-LITE+ SpectraColor | 626 / 538 / 460 | 25 / 27 / 27 | read from a spectrometer plot of its "50000K" setting, published by a user (0.5 nm a pixel); CineStill publishes none |
 | Cute New Design RGB Pro and RGB Light Air | 650 / 540 / 450 | 25, assumed | the maker's pages, ±2 nm |
+| toneScan RGB System (Tone Photographic) | 660 / 530 / 448 | 25, assumed | the maker's page, which gives no width |
 
 The CS-LITE+ plot shows three narrow peaks, despite its "multispectral" description. The blue trails toward
 480–500 nm, and the trough at 510 nm stays at 4 % of the blue peak. Neither is modelled. Valoi's lights, the
-Skier Sunray, Negative Supply's and Kaiser's panels are white light.
+Skier Sunray, Negative Supply's and Kaiser's panels are white light. The toneScan has a white panel too: a slide
+shot under it is scanned under white light.
 
 **How much a matrix carries from one light to another**, measured with `derive_negadoctor_slide_matrices.py`'s
 own `fit()`, `check()`, `fit_print()` and `check_print()`. Each light's films were fitted on draw 1 and checked
 on draw 2, against the scan under another light. Shown, CIEDE2000 mean over the four films:
 
-| scanned under | no matrix | its own | the Scanlight's | the CS-LITE+'s | Cute New's |
-|---|---|---|---|---|---|
-| Scanlight | 5.9–6.6 | 0.74–1.36 | | 1.85–2.24 | 1.46–1.75 |
-| CS-LITE+ | 4.2–5.3 | 0.73–1.33 | 1.63–2.26 | | 1.08–1.60 |
-| Cute New | 5.2–6.4 | 0.76–1.41 | 1.49–2.03 | 1.28–1.78 | |
+| scanned under | no matrix | its own | the Scanlight's | the CS-LITE+'s | Cute New's | the toneScan's |
+|---|---|---|---|---|---|---|
+| Scanlight | 5.9–6.6 | 0.74–1.36 | | 1.85–2.24 | 1.46–1.75 | 0.93–1.46 |
+| CS-LITE+ | 4.2–5.3 | 0.73–1.33 | 1.63–2.26 | | 1.08–1.60 | 1.42–1.79 |
+| Cute New | 5.2–6.4 | 0.76–1.41 | 1.49–2.03 | 1.28–1.78 | | 1.08–1.56 |
+| toneScan | 5.8–6.5 | 0.76–1.37 | 0.96–1.53 | 1.61–1.91 | 1.12–1.48 | |
 
 Next, the Scanlight's matrices were kept while one parameter of the light moved, against matrices refitted to the
 moved light. The CIEDE2000 mean they add:
@@ -900,19 +904,23 @@ moved light. The CIEDE2000 mean they add:
 
 The green's peak moves the matrices the most and the red's the least. Earlier in this work it was guessed that
 the red mattered most, since it is the LED that misses the magenta's tail; the measurement says otherwise. The
-light list's tooltip therefore says to choose, for another RGB light, the one whose green is closest.
+light list's tooltip therefore says to choose, for another RGB light, the one whose green is closest. The
+toneScan's widths, which its maker does not give, matter as little: LEDs 15 or 35 nm wide add 0.03–0.12 to its
+matrices' mean.
 
 The print, rms density of the paper's worst layer against `check_print()`'s target:
 
-| scanned under | no P | its own | the Scanlight's | the CS-LITE+'s | Cute New's |
-|---|---|---|---|---|---|
-| Scanlight | 0.035–0.045 | 0.019–0.036 | | 0.062–0.085 | 0.023–0.035 |
-| CS-LITE+ | 0.035–0.052 | 0.025–0.041 | 0.042–0.062 | | 0.034–0.050 |
-| Cute New | 0.038–0.057 | 0.026–0.045 | 0.045–0.064 | 0.049–0.070 | |
+| scanned under | no P | its own | the Scanlight's | the CS-LITE+'s | Cute New's | the toneScan's |
+|---|---|---|---|---|---|---|
+| Scanlight | 0.035–0.045 | 0.019–0.036 | | 0.062–0.085 | 0.023–0.035 | 0.016–0.033 |
+| CS-LITE+ | 0.035–0.052 | 0.025–0.041 | 0.042–0.062 | | 0.034–0.050 | 0.036–0.059 |
+| Cute New | 0.038–0.057 | 0.026–0.045 | 0.045–0.064 | 0.049–0.070 | | 0.036–0.053 |
+| toneScan | 0.033–0.046 | 0.022–0.039 | 0.030–0.047 | 0.059–0.082 | 0.021–0.037 | |
 
-On most pairs of lights and films, another light's P prints further from the target than no P at all. The worst
+In 26 of the 48 cases (two lights and a film), another light's P prints further from the target than no P at all. The worst
 case is the CS-LITE+'s P on the Scanlight's scan of Ektachrome, 0.043 D worse. Cute New's P on the Scanlight's
-scans is the exception. A P is therefore only useful under its own light. All of this is simulated (spektrafilm's
+and the toneScan's scans, and the toneScan's on the Scanlight's, are the exceptions: they print closer on every
+film. A P is therefore only reliable under its own light. All of this is simulated (spektrafilm's
 dyes, Gaussian LEDs); only the Scanlight has been checked on a real IT8 (below).
 
 Measured with `ansel-cli` on a synthetic float TIFF (32 × 32 patches of transmittance `10^-D`, D up to 2.5),
