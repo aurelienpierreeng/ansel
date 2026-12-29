@@ -1409,7 +1409,7 @@ void dt_iop_compute_blendop_hash(dt_iop_module_t *module, uint64_t hash, GList *
   // Blend params are always inited even when module doesn't support blending
   hash = dt_hash(hash, (char *)module->blend_params, sizeof(dt_develop_blend_params_t));
 
-  if(module->flags() & IOP_FLAGS_SUPPORTS_BLENDING)
+  if(module->flags() & (IOP_FLAGS_SUPPORTS_BLENDING | IOP_FLAGS_INTERNAL_MASKS))
   {
     // The caller owns the choice of forms list: the commit path passes the live dev->forms
     // (dt_dev_history_item_update_from_params falls back to it when no snapshot was taken, so

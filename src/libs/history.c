@@ -470,7 +470,7 @@ static gchar *_create_tooltip_text(const dt_dev_history_item_t *hitem)
     if(!IS_NULL_PTR(introspection_change)) change_parts[num_parts++] = introspection_change;
   }
 
-  if(hitem->module->flags() & IOP_FLAGS_SUPPORTS_BLENDING)
+  if(hitem->module->flags() & (IOP_FLAGS_SUPPORTS_BLENDING | IOP_FLAGS_INTERNAL_MASKS))
   {
     add_blend_history_change_enum(blend_cst, _("colorspace"), dt_develop_blend_colorspace_names);
     add_blend_history_change_enum(mask_mode, _("mask mode"), dt_develop_mask_mode_names);

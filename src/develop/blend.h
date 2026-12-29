@@ -19,6 +19,7 @@
     Copyright (C) 2022 Martin Bařinka.
     Copyright (C) 2023, 2025 Aurélien PIERRE.
     Copyright (C) 2025 Alynx Zhou.
+    Copyright (C) 2026 Guillaume Stutin.
     
     darktable is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -382,6 +383,20 @@ void dt_develop_blend_get_mask_usage(const dt_iop_module_t *module,
                                      gboolean *raster_used,
                                      gboolean *drawn_used,
                                      gboolean *parametric_used);
+
+/**
+ * @brief Refine a mask as the Contours settings of @p params say: blur it, feather it along the edges of a guide
+ * image, in the order they choose, then bend it through their tone curve. The details threshold is not part of it.
+ *
+ * @param input  the module's input over `piece->roi_in`, a guide the settings may ask for
+ * @param output the module's output over `piece->roi_out`, the other guide. A caller that refines a mask its output
+ *               depends on gives the input for both. Neither is read without a feathering radius: NULL will do.
+ * @param opacity the value of the mask where it is opaque
+ * @param mask   one float per pixel of `piece->roi_out`, refined in place
+ * @return 0 on success, 1 when a buffer could not be allocated: the mask is then undefined
+ */
+int dt_develop_blend_refine_mask(const dt_develop_blend_params_t *params, const struct dt_dev_pixelpipe_iop_t *piece,
+                                 const float *input, const float *output, float opacity, float *mask);
 
 /**
  * Set up a profile adapted to the blending.

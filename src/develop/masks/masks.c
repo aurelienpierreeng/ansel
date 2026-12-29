@@ -972,7 +972,7 @@ static void _masks_fill_used_forms(GList *forms_list, const int form_id, int *us
 int dt_masks_copy_used_forms_for_module(dt_develop_t *develop_dest, dt_develop_t *develop_src,
                                         const dt_iop_module_t *source_module)
 {
-  if(!(source_module->flags() & IOP_FLAGS_SUPPORTS_BLENDING)) return 0;
+  if(!(source_module->flags() & (IOP_FLAGS_SUPPORTS_BLENDING | IOP_FLAGS_INTERNAL_MASKS))) return 0;
   if(source_module->blend_params->mask_id <= 0) return 0;
 
   const guint form_count = g_list_length(develop_src->forms);
@@ -1269,7 +1269,7 @@ void dt_masks_form_delete(dt_develop_t *dev, struct dt_iop_module_t *module, dt_
   for(GList *iop_node = dev->iop; iop_node; iop_node = g_list_next(iop_node))
   {
     dt_iop_module_t *iop_module = (dt_iop_module_t *)iop_node->data;
-    if(iop_module->flags() & IOP_FLAGS_SUPPORTS_BLENDING)
+    if(iop_module->flags() & (IOP_FLAGS_SUPPORTS_BLENDING | IOP_FLAGS_INTERNAL_MASKS))
     {
       // is the form the base group of the iop ?
       if(form_id == iop_module->blend_params->mask_id)

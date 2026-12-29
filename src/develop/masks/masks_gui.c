@@ -5862,9 +5862,10 @@ void dt_masks_group_entry_apply_operation(struct dt_masks_form_group_t *group_en
 }
 void dt_masks_set_edit_mode(struct dt_iop_module_t *module, dt_masks_edit_mode_t value)
 {
-  if(IS_NULL_PTR(module)) return;
-  dt_iop_gui_blend_data_t *blend_data = module->gui ? (dt_iop_gui_blend_data_t *)module->gui->blend_data : NULL;
-  if(IS_NULL_PTR(blend_data)) return;
+  if(IS_NULL_PTR(module) || IS_NULL_PTR(module->gui)) return;
+  // a module may show shapes of its own without blending
+  dt_iop_gui_blend_data_t *blend_data = (dt_iop_gui_blend_data_t *)module->gui->blend_data;
+  if(IS_NULL_PTR(blend_data) && !(module->flags() & IOP_FLAGS_INTERNAL_MASKS)) return;
 
   dt_masks_form_t *group_form = NULL;
   dt_masks_form_t *mask_form = dt_masks_get_from_id(module->dev, module->blend_params->mask_id);
@@ -5884,7 +5885,7 @@ void dt_masks_set_edit_mode(struct dt_iop_module_t *module, dt_masks_edit_mode_t
   else
     dt_dev_masks_selection_change(module->dev, NULL, 0, FALSE);
 
-  if(blend_data->masks_support)
+  if(blend_data && blend_data->masks_support)
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(blend_data->masks_edit),
                                  value == DT_MASKS_EDIT_OFF ? FALSE : TRUE);
 

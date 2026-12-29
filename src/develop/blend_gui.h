@@ -2,6 +2,7 @@
     This file is part of darktable,
     Copyright (C) 2011-2021 the darktable developers.
     Copyright (C) 2026 Aurélien PIERRE.
+    Copyright (C) 2026 Guillaume Stutin.
 
     darktable is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -79,6 +80,16 @@ typedef struct dt_iop_gui_blendif_filter_t
 } dt_iop_gui_blendif_filter_t;
 
 
+/** The widgets that refine a mask, on the Contours page and wherever a module refines masks of its own */
+typedef struct dt_iop_gui_contours_t
+{
+  GtkWidget *blur_radius;
+  GtkWidget *feathering_guide;
+  GtkWidget *feathering_radius;
+  GtkWidget *brightness;
+  GtkWidget *contrast;
+} dt_iop_gui_contours_t;
+
 /** blend gui data */
 typedef struct dt_iop_gui_blend_data_t
 {
@@ -115,11 +126,7 @@ typedef struct dt_iop_gui_blend_data_t
   GtkWidget *blend_mode_parameter_slider;
   GtkWidget *masks_invert_combo;
   GtkWidget *opacity_slider;
-  GtkWidget *masks_feathering_guide_combo;
-  GtkWidget *feathering_radius_slider;
-  GtkWidget *blur_radius_slider;
-  GtkWidget *contrast_slider;
-  GtkWidget *brightness_slider;
+  dt_iop_gui_contours_t contours;
 
   dt_develop_blend_colorspace_t blend_modes_csp;
   dt_develop_blend_colorspace_t channel_tabs_csp;
@@ -185,6 +192,18 @@ void dt_iop_gui_init_blendif(GtkBox *blendw, dt_iop_module_t *module, GtkWidget 
 void dt_iop_gui_init_blending(dt_iop_module_t *module);
 void dt_iop_gui_init_blending_body(GtkWidget *container, dt_iop_module_t *module);
 void dt_iop_gui_update_blending(dt_iop_module_t *module);
+
+/**
+ * @brief Build the widgets that set the contours of @p module's blend params, and pack them in @p box. A change
+ * commits the module.
+ *
+ * @param guides the guides to choose from, `dt_develop_feathering_guide_names` or some of them
+ */
+void dt_iop_gui_contours_init(dt_iop_module_t *module, const dt_develop_name_value_t *guides, GtkBox *box,
+                              dt_iop_gui_contours_t *contours);
+
+/** @brief Show the contours of @p params. The caller freezes the GUI. */
+void dt_iop_gui_contours_update(const dt_iop_gui_contours_t *contours, const dt_develop_blend_params_t *params);
 void dt_iop_gui_update_blendif(dt_iop_module_t *module);
 void dt_iop_gui_cleanup_blending_body(dt_iop_module_t *module);
 void dt_iop_gui_cleanup_blending(dt_iop_module_t *module);
