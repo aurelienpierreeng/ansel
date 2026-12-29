@@ -26,6 +26,9 @@
  * F = 1 + sum of mask × (factor - 1). The pipeline takes log10 F per layer as a shift of the paper's log
  * exposure, or F as a factor on the light through the negative without a paper.
  *
+ * A shape may be inverted, and acts then everywhere but in its area. The contours of the module's blend params, which
+ * refine a blending mask, refine the mask of every shape here.
+ *
  * A shape may give or take its light through its own grade, as a multigrade filter does: the paper is then
  * two emulsions, a soft and a hard one, which a filter lights in its own proportions, and the light of each adds
  * up on its own. On one of Ilford's MULTIGRADE papers, the two are the filter's green and blue light, which its
@@ -82,20 +85,22 @@ gboolean dt_negadoctor_dodge_split(const dt_iop_negadoctor_dodge_params_t *dodge
                                    float grade);
 
 /**
- * @brief Write log10 of the light factor of the shapes on each layer, 4 floats per pixel of @p roi, in @p map,
+ * @brief Write log10 of the light factor of the shapes on each layer, 4 floats per pixel of the output, in @p map,
  * and the factor on the hard emulsion's light in @p map_hard when it is not NULL, the first being then the soft
  * one's: on a MULTIGRADE paper, the factors on the green and the blue light. @p grade is the print's, on the
  * paper @p multigrade: a shape of its grade lights both emulsions alike.
  *
+ * @p input is the module's, whose edges guide the contours' feathering: NULL will do without a feathering radius.
+ *
  * Runs on the pipeline thread: resolves the shapes in the run's snapshot of the forms.
  *
- * @return 1 when a shape reaches the ROI and the maps were written, 0 when none does and they were not
- *         touched, -1 when a mask could not be rendered or its buffer allocated.
+ * @return 1 when a shape lights the output and the maps were written, 0 when none does and they were not
+ *         touched, -1 when a mask could not be rendered or refined, or its buffer allocated.
  */
 int dt_negadoctor_dodge_map(dt_iop_module_t *self, const dt_dev_pixelpipe_t *pipe,
-                            const dt_dev_pixelpipe_iop_t *piece, const dt_iop_negadoctor_dodge_params_t *dodge,
-                            dt_negadoctor_multigrade_t multigrade, float grade, const dt_iop_roi_t *roi, float *map,
-                            float *map_hard);
+                            const dt_dev_pixelpipe_iop_t *piece, const float *input,
+                            const dt_iop_negadoctor_dodge_params_t *dodge, dt_negadoctor_multigrade_t multigrade,
+                            float grade, float *map, float *map_hard);
 
 /** @brief Whether the module's mask group holds a shape in this run: the map may then be needed. */
 gboolean dt_negadoctor_dodge_has_shapes(const dt_dev_pixelpipe_t *pipe, const dt_dev_pixelpipe_iop_t *piece);
@@ -109,10 +114,11 @@ int dt_negadoctor_dodge_shape_index(const dt_iop_negadoctor_dodge_params_t *dodg
 dt_iop_negadoctor_dodge_shape_t dt_negadoctor_dodge_shape_settings(const dt_iop_negadoctor_dodge_params_t *dodge,
                                                                    int form_id);
 
-/** The GUI of the dodge and burn tab, owned by negadoctor's GUI data */
+/** The GUI of the dodge and burn section, owned by negadoctor's GUI data */
 typedef struct dt_negadoctor_dodge_gui_t dt_negadoctor_dodge_gui_t;
 
-/** @brief Build the tab into the notebook page self->gui->widget is. Freed by dt_negadoctor_dodge_gui_cleanup(). */
+/** @brief Build the section at the end of the notebook page self->gui->widget is, and leave self->gui->widget in it.
+ * Freed by dt_negadoctor_dodge_gui_cleanup(). */
 dt_negadoctor_dodge_gui_t *dt_negadoctor_dodge_gui_init(dt_iop_module_t *self);
 void dt_negadoctor_dodge_gui_cleanup(dt_negadoctor_dodge_gui_t *g);
 
@@ -130,10 +136,11 @@ void dt_negadoctor_dodge_gui_set_slide(const dt_iop_module_t *self, gboolean sli
  */
 void dt_negadoctor_dodge_gui_set_multigrade(const dt_iop_module_t *self, gboolean multigrade);
 
-/** @brief Show the shapes when the module gets the focus on this tab, hide them when it loses it. */
+/** @brief Show the shapes when the module gets the focus with this section shown and unfolded, hide them when it
+ * loses it. */
 void dt_negadoctor_dodge_gui_focus(dt_iop_module_t *self, gboolean in);
 
-/** @brief negadoctor's own, for the module's entry points the tab implements: its GUI, NULL without one,
+/** @brief negadoctor's own, for the module's entry points the section implements: its GUI, NULL without one,
  * and the dodge and burn part of its params. */
 dt_negadoctor_dodge_gui_t *dt_negadoctor_dodge_gui(const dt_iop_module_t *self);
 dt_iop_negadoctor_dodge_params_t *dt_negadoctor_dodge_params(dt_iop_module_t *self);

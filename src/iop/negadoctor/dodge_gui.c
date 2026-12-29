@@ -18,7 +18,7 @@
 
 /** @file iop/negadoctor/dodge_gui.c
  *
- * @brief The tab of negadoctor's dodge and burn: the shape buttons, the list of shapes, the tool's settings and
+ * @brief The section of negadoctor's dodge and burn: the shape buttons, the list of shapes, the tool's settings and
  * the module's entry points the shapes call. The map the shapes make is computed in dodge.c.
  */
 
@@ -28,16 +28,20 @@
 #include "control/signal.h"
 #include "control/user_message.h"
 #include "develop/blend.h"
+#include "develop/blend_gui.h"
 #include "develop/dev_history.h"
 #include "develop/imageop_gui.h"
 #include "develop/masks.h"
 #include "develop/masks_group.h"
 #include "develop/masks_gui.h"
 #include "gui/actions/menu.h"
+#include "gui/color_picker_proxy.h"
 #include "system/macros.h"
 #include "widgets/bauhaus.h"
+#include "widgets/collapsible_section.h"
 #include "widgets/draw.h"
 #include "widgets/label.h"
+#include "widgets/notebook.h"
 #include "widgets/paint.h"
 #include "widgets/scroll_wrap.h"
 
@@ -56,6 +60,7 @@ enum
 {
   DODGE_COL_FORM_ID = 0,
   DODGE_COL_EYE,
+  DODGE_COL_INVERSE,
   DODGE_COL_NAME,
   DODGE_COL_VALUE,
   DODGE_COL_COUNT
@@ -63,7 +68,8 @@ enum
 
 struct dt_negadoctor_dodge_gui_t
 {
-  GtkWidget *page; // the notebook page of the tab
+  GtkWidget *page; // the notebook page the section is on
+  dt_gui_collapsible_section_t section; // what holds the widgets below, which folds away
   GtkWidget *edit; // show and edit the shapes
   GtkWidget *shape_buttons[DEVELOP_MASKS_NB_SHAPES];
   GtkWidget *ev;
@@ -76,8 +82,11 @@ struct dt_negadoctor_dodge_gui_t
   GtkWidget *list;
   GtkListStore *store;
   GtkTreeViewColumn *eye_column;
+  GtkTreeViewColumn *inverse_column;
   GtkTreeViewColumn *delete_column;
   GdkPixbuf *eye_icons[2]; // shown, hidden: painted in the list's color, once it has one
+  GdkPixbuf *inverse_icons[2]; // as drawn, inverted: the same
+  dt_iop_gui_contours_t contours; // refine the masks of all the shapes
   int selected; // the shape selected in the list or on the image, 0 for none
   // the tool as the widgets last showed it: a change gives the selected shape the setting that changed only
   dt_iop_negadoctor_dodge_shape_t shown;
@@ -137,10 +146,17 @@ static gboolean _armed(const dt_negadoctor_dodge_gui_t *const g)
   return FALSE;
 }
 
-static gboolean _page_shown(const dt_negadoctor_dodge_gui_t *const g)
+static gboolean _section_unfolded(const dt_negadoctor_dodge_gui_t *const g)
+{
+  return gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(g->section.toggle));
+}
+
+// Whether the section is before the user's eyes: unfolded, on the page the notebook shows
+static gboolean _section_shown(const dt_negadoctor_dodge_gui_t *const g)
 {
   GtkNotebook *notebook = GTK_NOTEBOOK(gtk_widget_get_parent(g->page));
-  return gtk_notebook_get_nth_page(notebook, gtk_notebook_get_current_page(notebook)) == g->page;
+  return _section_unfolded(g)
+         && gtk_notebook_get_nth_page(notebook, gtk_notebook_get_current_page(notebook)) == g->page;
 }
 
 static guint _shapes_count(dt_iop_module_t *self)
@@ -197,23 +213,30 @@ static void _list_select_row(dt_negadoctor_dodge_gui_t *g, const int form_id)
   gtk_tree_selection_unselect_all(selection);
 }
 
-// The eye of the parametric mask's channels, crossed out for a hidden shape, in the list's text color
-static GdkPixbuf *_eye_icon(dt_negadoctor_dodge_gui_t *g, const gboolean hidden)
+// The mask lists' sign of an inverted shape, faint for a shape as drawn: it is where a click inverts it
+static void _paint_inverse(cairo_t *cr, gint x, gint y, gint w, gint h, gint flags, void *data)
 {
-  if(IS_NULL_PTR(g->eye_icons[hidden]))
-    g->eye_icons[hidden]
-        = dt_draw_paint_to_pixbuf(g->list, 14, hidden ? CPF_ACTIVE : 0, dtgtk_cairo_paint_eye_toggle);
-  return g->eye_icons[hidden];
+  cairo_push_group(cr);
+  dtgtk_cairo_paint_masks_inverse(cr, x, y, w, h, flags, data);
+  cairo_pop_group_to_source(cr);
+  cairo_paint_with_alpha(cr, (flags & CPF_ACTIVE) ? 1.0 : 0.3);
 }
 
-static void _eye_icons_drop(dt_negadoctor_dodge_gui_t *g)
+// One of the two looks of an icon, in the list's text color
+static GdkPixbuf *_list_icon(const dt_negadoctor_dodge_gui_t *g, GdkPixbuf *icons[2], const gboolean active,
+                             DTGTKCairoPaintIconFunc paint)
+{
+  if(IS_NULL_PTR(icons[active])) icons[active] = dt_draw_paint_to_pixbuf(g->list, 14, active ? CPF_ACTIVE : 0, paint);
+  return icons[active];
+}
+
+static void _list_icons_drop(dt_negadoctor_dodge_gui_t *g)
 {
   for(int k = 0; k < 2; k++)
-    if(!IS_NULL_PTR(g->eye_icons[k]))
-    {
-      g_object_unref(g->eye_icons[k]);
-      g->eye_icons[k] = NULL;
-    }
+  {
+    g_clear_object(&g->eye_icons[k]);
+    g_clear_object(&g->inverse_icons[k]);
+  }
 }
 
 static void _list_refresh(dt_iop_module_t *self)
@@ -235,7 +258,12 @@ static void _list_refresh(dt_iop_module_t *self)
 
     gchar *value = _shape_value(&dodge->shapes[i]);
     gtk_list_store_insert_with_values(g->store, NULL, -1, DODGE_COL_FORM_ID, dodge->shapes[i].form_id,
-                                      DODGE_COL_EYE, _eye_icon(g, (member.state & DT_MASKS_STATE_HIDDEN) != 0),
+                                      DODGE_COL_EYE,
+                                      _list_icon(g, g->eye_icons, (member.state & DT_MASKS_STATE_HIDDEN) != 0,
+                                                 dtgtk_cairo_paint_eye_toggle),
+                                      DODGE_COL_INVERSE,
+                                      _list_icon(g, g->inverse_icons, (member.state & DT_MASKS_STATE_INVERSE) != 0,
+                                                 _paint_inverse),
                                       DODGE_COL_NAME, info.name, DODGE_COL_VALUE, value, -1);
     dt_free(value);
   }
@@ -363,6 +391,8 @@ static gboolean _shape_can_start(GtkWidget *button __attribute__((unused)), dt_i
   // the module on, else no shape is drawn, and with the focus
   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(self->gui->off), TRUE);
   dt_iop_request_focus(self);
+  // a picker of the same page takes the clicks on the image while it is on
+  dt_iop_color_picker_reset(self, FALSE);
   // the tool sets the shapes about to be drawn, no longer the one selected
   _select(self, 0);
   return TRUE;
@@ -386,7 +416,11 @@ static gboolean _edit_callback(GtkWidget *widget __attribute__((unused)),
     dt_iop_request_focus(self);
     return TRUE;
   }
-  _shapes_show(self, self->dev->form_gui->edit_mode == DT_MASKS_EDIT_OFF);
+  // a picker hides the shapes while it is on: the button then brings them back
+  const gboolean hidden = self->dev->form_gui->edit_mode == DT_MASKS_EDIT_OFF
+                          || dt_iop_color_picker_is_active_module(self);
+  dt_iop_color_picker_reset(self, FALSE);
+  _shapes_show(self, hidden);
   return TRUE;
 }
 
@@ -410,12 +444,11 @@ static void _shape_delete(dt_iop_module_t *self, const int form_id)
   _shapes_show(self, shown);
 }
 
-// Hide a shape and what it does, or show it again: it leaves the shapes shown on the image, and the map
-static void _shape_toggle_hidden(dt_iop_module_t *self, const int form_id)
+// Hide a shape and what it does, which leaves the shapes shown on the image and the map, or invert it, which then
+// acts everywhere but in its area; or the other way round
+static void _shape_toggle(dt_iop_module_t *self, const int form_id, const dt_masks_state_t state)
 {
-  if(dt_masks_group_set_member_operation(self->dev, self->blend_params->mask_id, form_id, DT_MASKS_STATE_HIDDEN,
-                                         NULL)
-     != DT_MASKS_OK)
+  if(dt_masks_group_set_member_operation(self->dev, self->blend_params->mask_id, form_id, state, NULL) != DT_MASKS_OK)
     return;
   const gboolean shown = (self->dev->gui_module == self && !IS_NULL_PTR(self->dev->form_gui)
                           && self->dev->form_gui->edit_mode != DT_MASKS_EDIT_OFF);
@@ -451,7 +484,13 @@ static void _shape_duplicate(dt_iop_module_t *self, const int form_id)
   dt_dev_add_history_item(self->dev, self, TRUE, TRUE);
   DT_DEBUG_CONTROL_SIGNAL_RAISE(dt_control_signal_get_global(), DT_SIGNAL_MASK_CHANGED, copy, group_id,
                                 DT_MASKS_EVENT_ADD);
-  _shapes_show(self, self->dev->gui_module == self && _page_shown(dt_negadoctor_dodge_gui(self)));
+  _shapes_show(self, self->dev->gui_module == self && _section_shown(dt_negadoctor_dodge_gui(self)));
+}
+
+static void _menu_invert_callback(GtkWidget *item, gpointer user_data)
+{
+  _shape_toggle((dt_iop_module_t *)user_data, GPOINTER_TO_INT(g_object_get_data(G_OBJECT(item), "form-id")),
+                DT_MASKS_STATE_INVERSE);
 }
 
 static void _menu_duplicate_callback(GtkWidget *item, gpointer user_data)
@@ -471,9 +510,13 @@ static void _list_activate(dt_iop_module_t *self, const int form_id)
 
   // the shape is edited on the image too: with the focus, gui_focus() shows the shapes
   if(self->dev->gui_module != self)
+  {
     dt_iop_request_focus(self);
-  else
-    _shapes_show(self, TRUE);
+    return;
+  }
+  // a picker hides the shapes while it is on
+  dt_iop_color_picker_reset(self, FALSE);
+  _shapes_show(self, TRUE);
 }
 
 static void _list_selection_changed(GtkTreeSelection *selection, dt_iop_module_t *self)
@@ -509,9 +552,9 @@ static gboolean _list_button_pressed(GtkWidget *view, GdkEventButton *event, dt_
     _shape_delete(self, form_id);
     return TRUE;
   }
-  if(event->button == GDK_BUTTON_PRIMARY && column == g->eye_column)
+  if(event->button == GDK_BUTTON_PRIMARY && (column == g->eye_column || column == g->inverse_column))
   {
-    _shape_toggle_hidden(self, form_id);
+    _shape_toggle(self, form_id, (column == g->eye_column) ? DT_MASKS_STATE_HIDDEN : DT_MASKS_STATE_INVERSE);
     return TRUE;
   }
   // the row already selected changes no selection, so says nothing: the shape is selected again here
@@ -526,7 +569,9 @@ static gboolean _list_button_pressed(GtkWidget *view, GdkEventButton *event, dt_
   // the row right-clicked is the shape the menu acts on, and the one selected
   gtk_tree_selection_select_iter(gtk_tree_view_get_selection(GTK_TREE_VIEW(view)), &iter);
   GtkWidget *menu = gtk_menu_new();
-  GtkWidget *item = ctx_gtk_menu_item_new_with_markup(_("Duplicate shape"), menu, _menu_duplicate_callback, self);
+  GtkWidget *item = ctx_gtk_menu_item_new_with_markup(_("Invert shape"), menu, _menu_invert_callback, self);
+  g_object_set_data(G_OBJECT(item), "form-id", GINT_TO_POINTER(form_id));
+  item = ctx_gtk_menu_item_new_with_markup(_("Duplicate shape"), menu, _menu_duplicate_callback, self);
   g_object_set_data(G_OBJECT(item), "form-id", GINT_TO_POINTER(form_id));
   item = ctx_gtk_menu_item_new_with_markup(_("Delete shape"), menu, _menu_delete_callback, self);
   g_object_set_data(G_OBJECT(item), "form-id", GINT_TO_POINTER(form_id));
@@ -552,9 +597,11 @@ static gboolean _list_query_tooltip(GtkWidget *view, gint x, gint y, gboolean ke
     gtk_tooltip_set_text(tooltip, _("Delete this shape"));
   else if(column == g->eye_column)
     gtk_tooltip_set_text(tooltip, _("Show or hide this shape and its effect"));
+  else if(column == g->inverse_column)
+    gtk_tooltip_set_text(tooltip, _("Invert this shape: its effect applies everywhere but inside it"));
   else
     gtk_tooltip_set_text(tooltip, _("Click a shape to select it and edit what it does.\n"
-                                    "Right-click to duplicate or delete it."));
+                                    "Right-click to invert, duplicate or delete it."));
   return TRUE;
 }
 
@@ -563,17 +610,26 @@ static void _list_style_updated(GtkWidget *widget __attribute__((unused)), dt_io
   // the icons take the text color of the new style
   dt_negadoctor_dodge_gui_t *g = dt_negadoctor_dodge_gui(self);
   if(IS_NULL_PTR(g) || IS_NULL_PTR(self->dev) || IS_NULL_PTR(self->blend_params)) return;
-  _eye_icons_drop(g);
+  _list_icons_drop(g);
   _list_refresh(self);
 }
 
 static void _page_switched(GtkNotebook *notebook __attribute__((unused)), GtkWidget *page,
                            guint page_num __attribute__((unused)), dt_iop_module_t *self)
 {
-  // the shapes show on the image while this tab does; the instance that registers the shortcuts
+  // the shapes show on the image while the section does; the instance that registers the shortcuts
   // at startup has no develop
   if(IS_NULL_PTR(self->dev) || self->dev->gui_module != self || IS_NULL_PTR(self->dev->form_gui)) return;
-  _shapes_show(self, page == dt_negadoctor_dodge_gui(self)->page);
+  // the notebook still says it shows the page it leaves
+  const dt_negadoctor_dodge_gui_t *const g = dt_negadoctor_dodge_gui(self);
+  _shapes_show(self, page == g->page && _section_unfolded(g));
+}
+
+static void _section_toggled(GtkToggleButton *toggle __attribute__((unused)), dt_iop_module_t *self)
+{
+  // without the focus, gui_focus() shows the shapes when the module takes it
+  if(IS_NULL_PTR(self->dev) || self->dev->gui_module != self || IS_NULL_PTR(self->dev->form_gui)) return;
+  _shapes_show(self, _section_shown(dt_negadoctor_dodge_gui(self)));
 }
 
 static GtkWidget *_filter_slider(dt_iop_module_t *self, const int c, const char *label)
@@ -598,6 +654,18 @@ dt_negadoctor_dodge_gui_t *dt_negadoctor_dodge_gui_init(dt_iop_module_t *self)
   dt_negadoctor_dodge_gui_t *g = (dt_negadoctor_dodge_gui_t *)g_malloc0(sizeof(dt_negadoctor_dodge_gui_t));
   g->page = self->gui->widget;
   g_signal_connect(G_OBJECT(gtk_widget_get_parent(g->page)), "switch-page", G_CALLBACK(_page_switched), self);
+  dt_gui_new_collapsible_section(&g->section, "plugins/darkroom/negadoctor/expand_dodge", _("dodge and burn"),
+                                 GTK_BOX(g->page), GTK_PACK_START);
+  g_signal_connect(G_OBJECT(g->section.toggle), "toggled", G_CALLBACK(_section_toggled), self);
+  GtkNotebook *notebook = dt_ui_notebook_new();
+  gtk_widget_set_margin_top(GTK_WIDGET(notebook), DT_GUI_BOX_SPACING);
+  gtk_box_pack_start(g->section.container, GTK_WIDGET(notebook), FALSE, FALSE, 0);
+  GtkBox *const masking = GTK_BOX(dt_ui_notebook_page(notebook, N_("masking"),
+                                                      _("Draw the shapes and set what each one does")));
+  GtkBox *const contours_page
+      = GTK_BOX(dt_ui_notebook_page(notebook, N_("Contours"), _("Refine the edges of all the shapes")));
+  // the widgets made from params go into the page with the others
+  self->gui->widget = GTK_WIDGET(masking);
 
   // the shapes, and the button that shows them on the image
   GtkWidget *shapes_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, DT_GUI_BOX_SPACING);
@@ -624,7 +692,7 @@ dt_negadoctor_dodge_gui_t *dt_negadoctor_dodge_gui_init(dt_iop_module_t *self)
   gtk_box_pack_start(GTK_BOX(shapes_row), dt_masks_shape_buttons_create(&shape_buttons_config), FALSE, FALSE, 0);
   gtk_widget_set_tooltip_text(shapes_row, _("Set the strength, then choose a shape and draw it on the image.\n"
                                             "The shapes drawn take the settings below."));
-  gtk_box_pack_start(GTK_BOX(g->page), shapes_row, FALSE, FALSE, 0);
+  gtk_box_pack_start(masking, shapes_row, FALSE, FALSE, 0);
 
   g->ev = dt_bauhaus_slider_from_params(self, "dodge.ev");
   dt_bauhaus_slider_set_soft_range(g->ev, -2.0f, 2.0f);
@@ -648,7 +716,7 @@ dt_negadoctor_dodge_gui_t *dt_negadoctor_dodge_gui_init(dt_iop_module_t *self)
                                                 "enlarger's color head does, or the color it shows and its\n"
                                                 "density. Both set the same filter."));
   g_signal_connect(G_OBJECT(g->filter_mode), "value-changed", G_CALLBACK(_filter_mode_callback), self);
-  gtk_box_pack_start(GTK_BOX(g->page), g->filter_mode, FALSE, FALSE, 0);
+  gtk_box_pack_start(masking, g->filter_mode, FALSE, FALSE, 0);
 
   g->filter[2] = _filter_slider(self, 2, N_("yellow"));
   g->filter[1] = _filter_slider(self, 1, N_("magenta"));
@@ -666,7 +734,7 @@ dt_negadoctor_dodge_gui_t *dt_negadoctor_dodge_gui_init(dt_iop_module_t *self)
   }
   gtk_widget_set_tooltip_text(g->hue, _("The color the filter shows"));
   g_signal_connect(G_OBJECT(g->hue), "value-changed", G_CALLBACK(_hue_callback), self);
-  gtk_box_pack_start(GTK_BOX(g->page), g->hue, FALSE, FALSE, 0);
+  gtk_box_pack_start(masking, g->hue, FALSE, FALSE, 0);
 
   g->density = dt_bauhaus_slider_new_with_range(dt_bauhaus_get_global(), DT_GUI_MODULE(self), 0.0f, 1.5f, 0.0f,
                                                 0.0f, 2);
@@ -678,7 +746,7 @@ dt_negadoctor_dodge_gui_t *dt_negadoctor_dodge_gui_init(dt_iop_module_t *self)
   gtk_widget_set_tooltip_text(g->density, _("The filter's density, in CC, on the layers its color holds back.\n"
                                             "A neutral density the yellow, magenta and cyan share is kept."));
   g_signal_connect(G_OBJECT(g->density), "value-changed", G_CALLBACK(_hue_callback), self);
-  gtk_box_pack_start(GTK_BOX(g->page), g->density, FALSE, FALSE, 0);
+  gtk_box_pack_start(masking, g->density, FALSE, FALSE, 0);
 
   // the grade, as a multigrade filter under the enlarger gives it
   g->own_grade = dt_bauhaus_toggle_from_params(self, "dodge.own_grade");
@@ -691,19 +759,25 @@ dt_negadoctor_dodge_gui_t *dt_negadoctor_dodge_gui_init(dt_iop_module_t *self)
   dt_bauhaus_slider_set_soft_range(g->grade, 1.0f, 10.0f);
   g_object_set_data(G_OBJECT(g->grade), "dt-masks-tool-setting", GINT_TO_POINTER(TRUE));
 
-  // the shapes: an eye to hide them, their name, what they do, and a trash to delete them
-  gtk_box_pack_start(GTK_BOX(g->page), dt_ui_section_label_new(_("shapes")), FALSE, FALSE, 0);
-  g->store = gtk_list_store_new(DODGE_COL_COUNT, G_TYPE_INT, GDK_TYPE_PIXBUF, G_TYPE_STRING, G_TYPE_STRING);
+  // the shapes: an eye to hide them, a sign to invert them, their name, what they do, and a trash to delete them
+  gtk_box_pack_start(masking, dt_ui_section_label_new(_("shapes")), FALSE, FALSE, 0);
+  g->store = gtk_list_store_new(DODGE_COL_COUNT, G_TYPE_INT, GDK_TYPE_PIXBUF, GDK_TYPE_PIXBUF, G_TYPE_STRING,
+                                G_TYPE_STRING);
   g->list = gtk_tree_view_new_with_model(GTK_TREE_MODEL(g->store));
   g_object_unref(g->store);
   gtk_tree_view_set_headers_visible(GTK_TREE_VIEW(g->list), FALSE);
   g_signal_connect(G_OBJECT(g->list), "style-updated", G_CALLBACK(_list_style_updated), self);
 
-  g->eye_column = gtk_tree_view_column_new_with_attributes(NULL, gtk_cell_renderer_pixbuf_new(), "pixbuf",
-                                                           DODGE_COL_EYE, NULL);
-  gtk_tree_view_column_set_sizing(g->eye_column, GTK_TREE_VIEW_COLUMN_FIXED);
-  gtk_tree_view_column_set_fixed_width(g->eye_column, DT_PIXEL_APPLY_DPI(24));
-  gtk_tree_view_append_column(GTK_TREE_VIEW(g->list), g->eye_column);
+  GtkTreeViewColumn **const icon_columns[] = { &g->eye_column, &g->inverse_column };
+  for(int k = 0; k < 2; k++)
+  {
+    GtkTreeViewColumn *column = gtk_tree_view_column_new_with_attributes(NULL, gtk_cell_renderer_pixbuf_new(),
+                                                                         "pixbuf", DODGE_COL_EYE + k, NULL);
+    gtk_tree_view_column_set_sizing(column, GTK_TREE_VIEW_COLUMN_FIXED);
+    gtk_tree_view_column_set_fixed_width(column, DT_PIXEL_APPLY_DPI(24));
+    gtk_tree_view_append_column(GTK_TREE_VIEW(g->list), column);
+    *icon_columns[k] = column;
+  }
 
   GtkTreeViewColumn *name_column
       = gtk_tree_view_column_new_with_attributes(NULL, gtk_cell_renderer_text_new(), "text", DODGE_COL_NAME, NULL);
@@ -729,10 +803,22 @@ dt_negadoctor_dodge_gui_t *dt_negadoctor_dodge_gui_init(dt_iop_module_t *self)
   g_signal_connect(G_OBJECT(g->list), "button-press-event", G_CALLBACK(_list_button_pressed), self);
   gtk_widget_set_has_tooltip(g->list, TRUE);
   g_signal_connect(G_OBJECT(g->list), "query-tooltip", G_CALLBACK(_list_query_tooltip), self);
-  gtk_box_pack_start(GTK_BOX(g->page),
+  gtk_box_pack_start(masking,
                      dt_ui_scroll_wrap(g->list, 120, "plugins/darkroom/negadoctor/dodge/list_height",
                                        DT_UI_RESIZE_DYNAMIC),
                      TRUE, TRUE, 0);
+
+  // the contours, of all the shapes: the print the map is part of cannot guide them
+  static const dt_develop_name_value_t guides[] = { { N_("input before blur"), DEVELOP_MASK_GUIDE_IN_BEFORE_BLUR },
+                                                    { N_("input after blur"), DEVELOP_MASK_GUIDE_IN_AFTER_BLUR },
+                                                    { "", 0 } };
+  dt_iop_gui_contours_init(self, guides, contours_page, &g->contours);
+  gtk_widget_set_tooltip_text(g->contours.feathering_guide, _("The feathering follows the edges of the scan,\n"
+                                                              "before or after the masks are blurred."));
+  GtkWidget *const contours[] = { g->contours.blur_radius, g->contours.feathering_guide, g->contours.feathering_radius,
+                                  g->contours.brightness, g->contours.contrast };
+  for(size_t k = 0; k < G_N_ELEMENTS(contours); k++)
+    g_object_set_data(G_OBJECT(contours[k]), "dt-masks-tool-setting", GINT_TO_POINTER(TRUE));
   return g;
 }
 
@@ -740,18 +826,20 @@ void dt_negadoctor_dodge_gui_cleanup(dt_negadoctor_dodge_gui_t *g)
 {
   // the widgets go with the module's
   if(IS_NULL_PTR(g)) return;
-  _eye_icons_drop(g);
+  _list_icons_drop(g);
   dt_free(g);
 }
 
 void dt_negadoctor_dodge_gui_update(dt_iop_module_t *self)
 {
   dt_negadoctor_dodge_gui_t *g = dt_negadoctor_dodge_gui(self);
+  dt_gui_update_collapsible_section(&g->section);
   _resync(self);
   _select(self, g->selected);
   _list_refresh(self);
 
   dt_gui_freeze_begin();
+  dt_iop_gui_contours_update(&g->contours, self->blend_params);
   gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(g->edit), self->dev->gui_module == self
                                                                && !IS_NULL_PTR(self->dev->form_gui)
                                                                && self->dev->form_gui->edit_mode != DT_MASKS_EDIT_OFF);
@@ -790,7 +878,7 @@ void dt_negadoctor_dodge_gui_focus(dt_iop_module_t *self, const gboolean in)
 {
   dt_negadoctor_dodge_gui_t *g = dt_negadoctor_dodge_gui(self);
   if(IS_NULL_PTR(g) || IS_NULL_PTR(self->dev->form_gui)) return;
-  if(in && _page_shown(g))
+  if(in && _section_shown(g))
     _shapes_show(self, TRUE);
   else if(!in)
   {
@@ -829,7 +917,9 @@ int populate_masks_context_menu(struct dt_iop_module_t *self, GtkWidget *menu, c
                                 const float pzx __attribute__((unused)), const float pzy __attribute__((unused)))
 {
   if(dt_negadoctor_dodge_shape_index(dt_negadoctor_dodge_params(self), formid) < 0) return FALSE;
-  GtkWidget *item = ctx_gtk_menu_item_new_with_markup(_("Duplicate shape"), menu, _menu_duplicate_callback, self);
+  GtkWidget *item = ctx_gtk_menu_item_new_with_markup(_("Invert shape"), menu, _menu_invert_callback, self);
+  g_object_set_data(G_OBJECT(item), "form-id", GINT_TO_POINTER(formid));
+  item = ctx_gtk_menu_item_new_with_markup(_("Duplicate shape"), menu, _menu_duplicate_callback, self);
   g_object_set_data(G_OBJECT(item), "form-id", GINT_TO_POINTER(formid));
   return TRUE;
 }

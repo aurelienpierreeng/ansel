@@ -36,6 +36,7 @@
 #include "common/logging.h"
 #include "common/module_versioning.h"
 #include "common/opencl.h"
+#include "develop/blend.h"
 #include "develop/develop.h"
 #include "develop/imageop.h"
 #include "develop/imageop_math.h"
@@ -131,9 +132,8 @@ const char **description(struct dt_iop_module_t *self)
 
 int flags()
 {
-  // dodge and burn draws its shapes in the module's own mask group, which blending holds
-  return IOP_FLAGS_INCLUDE_IN_STYLES | IOP_FLAGS_ALLOW_TILING | IOP_FLAGS_ONE_INSTANCE | IOP_FLAGS_SUPPORTS_BLENDING
-         | IOP_FLAGS_NO_MASKS | IOP_FLAGS_INTERNAL_MASKS;
+  // dodge and burn draws its shapes in the module's own mask group, without blending
+  return IOP_FLAGS_INCLUDE_IN_STYLES | IOP_FLAGS_ALLOW_TILING | IOP_FLAGS_ONE_INSTANCE | IOP_FLAGS_INTERNAL_MASKS;
 }
 
 
@@ -729,7 +729,7 @@ int process(struct dt_iop_module_t *const self, const dt_dev_pixelpipe_t *const 
     hard = dt_pixelpipe_cache_alloc_align_float(4 * npixels, pipe);
     if(IS_NULL_PTR(hard)) return 1;
   }
-  const int dodged = dt_negadoctor_dodge_map(self, pipe, piece, &d->dodge, d->multigrade, d->grade, roi_out, out, hard);
+  const int dodged = dt_negadoctor_dodge_map(self, pipe, piece, in, &d->dodge, d->multigrade, d->grade, out, hard);
   if(dodged < 0)
   {
     dt_pixelpipe_cache_free_align(hard);
@@ -888,13 +888,21 @@ int process_cl(struct dt_iop_module_t *const self, const dt_dev_pixelpipe_t *con
     const size_t npixels = (size_t)width * height;
     float *map = dt_pixelpipe_cache_alloc_align_float(4 * npixels, pipe);
     float *hard = d->dodge_split ? dt_pixelpipe_cache_alloc_align_float(4 * npixels, pipe) : NULL;
-    if(IS_NULL_PTR(map) || (d->dodge_split && IS_NULL_PTR(hard)))
+    // the scan, read back for the feathering of the contours, which it guides
+    const gboolean guided = ((const dt_develop_blend_params_t *)piece->blendop_data)->feathering_radius > 0.0f;
+    float *guide = guided ? dt_pixelpipe_cache_alloc_align_float(4 * npixels, pipe) : NULL;
+    if(IS_NULL_PTR(map) || (d->dodge_split && IS_NULL_PTR(hard)) || (guided && IS_NULL_PTR(guide))
+       || (guided
+           && dt_opencl_copy_device_to_host(devid, guide, dev_in, width, height, 4 * sizeof(float))
+                  != CL_SUCCESS))
     {
       dt_pixelpipe_cache_free_align(map);
       dt_pixelpipe_cache_free_align(hard);
+      dt_pixelpipe_cache_free_align(guide);
       goto error;
     }
-    dodged = dt_negadoctor_dodge_map(self, pipe, piece, &d->dodge, d->multigrade, d->grade, roi_in, map, hard);
+    dodged = dt_negadoctor_dodge_map(self, pipe, piece, guide, &d->dodge, d->multigrade, d->grade, map, hard);
+    dt_pixelpipe_cache_free_align(guide);
     if(dodged > 0) dev_dodge = dt_opencl_copy_host_to_device(devid, map, width, height, 4 * sizeof(float));
     if(dodged > 0 && !IS_NULL_PTR(hard))
     {
@@ -980,16 +988,19 @@ void tiling_callback(struct dt_iop_module_t *self __attribute__((unused)), const
 {
   // the input and the output, the map of dodge and burn written in the output, and a shape's mask, a quarter of
   // a buffer; on the GPU the map on the host while it is uploaded, then on the device. Split-grade adds the hard
-  // emulsion's map, on the host and on the device.
+  // emulsion's map, on the host and on the device. The contours add a copy of the mask, and reach beyond a tile:
+  // the guided filter averages twice over a window of twice the feathering radius, the blur reaches 4 sigma.
   const dt_iop_negadoctor_data_t *const d = (const dt_iop_negadoctor_data_t *)piece->data;
   const gboolean dodged = dt_negadoctor_dodge_has_shapes(pipe, piece);
   const float split = (dodged && d->dodge_split) ? 1.0f : 0.0f;
-  tiling->factor = (dodged ? 2.25f : 2.0f) + split;
+  const dt_develop_blend_params_t *const bp = (const dt_develop_blend_params_t *)piece->blendop_data;
+  const float reach = dodged ? 4.0f * (bp->feathering_radius + bp->blur_radius) * piece->roi_out.scale : 0.0f;
+  tiling->factor = (dodged ? 2.25f : 2.0f) + split + ((reach > 0.0f) ? 0.25f : 0.0f);
   tiling->factor_cl = (dodged ? 3.0f : 2.0f) + split;
   tiling->maxbuf = 1.0f;
   tiling->maxbuf_cl = 1.0f;
   tiling->overhead = 0;
-  tiling->overlap = 0;
+  tiling->overlap = ceilf(reach);
   tiling->xalign = 1;
   tiling->yalign = 1;
 }

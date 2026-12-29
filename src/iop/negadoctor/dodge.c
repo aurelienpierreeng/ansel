@@ -25,6 +25,7 @@
 #include "iop/negadoctor/dodge.h"
 
 #include "caches/pixelpipe_cache_alloc.h"
+#include "common/imagebuf.h"
 #include "develop/blend.h"
 #include "develop/masks.h"
 #include "develop/masks_group.h"
@@ -128,17 +129,14 @@ gboolean dt_negadoctor_dodge_has_shapes(const dt_dev_pixelpipe_t *pipe, const dt
 // going through the shape's grade, which gives each emulsion its ratio of it. Light held back is held back while
 // the light of that grade is given, and of an emulsion it takes no more than that light gave it.
 static void _map_add(float *const restrict map, const float *const restrict mask, const size_t npixels,
-                     const float factor[3], const float ratio, const float opacity, const gboolean inverse)
+                     const float factor[3], const float ratio, const float opacity)
 {
   float gain[3];
   for(int c = 0; c < 3; c++)
     gain[c] = opacity * (factor[c] - 1.0f) * ((factor[c] < 1.0f) ? fminf(ratio, 1.0f) : ratio);
   __OMP_PARALLEL_FOR_SIMD__(aligned(map, mask : 64) if(npixels > 10000))
   for(size_t k = 0; k < npixels; k++)
-  {
-    const float m = inverse ? 1.0f - mask[k] : mask[k];
-    for(int c = 0; c < 3; c++) map[4 * k + c] += m * gain[c];
-  }
+    for(int c = 0; c < 3; c++) map[4 * k + c] += mask[k] * gain[c];
 }
 
 // log10 of the factor on the light, never below the floor
@@ -153,10 +151,12 @@ static void _map_log(float *const restrict map, const size_t npixels)
 }
 
 int dt_negadoctor_dodge_map(dt_iop_module_t *self, const dt_dev_pixelpipe_t *pipe,
-                            const dt_dev_pixelpipe_iop_t *piece, const dt_iop_negadoctor_dodge_params_t *dodge,
-                            const dt_negadoctor_multigrade_t multigrade, const float grade, const dt_iop_roi_t *roi,
-                            float *const map, float *const map_hard)
+                            const dt_dev_pixelpipe_iop_t *piece, const float *const input,
+                            const dt_iop_negadoctor_dodge_params_t *dodge,
+                            const dt_negadoctor_multigrade_t multigrade, const float grade, float *const map,
+                            float *const map_hard)
 {
+  const dt_iop_roi_t *const roi = &piece->roi_out;
   // The group id is the piece's and the shapes the run's: never the GUI's blend params and dev->forms
   const dt_develop_blend_params_t *const bp = (const dt_develop_blend_params_t *)piece->blendop_data;
   if(IS_NULL_PTR(bp)) return 0;
@@ -173,7 +173,11 @@ int dt_negadoctor_dodge_map(dt_iop_module_t *self, const dt_dev_pixelpipe_t *pip
     // a shape hidden from the list does nothing either
     if(members[i].state & DT_MASKS_STATE_HIDDEN) continue;
     dt_masks_form_t *form = dt_masks_get_from_id_in_pipe(pipe, members[i].formid);
-    if(IS_NULL_PTR(form) || !dt_masks_form_is_in_roi(self, pipe, piece, form, roi, roi)) continue;
+    if(IS_NULL_PTR(form)) continue;
+    // an inverted shape gives its light all around it: out of the ROI, to all of it
+    const gboolean inverse = (members[i].state & DT_MASKS_STATE_INVERSE) != 0;
+    const gboolean in_roi = dt_masks_form_is_in_roi(self, pipe, piece, form, roi, roi);
+    if(!in_roi && !inverse) continue;
 
     const dt_iop_negadoctor_dodge_shape_t shape = dt_negadoctor_dodge_shape_settings(dodge, members[i].formid);
     float factor[3];
@@ -190,20 +194,22 @@ int dt_negadoctor_dodge_map(dt_iop_module_t *self, const dt_dev_pixelpipe_t *pip
     }
 
     memset(mask, 0, npixels * sizeof(float));
-    const dt_masks_raster_result_t rendered = dt_masks_group_render_roi(self, pipe, piece, form, roi, mask);
-    if(rendered == DT_MASKS_RASTER_ERROR)
+    const dt_masks_raster_result_t rendered
+        = in_roi ? dt_masks_group_render_roi(self, pipe, piece, form, roi, mask) : DT_MASKS_RASTER_EMPTY;
+    if(rendered == DT_MASKS_RASTER_EMPTY && !inverse) continue;
+    if(inverse) dt_iop_image_invert(mask, 1.0f, roi->width, roi->height, 1);
+    // the contours refine what the shape lights, as blending refines a mask; an even mask has none. The print this
+    // map is part of is not made yet: the scan is the guide, whichever they ask for.
+    if(rendered == DT_MASKS_RASTER_ERROR
+       || (rendered == DT_MASKS_RASTER_OK && dt_develop_blend_refine_mask(bp, piece, input, input, 1.0f, mask) != 0))
     {
       dt_pixelpipe_cache_free_align(mask);
       return -1;
     }
-    if(rendered == DT_MASKS_RASTER_OK)
-    {
-      const gboolean inverse = (members[i].state & DT_MASKS_STATE_INVERSE) != 0;
-      float ratio[2] = { 1.0f, 1.0f };
-      if(!IS_NULL_PTR(map_hard)) _shape_emulsions(&shape, multigrade, grade, ratio);
-      _map_add(map, mask, npixels, factor, ratio[0], members[i].opacity, inverse);
-      if(!IS_NULL_PTR(map_hard)) _map_add(map_hard, mask, npixels, factor, ratio[1], members[i].opacity, inverse);
-    }
+    float ratio[2] = { 1.0f, 1.0f };
+    if(!IS_NULL_PTR(map_hard)) _shape_emulsions(&shape, multigrade, grade, ratio);
+    _map_add(map, mask, npixels, factor, ratio[0], members[i].opacity);
+    if(!IS_NULL_PTR(map_hard)) _map_add(map_hard, mask, npixels, factor, ratio[1], members[i].opacity);
   }
 
   if(IS_NULL_PTR(mask)) return 0;

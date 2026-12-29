@@ -132,7 +132,7 @@ typedef struct dt_iop_negadoctor_gui_data_t
   GtkWidget *saturation;
   GtkWidget *soft_clip;
 
-  // page dodge and burn
+  // the dodge and burn, a section of the corrections page
   dt_negadoctor_dodge_gui_t *dodge;
 
   // what each of the two neutrals picked last, until the other is picked too
@@ -145,7 +145,7 @@ typedef struct dt_iop_negadoctor_gui_data_t
   gboolean paper_mode;
 } dt_iop_negadoctor_gui_data_t;
 
-// The dodge and burn tab's access to the module's GUI and params (iop/negadoctor/dodge.h)
+// The dodge and burn section's access to the module's GUI and params (iop/negadoctor/dodge.h)
 dt_negadoctor_dodge_gui_t *dt_negadoctor_dodge_gui(const dt_iop_module_t *self)
 {
   const dt_iop_negadoctor_gui_data_t *const g = (const dt_iop_negadoctor_gui_data_t *)dt_iop_gui_data(self);
@@ -1793,6 +1793,9 @@ void gui_init(dt_iop_module_t *self)
                                              "the highlights illuminant white balance will help\n"
                                              "recovering the global white balance in difficult cases."));
 
+  // the dodge and burn, set frame by frame as the sections above, on parts of it
+  g->dodge = dt_negadoctor_dodge_gui_init(self);
+
   // Page PRINT PROPERTIES
   GtkWidget *const page3 = dt_ui_notebook_page(g->notebook, N_("print properties"), NULL);
   self->gui->widget = page3;
@@ -1947,10 +1950,6 @@ void gui_init(dt_iop_module_t *self)
                                               "to avoid clipping while pushing the exposure for mid-tones.\n"
                                               "This somewhat reproduces the behaviour of matte paper."));
 
-  // Page DODGE AND BURN
-  self->gui->widget = dt_ui_notebook_page(g->notebook, N_("dodge and burn"), NULL);
-  g->dodge = dt_negadoctor_dodge_gui_init(self);
-
   // start building top level widget
   self->gui->widget = gtk_box_new(GTK_ORIENTATION_VERTICAL, DT_GUI_BOX_SPACING);
 
@@ -1970,7 +1969,9 @@ void gui_init(dt_iop_module_t *self)
   // the tabs stand apart from the film stock and the version, which apply to all of them
   gtk_widget_set_margin_top(GTK_WIDGET(g->notebook), DT_GUI_BOX_SPACING);
   gtk_box_pack_start(GTK_BOX(self->gui->widget), GTK_WIDGET(g->notebook), FALSE, FALSE, 0);
-  const int active_page = dt_conf_get_int("plugins/darkroom/negadoctor/gui_page");
+  // the page saved may be beyond the last one
+  const int active_page = MIN(dt_conf_get_int("plugins/darkroom/negadoctor/gui_page"),
+                              gtk_notebook_get_n_pages(g->notebook) - 1);
   gtk_widget_show(gtk_notebook_get_nth_page(g->notebook, active_page));
   gtk_notebook_set_current_page(g->notebook, active_page);
 

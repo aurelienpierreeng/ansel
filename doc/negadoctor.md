@@ -1334,9 +1334,12 @@ under the slide and takes the prints with a film over it, the reds and oranges f
 
 *On top of `51185caa90`, 2026-12-06.*
 
-The fourth tab, *dodge and burn*, does what a hand or a card does under the enlarger: it changes the light a
-part of the print gets, and nothing else. `src/iop/negadoctor/dodge.c` computes its map and names no toolkit
-type; `dodge_gui.c` holds the tab (2026-12-20); `negadoctor.c` only reads the map.
+The *dodge and burn* section of the corrections page does what a hand or a card does under the enlarger: it
+changes the light a part of the print gets, and nothing else. `src/iop/negadoctor/dodge.c` computes its map and
+names no toolkit type; `dodge_gui.c` holds the section (2026-12-20); `negadoctor.c` only reads the map. Its shapes
+show on the image while the section is unfolded on the page shown. A picker that is on hides them and takes the
+clicks; choosing a shape to draw, selecting one in the list or pressing the edit button turns the picker off
+(2026-12-26).
 
 **The model.** Each shape multiplies the light of its area by `k_c = 2^EV · 10^-filter_c`: a positive strength
 burns, a negative one dodges. The slider runs from −3 to +3 EV, its soft range from −2 to +2, and a new shape takes
@@ -1362,11 +1365,31 @@ corrected density reads through `wb_high[c] / D_max` (`/ 2.046` in v2), a differ
 its pickers read the shifted scan.
 
 **The shapes.** They are drawn in the module's own mask group (`blend_params->mask_id`, as retouch does):
-`IOP_FLAGS_SUPPORTS_BLENDING | IOP_FLAGS_NO_MASKS | IOP_FLAGS_INTERNAL_MASKS`, which also shows the blending
-modes and opacity under the module. A shape is `DT_MASKS_NON_CLONE`, so no other module's mask shows it. Its
+`IOP_FLAGS_INTERNAL_MASKS`, without `IOP_FLAGS_SUPPORTS_BLENDING`. The module does not blend: the group and the
+contours are the shapes', and blending would read them for its own mask. What a blending module's group gets, one
+with internal masks gets too: its shapes enter the hash, follow a copy of the module, and leave it when deleted;
+`dt_masks_set_edit_mode()` shows them without a blending panel. An edit whose stored blend params switch blending
+on renders without it (2026-12-26). A shape is `DT_MASKS_NON_CLONE`, so no other module's mask shows it. Its
 member's opacity and inversion apply; the group's union, intersection and difference do not, each shape
 adding its own light. What each does lives in `p->dodge.shapes[]`, 64 slots in the group's order, matched by
 form id.
+
+**An inverted shape** acts everywhere but in its area: `DT_MASKS_STATE_INVERSE` on the shape's member of the group,
+toggled from the list or the menu of a shape as the eye toggles the hidden state. Its mask is `1 − mask`, before the
+contours refine it. It lights the parts of the image its area does not reach, so a shape out of the ROI is skipped only
+when it is not inverted: a view zoomed in elsewhere shows what the whole image does (2026-12-26).
+
+**The contours** refine the mask of every shape, one set of settings for all of them: blur, feathering along the
+edges of a guide, and a tone curve. They are `blend_params`' own (`blur_radius`, `feathering_radius`,
+`feathering_guide`, `brightness`, `contrast`), which every module stores whether it blends or not, so the module's
+params do not grow and an edit made before keeps everything. `dt_develop_blend_refine_mask()` does it for blending on
+the CPU and for the map, and `dt_iop_gui_contours_init()` builds the sliders of both panels. Two consequences
+(2026-12-26):
+
+- the guide is always the scan, `ivoid`: the output is the print the map is computed for, so the panel offers the
+  input only;
+- each shape's mask is refined on its own, since each carries its own factor: the cost is per shape. The opacity of a
+  member applies after, so that the tone curve bends the mask whatever the opacity.
 
 **A hidden shape.** The eye in the list toggles `DT_MASKS_STATE_HIDDEN` on the shape's member of the group,
 with `dt_masks_group_set_member_operation()`; it is the forms' state, so history and undo carry it with
@@ -1438,8 +1461,10 @@ shapes (another tab, the edit button, a row of the list, the focus lost) first e
 and leaves its button pressed.
 
 **The map on the GPU.** The masks are rasterised on the CPU; `process_cl()` draws the map in a host buffer
-and uploads it, and the kernel reads it only when `dodged` is set. `tiling_callback()` counts the map and
-one mask only when the group has shapes.
+and uploads it, and the kernel reads it only when `dodged` is set. A feathering radius reads the scan back from the
+device to guide it. `tiling_callback()` counts the map and one mask only when the group has shapes, and an overlap of
+`4 · (feathering radius + blur radius)` at the ROI's scale: the guided filter averages twice over a window of twice
+its radius, and the blur reaches 4 sigma.
 
 **Stored params.** `dodge` is appended to version 3, which had not shipped: a version 3 blob without it is
 read by `legacy_params()` as one from before the paper, as the other two intermediate sizes are, and loses
