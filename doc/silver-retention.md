@@ -72,8 +72,9 @@ Per pixel, in linear RGB, with `white = 0.1845 × 2^white_ev`:
    dyes are, in each layer, and it is neutral: the three layers' silver add up into one density
    that acts on all channels alike. The layers weigh the same, which nothing measured confirms.
 4. **Edge effect (optional).** `s' = max(s + edge × (s − blur(s)), 0)`: the adjacency effect of
-   the redeveloper, which exhausts next to dense areas and stays fresh next to thin ones. Only the
-   silver gets it, because only the silver goes through that bath.
+   the development, whose developer exhausts next to dense areas and stays fresh next to thin ones.
+   `edge` goes up to 200 % and the slider's course stops at 100 %; higher values are typed. Only the
+   silver gets it, see [below](#how-far-the-edge-effect-reaches-on-film) for what that leaves out.
 5. **Application.** `out_c = L_c × 2^(p × (s' − h)) × (Y + chroma × (x_f − Y))_c`, where `p` is −1
    on the interpositive (the silver darkens the print) and +1 on the negative (a denser negative
    prints lighter), `Y` is the working profile's luminance and
@@ -104,7 +105,7 @@ interpositive's D-max, against the negative's base and no shoulder in view).
 ### What is physics and what is a look
 
 - **Physics, as far as the model goes:** the neutral gain, its growth with density, the
-  interpositive's saturation, the edge effect on the silver only, and the flash as light added to
+  interpositive's saturation, the edge effect up to about 30 %, and the flash as light added to
   the exposure. The flash's purity is a design choice of this version: the panel offers a hue and a
   strength, and how far the tint reaches up the tones follows from the strength alone (at 10 % of
   grey, the flash is 9 % of the light at middle grey and 62 % at −4 EV).
@@ -127,6 +128,51 @@ interpositive's D-max, against the negative's base and no shoulder in view).
   the negative: held at white, its denser highlights push every tone under white down, the
   shadows by 2.49 EV at the defaults against 1.49 EV held at grey (table below), and a lab times
   a negative on grey or skin. The negative presets therefore set `hold` to 100 %.
+
+### How far the edge effect reaches on film
+
+*Established 2026-12-29, on top of `425ad2d026`.*
+
+Developing a dense area exhausts the developer and releases inhibitors, bromide and iodide, which
+diffuse sideways in the gelatin and slow the development next to it, while fresh developer diffuses
+the other way. `radius` is the reach of that diffusion and `edge` its strength.
+
+**Measured on film.** [US patent 4857448](https://patents.google.com/patent/US4857448A/en) tabulates
+the MTF of four colour negative coatings developed in C-41, at 2.5, 5, 10 and 20 cycles/mm, over 14
+rows of mean density in all; most values are above 100 %. The module's own formula was fitted to it
+by least squares, `MTF(f) = exp(−(f / f0)²) × (1 + A × (1 − exp(−2π²σ²f²)))`, where the first factor
+stands for the light spread of the film, `A` for `edge` and `σ` for `radius`:
+
+- **Reach:** one σ for the 14 rows gives 68 µm, with an rms error of 0.024; σ from 54 to 90 µm stays
+  within 25 % of the smallest squared error.
+- **Strength:** fitted row by row, `A` is between 0.05 and 0.30 in 13 rows of 14, and 0.02 in the
+  last. An `edge` above about 30 % is therefore a look.
+
+**In pixels**, the reach depends on the film the image stands for: `radius = 68 µm × image width in
+pixels / film width in µm`. In a 24 Mpx image:
+
+| Film | Frame | `radius` |
+|---|---|---|
+| Super 35 | 24.9 mm wide, 6000 px | 16 px |
+| 135 | 24×36 mm | 11 px |
+| 120 | 6×4.5 | 7 px |
+| 120 | 6×6 | 6 px |
+| 120 | 6×7 and 6×9 | 5 px |
+
+The default, 11 px, is the reach on 24×36 in a 24 Mpx image, in the module and in its presets.
+
+**What it leaves out.** The coatings measured hold DIR couplers, which release inhibitors on purpose
+to sharpen edges, and they were bleached: nothing measured here is the edge effect of retained
+silver. ENR develops its silver in a bath of its own, so an effect on the silver alone fits it. When
+a bleach is skipped, the silver comes from the same development as the dyes, and the effect should
+reach both; the module still gives it to the silver alone. That last point is inferred, not sourced.
+
+**Stronger than film.** On a 24 Mpx photograph, with the interpositive at `silver` 50 % and `hold`
+100 %, `edge` 200 % at 8 px adds 1.2 times the edge contrast of 100 % at 16 px (1.1 times for the
+negative at 100 %), on halos 12 px wide instead of 19 px. Those widths are where the halo exceeds
+0.1 EV, on one side of a simulated 2 EV edge blurred by 1 px. At `edge` 200 %, 8 and 16 px, on both
+stages, CPU against OpenCL (GeForce GTX 1050 Ti) differs by at most 20 to 41 levels of 65535 on the
+16-bit export at 1200 px, against 10 with the module off.
 
 ### What the defaults do
 
@@ -271,7 +317,7 @@ and no shoulder in the fit.
 6. **Edge effect.** Film a sharp edge (knife edge or bar target), trace it with a microdensitometer
    or a high-resolution scan of both strips, and read the overshoot of the retained one: its width,
    in pixels of the image the module will process, is `radius`; its height over the silver step is
-   `edge`.
+   `edge`. Compare with the reach and strength of [colour negatives](#how-far-the-edge-effect-reaches-on-film).
 
 Scanned negatives need nothing special: `negadoctor` inverts them early in the pipe, so the module
 sees scene-referred RGB like any other image.

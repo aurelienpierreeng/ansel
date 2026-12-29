@@ -43,7 +43,7 @@
  *
  * The pipeline runs it as two passes shared by the CPU and OpenCL paths: a one-channel silver map,
  * then its application, with an optional blur of the map in between for the adjacency (edge)
- * effect of the redeveloper. Derivation, sources and the calibration protocol are in
+ * effect of the development. Derivation, sources and the calibration protocol are in
  * doc/silver-retention.md.
  *
  * This file is the operator half and names no toolkit; the panel is silverretention_gui.c.

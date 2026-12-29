@@ -60,7 +60,7 @@ void init_presets(dt_iop_module_so_t *self)
     .hold = 0.0f,
     .desaturation = 0.0f,
     .edge = 0.0f,
-    .radius = 16.0f,
+    .radius = 11.0f,
     .flash = 0.0f,
     .flash_hue = 40.0f,
   };
@@ -184,12 +184,16 @@ void gui_init(struct dt_iop_module_t *self)
 
   g->edge = dt_bauhaus_slider_from_params(self, "edge");
   dt_bauhaus_slider_set_format(g->edge, "%");
-  gtk_widget_set_tooltip_text(g->edge, _("Adjacency effect of the redeveloper: the silver gets denser\n"
-                                         "next to thin areas and thinner next to dense ones."));
+  dt_bauhaus_slider_set_soft_max(g->edge, 1.0f);
+  gtk_widget_set_tooltip_text(g->edge, _("Adjacency effect of the development: the silver gets denser\n"
+                                         "next to thin areas and thinner next to dense ones.\n"
+                                         "Color negatives measure 5 to 30 %; more is a look."));
 
   g->radius = dt_bauhaus_slider_from_params(self, "radius");
   dt_bauhaus_slider_set_format(g->radius, _(" px"));
-  gtk_widget_set_tooltip_text(g->radius, _("Reach of the adjacency effect, in pixels of the full-resolution image."));
+  gtk_widget_set_tooltip_text(g->radius, _("Reach of the adjacency effect, in pixels of the full-resolution image.\n"
+                                           "On film it is about 70 µm. In a 24 Mpx image, that is 16 px for Super 35,\n"
+                                           "11 px for 24x36 and 6 px for 120 (6x6). A smaller radius gives finer edges."));
 
   gtk_box_pack_start(GTK_BOX(self->gui->widget), dt_ui_section_label_new(_("flash")), FALSE, FALSE, 0);
 

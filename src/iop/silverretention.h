@@ -45,8 +45,8 @@ typedef struct dt_iop_silverretention_params_t
   float range;        // $MIN: 1.0 $MAX: 20.0 $DEFAULT: 10.0 $DESCRIPTION: "density range"
   float hold;         // $MIN: 0.0 $MAX: 1.0 $DEFAULT: 0.0 $DESCRIPTION: "middle grey hold"
   float desaturation; // $MIN: 0.0 $MAX: 1.0 $DEFAULT: 0.0 $DESCRIPTION: "additional desaturation"
-  float edge;         // $MIN: 0.0 $MAX: 1.0 $DEFAULT: 0.0 $DESCRIPTION: "edge effect"
-  float radius;       // $MIN: 1.0 $MAX: 256.0 $DEFAULT: 16.0 $DESCRIPTION: "edge radius"
+  float edge;         // $MIN: 0.0 $MAX: 2.0 $DEFAULT: 0.0 $DESCRIPTION: "edge effect"
+  float radius;       // $MIN: 1.0 $MAX: 256.0 $DEFAULT: 11.0 $DESCRIPTION: "edge radius"
   float flash;        // $MIN: 0.0 $MAX: 1.0 $DEFAULT: 0.0 $DESCRIPTION: "flash strength"
   float flash_hue;    // $MIN: 0.0 $MAX: 360.0 $DEFAULT: 40.0 $DESCRIPTION: "flash tint"
 } dt_iop_silverretention_params_t;
