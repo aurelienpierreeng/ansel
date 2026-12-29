@@ -3201,7 +3201,7 @@ msgstr "grade (gamma)"
 #: ../build/src/iop/introspection_negadoctor.c:150
 #: ../build/src/iop/introspection_negadoctor.c:243
 msgid "paper gloss (specular highlights)"
-msgstr "brillance (lumières spéculaires)"
+msgstr "brillant du papier (reflets spéculaires)"
 
 #: ../build/src/iop/introspection_negadoctor.c:156
 #: ../build/src/iop/introspection_negadoctor.c:247
