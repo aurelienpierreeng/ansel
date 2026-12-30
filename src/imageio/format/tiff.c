@@ -24,6 +24,7 @@
     Copyright (C) 2020-2022 Miloš Komarčević.
     Copyright (C) 2020-2021 Ralf Brown.
     Copyright (C) 2022 Martin Bařinka.
+    Copyright (C) 2026 Guillaume Stutin.
     
     darktable is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -353,7 +354,7 @@ int write_image(dt_imageio_module_data_t *d_tmp, const char *filename, const voi
   }
   if(exif)
   {
-    rc = dt_exif_write_blob(exif, exif_len, filename, d->compress > 0);
+    rc = dt_exif_write_blob(exif, exif_len, filename, d->compress > 0, NULL, 0);
     // Until we get symbolic error status codes, if rc is 1, return 0
     rc = (rc == 1) ? 0 : 1;
   }

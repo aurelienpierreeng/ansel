@@ -9,6 +9,7 @@
     Copyright (C) 2022 Martin Bařinka.
     Copyright (C) 2025 Alynx Zhou.
     Copyright (C) 2025 Aurélien PIERRE.
+    Copyright (C) 2026 Guillaume Stutin.
     
     darktable is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -59,10 +60,10 @@ typedef struct dt_imageio_jpeg_t
 int dt_imageio_jpeg_decompress_header(const void *in, size_t length, dt_imageio_jpeg_t *jpg);
 /** reads the whole image to the out buffer, which has to be large enough. */
 int dt_imageio_jpeg_decompress(dt_imageio_jpeg_t *jpg, uint8_t *out);
-/** compresses in to out buffer with given quality (0..100). out buffer must be large enough. returns actual
- * data length. */
-int dt_imageio_jpeg_compress(const uint8_t *in, uint8_t *out, const int width, const int height,
-                             const int quality);
+/** Compress @p in, @p width x @p height pixels of 4 bytes, RGB and one ignored, at @p quality (0..100).
+ * @return the JPEG, of @p length bytes, to free with dt_free(); NULL if it could not be written. */
+uint8_t *dt_imageio_jpeg_compress(const uint8_t *in, const int width, const int height, const int quality,
+                                  size_t *length);
 
 /** write jpeg to file, with exif if not NULL. */
 int dt_imageio_jpeg_write(const char *filename, const uint8_t *in, const int width, const int height,

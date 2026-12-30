@@ -456,9 +456,12 @@ GdkPixbuf *dt_import_get_thumbnail(const gchar *filename, const int width, const
 
       /* If embedded preview extraction failed, non-RAW files should still get a preview by
        * decoding the real image through Ansel instead of relying on the desktop pixbuf stack.
-       * RAWs stay excluded here because the import dialog only wants a lightweight fallback. */
+       * RAWs stay excluded here because the import dialog only wants a lightweight fallback.
+       * An ambiguous extension (DNG, TIFF) only says what it holds once decoded: a raw DNG
+       * gives one sensel per pixel, which the loop below cannot read as RGBA floats. */
       if(dt_imageio_open_standalone(img, filename, &mipbuf) == DT_IMAGEIO_OK
-         && !IS_NULL_PTR(mipbuf.buf) && mipbuf.width > 0 && mipbuf.height > 0)
+         && !IS_NULL_PTR(mipbuf.buf) && mipbuf.width > 0 && mipbuf.height > 0
+         && img->dsc.channels == 4 && img->dsc.datatype == TYPE_FLOAT)
       {
         const size_t pixels = (size_t)mipbuf.width * mipbuf.height;
         uint8_t *rgb = dt_pixelpipe_cache_alloc_align_cache(pixels * 3 * sizeof(uint8_t), 0);

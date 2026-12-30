@@ -17,6 +17,7 @@
     Copyright (C) 2022 Martin Bařinka.
     Copyright (C) 2022 paolodepetrillo.
     Copyright (C) 2023, 2025 Aurélien PIERRE.
+    Copyright (C) 2026 Guillaume Stutin.
     
     darktable is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -106,8 +107,15 @@ void dt_exif_img_check_additional_tags(dt_image_t *img, const char *filename);
  * Always leaves a definite status, never DT_IMAGE_USERCROP_UNKNOWN. */
 void dt_exif_read_usercrop(dt_image_t *img, const char *filename);
 
-/** write blob to file exif. merges with existing exif information.*/
-int dt_exif_write_blob(uint8_t *blob, uint32_t size, const char *path, const int compressed);
+/**
+ * @brief Merge the Exif @p blob into the file at @p path, which drops the thumbnail the source had.
+ * @param blob may be NULL to write @p thumbnail alone.
+ * @param thumbnail a JPEG of @p thumbnail_len bytes, embedded as the file's Exif thumbnail (IFD1) where
+ * dt_exif_get_thumbnail() finds it; NULL for none.
+ * @return 0 if Exiv2 threw, 1 otherwise, a file it cannot open included.
+ */
+int dt_exif_write_blob(uint8_t *blob, uint32_t size, const char *path, const int compressed,
+                       const uint8_t *thumbnail, const size_t thumbnail_len);
 
 /** fetch largest exif thumbnail jpg bytestream into buffer */
 int dt_exif_get_thumbnail(const char *path, uint8_t **buffer, size_t *size, char **mime_type, int *width, int *height, int min_width);
