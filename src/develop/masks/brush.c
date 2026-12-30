@@ -1445,23 +1445,6 @@ static inline int _brush_centerline_end(const int points_count, const int node_c
   return first + (points_count - first) / 2;
 }
 
-/* A brush whose centreline is shorter than a pixel -- a click without a drag, whose second node
- * sits a hundredth of a pixel from the first -- is a dot. Its centreline carried onto the source
- * is a speck the width of the line, while what it paints there is the disc of its border: a
- * dot's source is drawn by its border instead. */
-static gboolean _brush_is_dot(const dt_masks_form_gui_points_t *gui_points, const int node_count)
-{
-  const float *const line = gui_points->points;
-  const int end = _brush_centerline_end(gui_points->points_count, node_count);
-  float length = 0.0f;
-  for(int i = node_count * 3; i + 1 < end; i++)
-  {
-    length += dt_fast_hypotf(line[2 * i + 2] - line[2 * i], line[2 * i + 3] - line[2 * i + 1]);
-    if(length >= 1.0f) return FALSE;   // every stroke is measured on every expose: stop at a pixel
-  }
-  return TRUE;
-}
-
 /**
  * @brief Get the distance between a point and the brush path/border.
  */
@@ -1502,16 +1485,13 @@ static void _brush_get_distance(float point_x, float point_y, float radius,
     const float dx = -gui_points->points[2] + gui_points->source[2];
     const float dy = -gui_points->points[3] + gui_points->source[3];
 
-    // A dot's source is drawn as its border carried onto the source, and is hit anywhere inside
-    // it, as the dot itself is: its centreline carried there is a speck the cursor barely finds.
-    // Inside, the walk below changes nothing.
-    if(_brush_is_dot(gui_points, corner_count) && !IS_NULL_PTR(gui_points->border)
-       && gui_points->border_count > corner_count * 3 + 2)
+    // A source is drawn as the shape's solid edge carried onto it, and is hit anywhere inside, as a
+    // circle's is. Inside, the walk below changes nothing.
+    if(!IS_NULL_PTR(gui_points->fading))
     {
       const float carried_back[2] = { point_x - dx, point_y - dy };
-      if(dt_masks_point_in_form_exact(carried_back, 1, gui_points->border, corner_count * 3,
-                                      gui_points->border_count, gui_points->border_skips,
-                                      gui_points->border_skip_count) >= 0)
+      if(dt_masks_point_in_form_exact(carried_back, 1, gui_points->fading, 0, gui_points->fading_count,
+                                      gui_points->fading_breaks, gui_points->fading_break_count) >= 0)
       {
         *inside_source = 1;
         *inside = 1;
@@ -3071,21 +3051,6 @@ static void _brush_events_post_expose(cairo_t *cr, float zoom_scale, const dt_ma
     if(_brush_get_source_center(gui_points, node_count, &center_pt))
       dt_masks_draw_source(cr, mask_gui, index, node_count, zoom_scale, &center_pt,
                            &dt_masks_functions_brush.draw_shape);
-
-    // The source outline carries no border: a dot's source is its border carried onto the
-    // source, the shift the hit test already uses for it (_brush_get_distance()).
-    if(has_border && _brush_is_dot(gui_points, node_count))
-    {
-      const gboolean selected = (mask_gui->group_selected == index)
-                                && (mask_gui->form_selected || mask_gui->form_dragging);
-      cairo_save(cr);
-      cairo_translate(cr, gui_points->source[2] - gui_points->points[2],
-                      gui_points->source[3] - gui_points->points[3]);
-      _brush_draw_shape(mask_gui->dev, cr, gui_points->border, gui_points->border_count, node_count, TRUE, TRUE,
-                        NULL, 0);
-      dt_draw_source_shape(mask_gui->dev, cr, zoom_scale, selected, NULL, 0, node_count, NULL);
-      cairo_restore(cr);
-    }
 
     //draw the current node projection
     for(int k = 0; k < node_count; k++)

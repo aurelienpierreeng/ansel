@@ -3351,6 +3351,7 @@ static void _dt_masks_find_best_attachment_point(const float ray_1[2], const flo
                                                  const int first_pt,
                                                  const gboolean is_closed_shape,
                                                  const float offset_factor,
+                                                 const dt_masks_skip_range_t *skips, const int skip_count,
                                                  float result[2])
 {
   // Fallback: no intersection found.
@@ -3379,6 +3380,10 @@ static void _dt_masks_find_best_attachment_point(const float ray_1[2], const flo
     // Get the current segment [i, j], with wrap-around if the shape is closed.
     const int i = first_pt + seg;
     const int j = (i + 1 < points_count) ? (i + 1) : first_pt;
+    // a segment the outline does not draw, between two of its loops or over a cut, stops no arrow
+    int cut = 0;
+    while(cut < skip_count && (j < skips[cut].jump_from || j > skips[cut].resume_at)) cut++;
+    if(cut < skip_count) continue;
     const float x3 = points[i * 2];
     const float y3 = points[i * 2 + 1];
     const float x4 = points[j * 2];
@@ -3441,13 +3446,33 @@ void dt_masks_draw_source(cairo_t *cr, dt_masks_form_gui_t *mask_gui, const int 
     float head[2] = { 0.0f, 0.0f };
     float tail[2] = { 0.0f, 0.0f };
 
-    // Find attachment point for the arrow's head with the main shape
-    _dt_masks_find_best_attachment_point(main, source, gui_points->points, attach_points_count,
-                                         zoom_scale, first_point_index, is_closed_shape, 1.f, head);
+    // Find attachment point for the arrow's head with the main shape. A brush's points are its
+    // centreline: its edge is the solid outline drawn around it.
+    if(!IS_NULL_PTR(gui_points->fading))
+      _dt_masks_find_best_attachment_point(main, source, gui_points->fading, gui_points->fading_count, zoom_scale,
+                                           0, FALSE, 1.f, gui_points->fading_breaks,
+                                           gui_points->fading_break_count, head);
+    else
+      _dt_masks_find_best_attachment_point(main, source, gui_points->points, attach_points_count, zoom_scale,
+                                           first_point_index, is_closed_shape, 1.f, NULL, 0, head);
 
     // Find attachment point for the arrow's base with the source shape
-    _dt_masks_find_best_attachment_point(source, main, gui_points->source, attach_source_count,
-                                         zoom_scale, first_point_index, is_closed_shape, 0.5f, tail);
+    if(!IS_NULL_PTR(gui_points->fading))
+    {
+      // a brush's source is drawn as its solid edge carried onto it: met where that edge is, then carried
+      const float shift[2] = { gui_points->source[2] - gui_points->points[2],
+                               gui_points->source[3] - gui_points->points[3] };
+      const float from[2] = { source[0] - shift[0], source[1] - shift[1] };
+      const float toward[2] = { main[0] - shift[0], main[1] - shift[1] };
+      _dt_masks_find_best_attachment_point(from, toward, gui_points->fading, gui_points->fading_count, zoom_scale,
+                                           0, FALSE, 0.5f, gui_points->fading_breaks,
+                                           gui_points->fading_break_count, tail);
+      tail[0] += shift[0];
+      tail[1] += shift[1];
+    }
+    else
+      _dt_masks_find_best_attachment_point(source, main, gui_points->source, attach_source_count, zoom_scale,
+                                           first_point_index, is_closed_shape, 0.5f, NULL, 0, tail);
 
     const gboolean selected = (mask_gui->group_selected == form_index)
                               && (mask_gui->source_selected || mask_gui->source_dragging);
@@ -3480,6 +3505,17 @@ void dt_masks_draw_source(cairo_t *cr, dt_masks_form_gui_t *mask_gui, const int 
 
       const float arrow_len_sq = sqf(tail[0] - head[0]) + sqf(tail[1] - head[1]);
       draw_tail = arrow_len_sq > 1e-6f && !overlap;
+    }
+
+    // two brush edges so close that the arrow's ends cross: its head alone, between the two, as above
+    else if((mask_gui->type & DT_MASKS_BRUSH) != 0
+            && (tail[0] - head[0]) * (source[0] - main[0]) + (tail[1] - head[1]) * (source[1] - main[1]) <= 0.0f)
+    {
+      head[0] = 0.5f * (main[0] + source[0]);
+      head[1] = 0.5f * (main[1] + source[1]);
+      tail[0] = source[0];
+      tail[1] = source[1];
+      draw_tail = FALSE;
     }
 
     // Calculate the angle, so the arrow head always points in the direction of the main shape's center.
@@ -3517,9 +3553,19 @@ void dt_masks_draw_source(cairo_t *cr, dt_masks_form_gui_t *mask_gui, const int 
   const gboolean shape_selected = (mask_gui->group_selected == form_index)
                                   && (mask_gui->form_selected || mask_gui->form_dragging);
 
-  dt_draw_source_shape(mask_gui->dev, cr, zoom_scale, shape_selected, gui_points->source, gui_points->source_count,
-                       rendered_node_count, draw_shape_func);
-  
+  // A brush's source is the shape too, not its centreline: its solid edge, carried onto the source.
+  if(!IS_NULL_PTR(gui_points->fading))
+  {
+    cairo_save(cr);
+    cairo_translate(cr, gui_points->source[2] - gui_points->points[2], gui_points->source[3] - gui_points->points[3]);
+    dt_masks_draw_outline_runs(cr, gui_points->fading, 0, gui_points->fading_count, gui_points->fading_breaks,
+                               gui_points->fading_break_count);
+    dt_draw_source_shape(mask_gui->dev, cr, zoom_scale, shape_selected, NULL, 0, rendered_node_count, NULL);
+    cairo_restore(cr);
+  }
+  else
+    dt_draw_source_shape(mask_gui->dev, cr, zoom_scale, shape_selected, gui_points->source, gui_points->source_count,
+                         rendered_node_count, draw_shape_func);
 }
 
 void dt_masks_draw_path_seg_by_seg(cairo_t *cr, dt_masks_form_gui_t *mask_gui, const int form_index,

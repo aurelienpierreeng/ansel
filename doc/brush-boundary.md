@@ -54,6 +54,11 @@ in what they do with the result.
 | sample pitch | the pipe's `mask_rasterization_step` | the published view density — `dt_masks_gui_outline_step(dev)`, one sample per device pixel (`masks_distort.h:117`, fed by `dt_masks_gui_set_outline_density()` from the expose), **not** a fixed 1 px |
 | what it does with the arrays | stamps every spoke | draws the edge where the fading starts solid and, on the selected brush, `points` as the dotted centreline and `border` dashed, hit-tests against `points` and `border` |
 
+A clone or heal brush's source is drawn as that solid edge carried onto it, stroke and dot alike,
+not as its centreline: it is hit anywhere inside, and the arrow between the shape and its source
+stops on the two edges. The edge is carried by the offset of the first node, so under a perspective
+or lens correction it is that of the shape, not of the area the source covers there.
+
 The first two differences are legitimate: a mask is rendered in the module's input frame
 at the pipe's resolution and drawn in the viewer's frame at the screen's. The third is
 where the divergence lived.
