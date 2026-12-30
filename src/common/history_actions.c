@@ -234,10 +234,53 @@ gboolean dt_history_copy(int32_t imgid)
   return TRUE;
 }
 
+/* Duplicate @p imgid with its history, for edits that must leave the original untouched.
+ * Returns the duplicate, or UNKNOWN_IMAGE. The caller writes on it and then reloads the
+ * collection: exposing it earlier lets the grid cache a thumbnail of an intermediate history. */
+static int32_t _history_duplicate_image(const int32_t imgid)
+{
+  const int32_t newimgid = dt_image_duplicate_no_reload(imgid);
+  if(newimgid == UNKNOWN_IMAGE) return UNKNOWN_IMAGE;
+
+  // Verbatim copy onto a bare duplicate, as the duplicate job does: REPLACE takes the
+  // original's history and module order as they are, with no merge and no merge report.
+  if(dt_history_copy_and_paste_on_image(imgid, newimgid, NULL, TRUE, DT_HISTORY_MERGE_REPLACE, FALSE, NULL))
+  {
+    dt_collection_update_query(dt_collection_get_global(), DT_COLLECTION_CHANGE_RELOAD,
+                               DT_COLLECTION_PROP_UNDEF, NULL);
+    return UNKNOWN_IMAGE;
+  }
+
+  return newimgid;
+}
+
 typedef struct _paste_action_ctx_t
 {
   dt_hm_batch_state_t batch;
 } _paste_action_ctx_t;
+
+/* Paste the clipboard onto @p imgid, or onto a duplicate of it. */
+static gboolean _history_paste_image(const int32_t imgid, GList *ops, dt_hm_batch_state_t *batch)
+{
+  const int32_t source = dt_history_copy_paste_get()->copied_imageid;
+  // the source is often part of the selection: there is nothing to paste on it, nor to duplicate
+  if(imgid == source) return FALSE;
+
+  const gboolean duplicate = dt_conf_get_bool("history/paste/duplicate");
+  const int32_t target = duplicate ? _history_duplicate_image(imgid) : imgid;
+  if(target == UNKNOWN_IMAGE) return FALSE;
+
+  const gboolean pasted = dt_history_copy_and_paste_on_image(source, target, ops, FALSE,
+                                                             dt_conf_get_int("history/paste/mode"),
+                                                             dt_conf_get_bool("history/paste/copy_iop_order"),
+                                                             batch) == 0;
+
+  if(duplicate)
+    dt_collection_update_query(dt_collection_get_global(), DT_COLLECTION_CHANGE_RELOAD,
+                               DT_COLLECTION_PROP_UNDEF, NULL);
+
+  return pasted;
+}
 
 static gboolean _history_paste_apply(const int32_t imgid, void *user_data)
 {
@@ -246,14 +289,7 @@ static gboolean _history_paste_apply(const int32_t imgid, void *user_data)
   if(copy_paste->copied_imageid <= 0) return FALSE;
   if(imgid <= 0) return FALSE;
 
-  const gboolean pasted = dt_history_copy_and_paste_on_image(copy_paste->copied_imageid,
-                                                             imgid,
-                                                             copy_paste->selops,
-                                                             FALSE,
-                                                             dt_conf_get_int("history/paste/mode"),
-                                                             dt_conf_get_bool("history/paste/copy_iop_order"),
-                                                             ctx ? &ctx->batch : NULL) == 0;
-  return pasted;
+  return _history_paste_image(imgid, copy_paste->selops, ctx ? &ctx->batch : NULL);
 }
 
 gboolean dt_history_paste_on_image(const int32_t imgid)
@@ -278,14 +314,7 @@ static gboolean _history_paste_parts_apply(const int32_t imgid, void *user_data)
   if(IS_NULL_PTR(copy_paste->selops)) return FALSE;
   if(imgid <= 0) return FALSE;
 
-  const gboolean pasted = dt_history_copy_and_paste_on_image(copy_paste->copied_imageid,
-                                                             imgid,
-                                                             copy_paste->selops,
-                                                             FALSE,
-                                                             dt_conf_get_int("history/paste/mode"),
-                                                             dt_conf_get_bool("history/paste/copy_iop_order"),
-                                                             ctx ? &ctx->batch : NULL) == 0;
-  return pasted;
+  return _history_paste_image(imgid, copy_paste->selops, ctx ? &ctx->batch : NULL);
 }
 
 gboolean dt_history_paste_parts_on_image(const int32_t imgid)
@@ -445,23 +474,11 @@ static gboolean _history_style_apply(const int32_t imgid, void *user_data)
   if(IS_NULL_PTR(params) || params->style_id == 0 || IS_NULL_PTR(params->name) || !*params->name) return FALSE;
 
   int32_t newimgid = imgid;
+  // the style's mode applies to the merge below, not to the duplication
   if(params->duplicate)
   {
-    // Defer exposing the duplicate to the collection/lighttable grid until the style is
-    // merged below -- otherwise the grid can generate and cache a thumbnail from an
-    // intermediate history.
-    newimgid = dt_image_duplicate_no_reload(imgid);
+    newimgid = _history_duplicate_image(imgid);
     if(newimgid == UNKNOWN_IMAGE) return FALSE;
-
-    // Verbatim copy onto a bare duplicate, as the duplicate job does: REPLACE takes the
-    // original's history and module order as they are, with no merge and no merge report.
-    // The style's mode applies to the merge below.
-    if(dt_history_copy_and_paste_on_image(imgid, newimgid, NULL, TRUE, DT_HISTORY_MERGE_REPLACE, FALSE, NULL))
-    {
-      dt_collection_update_query(dt_collection_get_global(), DT_COLLECTION_CHANGE_RELOAD,
-                                 DT_COLLECTION_PROP_UNDEF, NULL);
-      return FALSE;
-    }
   }
 
   dt_undo_lt_history_t *hist = dt_history_snapshot_item_init();

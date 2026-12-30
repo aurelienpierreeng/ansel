@@ -341,6 +341,12 @@
     <shortdescription>Copy the source pipeline order when pasting history.</shortdescription>
   </dtconfig>
   <dtconfig>
+    <name>history/paste/duplicate</name>
+    <type>bool</type>
+    <default>false</default>
+    <shortdescription>Duplicate each image before pasting history, and paste on the duplicate.</shortdescription>
+  </dtconfig>
+  <dtconfig>
     <name>history/paste/ask</name>
     <type>bool</type>
     <default>true</default>

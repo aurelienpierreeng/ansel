@@ -261,6 +261,21 @@ static gboolean paste_sensitive_callback()
   return dt_history_copy_paste_get()->copied_imageid > 0;
 }
 
+/* Drop the darkroom image from the paste targets: we don't allow pasting on it. A duplicate
+ * leaves it untouched, so there it stays, with its live history written for the duplicate. */
+static GList *_paste_targets(GList *imgs)
+{
+  if(!dt_dev_history_is_image_in_dev(imgs)) return imgs;
+
+  if(dt_conf_get_bool("history/paste/duplicate"))
+  {
+    dt_dev_write_history(dt_dev_get_global(), FALSE);
+    return imgs;
+  }
+
+  return g_list_remove(imgs, GINT_TO_POINTER(dt_dev_get_global()->image_storage.id));
+}
+
 static gboolean paste_all_callback(GtkAccelGroup *group, GObject *acceleratable, guint keyval, GdkModifierType mods, gpointer user_data)
 {
   if(!paste_sensitive_callback())
@@ -275,15 +290,13 @@ static gboolean paste_all_callback(GtkAccelGroup *group, GObject *acceleratable,
                                     "history/paste/mode",
                                     "history/paste/copy_iop_order",
                                     "history/paste/ask",
-                                    TRUE, NULL))
+                                    TRUE, "history/paste/duplicate"))
       return FALSE;
   }
 
   GList *imgs = dt_selection_get_list(dt_selection_get_global());
 
-  // We don't allow pasting on darkroom image
-  if(dt_dev_history_is_image_in_dev(imgs))
-    imgs = g_list_remove(imgs, GINT_TO_POINTER(dt_dev_get_global()->image_storage.id));
+  imgs = _paste_targets(imgs);
 
   if(imgs) dt_history_paste_on_list(imgs);
 
@@ -306,7 +319,7 @@ static gboolean paste_parts_callback(GtkAccelGroup *group, GObject *acceleratabl
                                     "history/paste/mode",
                                     "history/paste/copy_iop_order",
                                     "history/paste/ask",
-                                    TRUE, NULL))
+                                    TRUE, "history/paste/duplicate"))
       return FALSE;
   }
 
@@ -319,9 +332,7 @@ static gboolean paste_parts_callback(GtkAccelGroup *group, GObject *acceleratabl
     return FALSE;
   }
 
-  // We don't allow pasting on darkroom image
-  if(dt_dev_history_is_image_in_dev(imgs))
-    imgs = g_list_remove(imgs, GINT_TO_POINTER(dt_dev_get_global()->image_storage.id));
+  imgs = _paste_targets(imgs);
 
   if(imgs) dt_history_paste_parts_on_list(imgs);
 
@@ -517,6 +528,18 @@ static gboolean copy_iop_order_checked_callback(GtkWidget *widget)
   return dt_conf_get_bool("history/paste/copy_iop_order");
 }
 
+static gboolean paste_duplicate_callback(GtkAccelGroup *group, GObject *acceleratable, guint keyval,
+                                         GdkModifierType mods, gpointer user_data)
+{
+  dt_conf_set_bool("history/paste/duplicate", !dt_conf_get_bool("history/paste/duplicate"));
+  return TRUE;
+}
+
+static gboolean paste_duplicate_checked_callback(GtkWidget *widget)
+{
+  return dt_conf_get_bool("history/paste/duplicate");
+}
+
 static gboolean paste_ask_callback(GtkAccelGroup *group, GObject *acceleratable, guint keyval, GdkModifierType mods, gpointer user_data)
 {
   dt_conf_set_bool("history/paste/ask", !dt_conf_get_bool("history/paste/ask"));
@@ -575,6 +598,11 @@ void append_edit(GtkWidget **menus, GList **lists, const dt_menus_t index)
 
   add_sub_sub_menu_entry(menus, parent, lists, _("Copy module order"), index, NULL,
                          copy_iop_order_callback, copy_iop_order_checked_callback, NULL, NULL, 0, 0);
+
+  add_sub_menu_entry(menus, lists, _("Create duplicate"), index, NULL,
+                     paste_duplicate_callback, paste_duplicate_checked_callback, NULL, NULL, 0, 0);
+  gtk_widget_set_tooltip_text(get_last_widget(lists),
+                              _("Duplicate each image with its history and paste on the duplicate."));
 
   add_sub_menu_entry(menus, lists, _("Ask merge settings before paste"), index, NULL,
                      paste_ask_callback, paste_ask_checked_callback, NULL, NULL, 0, 0);

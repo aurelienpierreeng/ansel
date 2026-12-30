@@ -642,11 +642,11 @@ actual fix is to not let the race start in the first place.
 
 Fixed by `dt_image_duplicate_no_reload()` (`common/image.c`): same as `dt_image_duplicate()` but
 skips the immediate collection reload. Both call sites that duplicate-then-copy-history
-(`dt_control_duplicate_images_job_run` in `control_jobs.c`, `_history_style_apply`'s
-duplicate-and-apply-style branch in `history_actions.c`) now use it and trigger exactly one
+(`dt_control_duplicate_images_job_run` in `control_jobs.c`, `_history_duplicate_image()` in
+`history_actions.c`, which serves style apply and history paste with "create duplicate") now use it and trigger exactly one
 `dt_collection_update_query(..., DT_COLLECTION_CHANGE_RELOAD, ...)` themselves, once the
 duplicate's history is final — after the copy/delete for the job, after the original's history
-is copied *and* the style merged on top for the style branch — so the very first time the
+is copied *and* the style or the pasted history merged on top for the other two — so the very first time the
 duplicate becomes visible, it already carries its final history. *(Style branch re-checked
 2026-12-02 on top of `80012dcdbb`: a duplicate made by `dt_history_style_on_image(…, TRUE)` holds
 the original's history rows plus the style's (8 + 4 = 12 on the probe), and the collection reload is the last
