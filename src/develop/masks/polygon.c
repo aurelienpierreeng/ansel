@@ -1347,14 +1347,18 @@ static void _polygon_gui_gravity_center(const float *point_buffer, int point_cou
   float centroid_x = 0.0f;
   float centroid_y = 0.0f;
   float signed_area = 0.0f;
+  // the coordinates are taken from the first point: a polygon of a few pixels far from the image's
+  // origin has an area smaller than the rounding of the products its coordinates make
+  const float origin_x = point_buffer[0];
+  const float origin_y = point_buffer[1];
 
   for(int node_index = 0; node_index < point_count; node_index++)
   {
     const int next_index = (node_index + 1) % point_count;
-    const float x0 = point_buffer[node_index * 2];
-    const float y0 = point_buffer[node_index * 2 + 1];
-    const float x1 = point_buffer[next_index * 2];
-    const float y1 = point_buffer[next_index * 2 + 1];
+    const float x0 = point_buffer[node_index * 2] - origin_x;
+    const float y0 = point_buffer[node_index * 2 + 1] - origin_y;
+    const float x1 = point_buffer[next_index * 2] - origin_x;
+    const float y1 = point_buffer[next_index * 2 + 1] - origin_y;
     const float cross = x0 * y1 - x1 * y0;
 
     signed_area += cross;
@@ -1365,8 +1369,8 @@ static void _polygon_gui_gravity_center(const float *point_buffer, int point_cou
   if(fabsf(signed_area) > 1e-8f)
   {
     const float inv_divisor = 1.0f / (3.0f * signed_area);
-    if(!IS_NULL_PTR(center_x)) *center_x = centroid_x * inv_divisor;
-    if(!IS_NULL_PTR(center_y)) *center_y = centroid_y * inv_divisor;
+    if(!IS_NULL_PTR(center_x)) *center_x = origin_x + centroid_x * inv_divisor;
+    if(!IS_NULL_PTR(center_y)) *center_y = origin_y + centroid_y * inv_divisor;
   }
   if(!IS_NULL_PTR(area)) *area = signed_area;
 }
@@ -1382,6 +1386,9 @@ static gboolean _polygon_form_gravity_center(const dt_masks_form_t *mask_form,
   float centroid_x = 0.0f;
   float centroid_y = 0.0f;
   float signed_area = 0.0f;
+  // from the first node, as _polygon_gui_gravity_center() does
+  const dt_masks_node_polygon_t *const origin = (const dt_masks_node_polygon_t *)mask_form->points->data;
+  if(IS_NULL_PTR(origin)) return FALSE;
 
   for(const GList *node_iter = mask_form->points; node_iter; node_iter = g_list_next(node_iter))
   {
@@ -1390,18 +1397,20 @@ static gboolean _polygon_form_gravity_center(const dt_masks_form_t *mask_form,
     const dt_masks_node_polygon_t *node1 = (const dt_masks_node_polygon_t *)next_iter->data;
     if(!node0 || !node1) return FALSE;
 
-    const float cross = node0->node[0] * node1->node[1] - node1->node[0] * node0->node[1];
+    const float x0 = node0->node[0] - origin->node[0], y0 = node0->node[1] - origin->node[1];
+    const float x1 = node1->node[0] - origin->node[0], y1 = node1->node[1] - origin->node[1];
+    const float cross = x0 * y1 - x1 * y0;
     signed_area += cross;
-    centroid_x += (node0->node[0] + node1->node[0]) * cross;
-    centroid_y += (node0->node[1] + node1->node[1]) * cross;
+    centroid_x += (x0 + x1) * cross;
+    centroid_y += (y0 + y1) * cross;
   }
 
   if(!IS_NULL_PTR(area)) *area = signed_area;
   if(fabsf(signed_area) <= 1e-8f) return FALSE;
 
   const float inv_divisor = 1.0f / (3.0f * signed_area);
-  if(!IS_NULL_PTR(center_x)) *center_x = centroid_x * inv_divisor;
-  if(!IS_NULL_PTR(center_y)) *center_y = centroid_y * inv_divisor;
+  if(!IS_NULL_PTR(center_x)) *center_x = origin->node[0] + centroid_x * inv_divisor;
+  if(!IS_NULL_PTR(center_y)) *center_y = origin->node[1] + centroid_y * inv_divisor;
   return TRUE;
 }
 
