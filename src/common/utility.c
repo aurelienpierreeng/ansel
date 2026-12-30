@@ -32,7 +32,7 @@
     Copyright (C) 2022 Nicolas Auffray.
     Copyright (C) 2023 Luca Zulberti.
     Copyright (C) 2024 Aurélien PIERRE.
-    Copyright (C) 2024-2025 Guillaume Stutin.
+    Copyright (C) 2024-2026 Guillaume Stutin.
     
     darktable is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -809,6 +809,26 @@ gchar *dt_util_path_get_dirname(const gchar *filename)
       dirname[last] = '\0';
   }
   return dirname;
+}
+
+gchar *dt_util_unused_path(const char *folder, const char *name)
+{
+  gchar *base = g_path_get_basename(name);
+  gchar *path = g_build_filename(folder, base, NULL);
+  const char *dot = strrchr(base, '.');
+  gchar *stem = dot ? g_strndup(base, dot - base) : g_strdup(base);
+  const char *ext = dot ? dot : "";
+  int k = 1;
+  while(g_file_test(path, G_FILE_TEST_EXISTS))
+  {
+    dt_free(path);
+    gchar *numbered = g_strdup_printf("%s_%d%s", stem, k++, ext);
+    path = g_build_filename(folder, numbered, NULL);
+    dt_free(numbered);
+  }
+  dt_free(stem);
+  dt_free(base);
+  return path;
 }
 
 

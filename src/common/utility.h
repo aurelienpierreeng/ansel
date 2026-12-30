@@ -22,7 +22,7 @@
     Copyright (C) 2022 Martin Bařinka.
     Copyright (C) 2022 Nicolas Auffray.
     Copyright (C) 2024 Aurélien PIERRE.
-    Copyright (C) 2024-2025 Guillaume Stutin.
+    Copyright (C) 2024-2026 Guillaume Stutin.
     Copyright (C) 2025 Alynx Zhou.
     
     darktable is free software: you can redistribute it and/or modify
@@ -132,6 +132,11 @@ const gboolean dt_util_path_is_UNC(const gchar *filename);
 
 // gets the directory components of a file name, like g_path_get_dirname(), but works also with Windows networks paths (\\hostname\share\file)
 gchar *dt_util_path_get_dirname(const gchar *filename);
+
+/** Where to write @p name, a file's base name or a path whose base name is taken, in @p folder without
+ * replacing a file: `folder/name`, or when taken `folder/stem_1.ext`, `folder/stem_2.ext`... Newly
+ * allocated. */
+gchar *dt_util_unused_path(const char *folder, const char *name);
 
 // format exposure time string
 gchar *dt_util_format_exposure(const float exposuretime);

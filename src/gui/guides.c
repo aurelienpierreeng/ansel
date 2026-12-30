@@ -13,7 +13,7 @@
  *    Copyright (C) 2022 Martin Bařinka.
  *    Copyright (C) 2022 Nicolas Auffray.
  *    Copyright (C) 2023-2025 Aurélien PIERRE.
- *    Copyright (C) 2025 Guillaume Stutin.
+ *    Copyright (C) 2025-2026 Guillaume Stutin.
  *    
  *    darktable is free software: you can redistribute it and/or modify
  *    it under the terms of the GNU General Public License as published by
@@ -35,6 +35,7 @@
 #include "common/conf.h"
 #include "common/utility.h"
 #include "gui/guides.h"
+#include "views/view.h"
 #include "widgets/draw.h"
 #include "control/redraw.h"
 #include "develop/develop.h"
@@ -90,9 +91,14 @@ static void dt_guides_q_rect(dt_QRect_t *R1, float left, float top, float width,
   R1->height = height;
 }
 
+/* The widgets of one guides popover. Each popover owns its own, so the darkroom toolbox's and
+ * the live view window's can coexist; the settings they edit are the same conf keys. */
 typedef struct _guides_settings_t
 {
   GtkWidget *g_flip, *g_widgets;
+  GtkWidget *g_guides;
+  GtkWidget *g_colors;
+  GtkWidget *g_contrast;
 } _guides_settings_t;
 
 
@@ -568,27 +574,6 @@ static void _guides_add_guide(GList **list, const char *name,
   guide->free = free;
   guide->support_flip = support_flip;
   *list = g_list_append(*list, guide);
-
-  gchar *key, *val;
-  key = _conf_get_path("global", "guide", NULL);
-  if(key)
-  {
-    val = dt_conf_get_string(key);
-    if(val)
-    {
-      const int i = _guides_get_value(val);
-      dt_free(val);
-      dt_bauhaus_combobox_set(dt_view_manager_get_global()->guides, i);
-    }
-    dt_free(key);
-  }
-}
-
-void dt_guides_add_guide(const char *name, dt_guides_draw_callback draw, dt_guides_widget_callback widget, void *user_data, GDestroyNotify free)
-{
-  _guides_add_guide(&_guides, name, draw, widget, user_data, free, TRUE);
-
-  dt_bauhaus_combobox_add(dt_view_manager_get_global()->guides, _(name));
 }
 
 void dt_guides_init(void)
@@ -613,7 +598,7 @@ void dt_guides_init(void)
 static void _settings_update_visibility(_guides_settings_t *gw)
 {
   // show or hide the flip and extra widgets for global case
-  dt_guides_t *guide = (dt_guides_t *)g_list_nth_data(dt_guides_get_list(), dt_bauhaus_combobox_get(dt_view_manager_get_global()->guides));
+  dt_guides_t *guide = (dt_guides_t *)g_list_nth_data(dt_guides_get_list(), dt_bauhaus_combobox_get(gw->g_guides));
   gtk_widget_set_visible(gw->g_flip, (guide && guide->support_flip));
   gtk_widget_set_visible(gw->g_widgets, (guide && guide->widget));
   if((guide && guide->widget))
@@ -632,7 +617,7 @@ static void _settings_flip_update(_guides_settings_t *gw)
   dt_gui_freeze_begin();
 
   // we retrieve the global settings
-  dt_guides_t *guide = (dt_guides_t *)g_list_nth_data(dt_guides_get_list(), dt_bauhaus_combobox_get(dt_view_manager_get_global()->guides));
+  dt_guides_t *guide = (dt_guides_t *)g_list_nth_data(dt_guides_get_list(), dt_bauhaus_combobox_get(gw->g_guides));
   if(guide && guide->support_flip)
   {
     gchar *key = _conf_get_path("global", guide->name, "flip");
@@ -646,7 +631,7 @@ static void _settings_flip_update(_guides_settings_t *gw)
 static void _settings_guides_changed(GtkWidget *w, _guides_settings_t *gw)
 {
   // we save the new setting
-  dt_guides_t *guide = (dt_guides_t *)g_list_nth_data(dt_guides_get_list(), dt_bauhaus_combobox_get(dt_view_manager_get_global()->guides));
+  const dt_guides_t *guide = (const dt_guides_t *)g_list_nth_data(dt_guides_get_list(), dt_bauhaus_combobox_get(gw->g_guides));
   gchar *key = _conf_get_path("global", "guide", NULL);
   dt_conf_set_string(key, guide ? guide->name : "rule of thirds");
   dt_free(key);
@@ -665,7 +650,7 @@ static void _settings_guides_changed(GtkWidget *w, _guides_settings_t *gw)
 static void _settings_flip_changed(GtkWidget *w, _guides_settings_t *gw)
 {
   // we save the new setting
-  dt_guides_t *guide = (dt_guides_t *)g_list_nth_data(dt_guides_get_list(), dt_bauhaus_combobox_get(dt_view_manager_get_global()->guides));
+  dt_guides_t *guide = (dt_guides_t *)g_list_nth_data(dt_guides_get_list(), dt_bauhaus_combobox_get(gw->g_guides));
   if(guide)
   {
     gchar *key = _conf_get_path("global", guide->name, "flip");
@@ -715,7 +700,7 @@ static void _settings_contrast_changed(GtkWidget *slider, _guides_settings_t *gw
 }
 
 // return the box to be included in the settings popup
-GtkWidget *dt_guides_popover(dt_view_t *self, GtkWidget *button)
+GtkWidget *dt_guides_popover(GtkWidget *button)
 {
   GtkWidget *pop = gtk_popover_new(button);
 
@@ -744,16 +729,15 @@ GtkWidget *dt_guides_popover(dt_view_t *self, GtkWidget *button)
   gtk_box_pack_start(GTK_BOX(vbox), gw->g_flip, TRUE, TRUE, 0);
   gtk_widget_set_no_show_all(gw->g_flip, TRUE);
 
-  dt_view_manager_t *const vm = dt_view_manager_get_global();
-  vm->guides = dt_bauhaus_combobox_new_full(
+  gw->g_guides = dt_bauhaus_combobox_new_full(
       dt_bauhaus_get_global(), NULL, N_("type"), _("setup guide lines"), 0,
       (GtkCallback)_settings_guides_changed, gw, _guide_names);
-  gtk_box_pack_start(GTK_BOX(vbox), vm->guides, TRUE, TRUE, 0);
+  gtk_box_pack_start(GTK_BOX(vbox), gw->g_guides, TRUE, TRUE, 0);
 
   // color section
   gtk_box_pack_start(GTK_BOX(vbox), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), TRUE, TRUE, 0);
 
-  DT_BAUHAUS_COMBOBOX_NEW_FULL(dt_bauhaus_get_global(), vm->guides_colors, NULL, N_("overlay color"), _("set overlay color"),
+  DT_BAUHAUS_COMBOBOX_NEW_FULL(dt_bauhaus_get_global(), gw->g_colors, NULL, N_("overlay color"), _("set overlay color"),
                                dt_conf_get_int("darkroom/ui/overlay_color"), (GtkCallback)_settings_colors_changed, gw,
                                N_("gray"),
                                N_("red"),
@@ -763,9 +747,10 @@ GtkWidget *dt_guides_popover(dt_view_t *self, GtkWidget *button)
                                N_("magenta"));
   // NOTE: any change in the number of entries above will require a corresponding change in _overlay_cycle_callback
   // in src/views/darkroom.c
-  gtk_box_pack_start(GTK_BOX(vbox), vm->guides_colors, TRUE, TRUE, 0);
+  gtk_box_pack_start(GTK_BOX(vbox), gw->g_colors, TRUE, TRUE, 0);
 
-  GtkWidget *contrast = vm->guides_contrast = dt_bauhaus_slider_new_with_range(dt_bauhaus_get_global(), DT_GUI_MODULE(NULL), 0, 1, 0.005, 0.5, 3);
+  GtkWidget *contrast = dt_bauhaus_slider_new_with_range(dt_bauhaus_get_global(), DT_GUI_MODULE(NULL), 0, 1, 0.005, 0.5, 3);
+  gw->g_contrast = contrast;
   dt_bauhaus_widget_set_label(contrast, N_("contrast"));
   gtk_widget_set_tooltip_text(contrast, N_("set the contrast between the lightest and darkest part of the guide overlays"));
   dt_bauhaus_slider_set(contrast, dt_conf_get_float("darkroom/ui/overlay_contrast"));
@@ -800,13 +785,19 @@ void dt_guides_button_toggled(gboolean active)
 void dt_guides_draw(cairo_t *cr, const float left, const float top, const float width, const float height,
                     const float zoom_scale)
 {
-  const double dashes = DT_PIXEL_APPLY_DPI(5.0) / zoom_scale;
-
   // first, we check if we need to show the guides or not
   gchar *key = _conf_get_path("global", "show", NULL);
   gboolean show = dt_conf_get_bool(key);
   dt_free(key);
   if(!show) return;
+
+  dt_guides_draw_lines(cr, left, top, width, height, zoom_scale);
+}
+
+void dt_guides_draw_lines(cairo_t *cr, const float left, const float top, const float width, const float height,
+                          const float zoom_scale)
+{
+  const double dashes = DT_PIXEL_APPLY_DPI(5.0) / zoom_scale;
 
   // let's get the guide to show
   dt_guides_t *guide = _conf_get_guide("global");
@@ -816,7 +807,7 @@ void dt_guides_draw(cairo_t *cr, const float left, const float top, const float 
   // retrieve guide flip
   if(guide->support_flip)
   {
-    key = _conf_get_path("global", guide->name, "flip");
+    gchar *key = _conf_get_path("global", guide->name, "flip");
     if(dt_conf_key_exists(key)) flip = dt_conf_get_int(key);
     dt_free(key);
   }
@@ -861,8 +852,10 @@ void dt_guides_cleanup(void)
   _guides = NULL;
 }
 
-void dt_guides_update_popover_values()
+void dt_guides_update_popover_values(GtkWidget *popover)
 {
+  _guides_settings_t *gw = (_guides_settings_t *)g_object_get_data(G_OBJECT(popover), "guides-settings");
+  if(IS_NULL_PTR(gw)) return;
   // configure the values that may have changed from the last show
   gchar *key = _conf_get_path("global", "guide", NULL);
   if(!dt_conf_key_exists(key)) dt_conf_set_string(key, DEFAULT_GUIDE_NAME);
@@ -870,11 +863,10 @@ void dt_guides_update_popover_values()
   dt_free(key);
   const int i = _guides_get_value(val);
   dt_free(val);
-  dt_view_manager_t *const vm = dt_view_manager_get_global();
-  dt_bauhaus_combobox_set(vm->guides, i);
+  dt_bauhaus_combobox_set(gw->g_guides, i);
   // colors
-  dt_bauhaus_combobox_set(vm->guides_colors, dt_conf_get_int("darkroom/ui/overlay_color"));
-  dt_bauhaus_slider_set(vm->guides_contrast, dt_conf_get_float("darkroom/ui/overlay_contrast"));
+  dt_bauhaus_combobox_set(gw->g_colors, dt_conf_get_int("darkroom/ui/overlay_color"));
+  dt_bauhaus_slider_set(gw->g_contrast, dt_conf_get_float("darkroom/ui/overlay_contrast"));
 }
 // clang-format off
 // modelines: These editor modelines have been set for all relevant files by tools/update_modelines.py

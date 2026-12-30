@@ -28,7 +28,7 @@
     Copyright (C) 2021 Ralf Brown.
     Copyright (C) 2022 Chris Elston.
     Copyright (C) 2022 Martin Bařinka.
-    Copyright (C) 2025 Guillaume Stutin.
+    Copyright (C) 2025-2026 Guillaume Stutin.
     
     darktable is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -210,7 +210,7 @@ typedef struct dt_view_manager_t
   } audio;
 
   // toggle button for guides (in the module toolbox)
-  GtkWidget *guides_toggle, *guides, *guides_colors, *guides_contrast, *guides_popover;
+  GtkWidget *guides_toggle, *guides_popover;
 
   /*
    * Proxy

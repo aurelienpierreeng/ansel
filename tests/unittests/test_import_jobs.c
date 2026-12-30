@@ -1,6 +1,7 @@
 /*
     This file is part of Ansel,
     Copyright (C) 2026 Paolo SANTUCCI.
+    Copyright (C) 2026 Guillaume Stutin.
 
     Ansel is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -81,9 +82,10 @@ typedef struct import_completion_t
   GHashTable *sources;
 } import_completion_t;
 
-static void _import_completed(const char *source, gboolean success, gpointer user_data)
+static void _import_completed(const char *source, int32_t imgid, gpointer user_data)
 {
   import_completion_t *completion = user_data;
+  const gboolean success = imgid > UNKNOWN_IMAGE;
   g_hash_table_insert(completion->sources, g_strdup(source), GINT_TO_POINTER(success));
   completion->completed++;
   completion->succeeded += success;

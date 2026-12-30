@@ -1,6 +1,7 @@
 /*
     This file is part of the Ansel project.
     Copyright (C) 2025 Aurélien PIERRE.
+    Copyright (C) 2026 Guillaume Stutin.
     
     Ansel is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -81,10 +82,11 @@ typedef struct dt_control_import_t
    * @brief Optional per-file completion method.
    *
    * The import worker calls this method after each source file has either been
-   * imported successfully or rejected. The callback data belongs to this
-   * structure and is released with callback_data_free after the complete job.
+   * imported successfully, as @p imgid, or rejected, with @p imgid not positive.
+   * The callback data belongs to this structure and is released with
+   * callback_data_free after the complete job.
    */
-  void (*file_imported)(const char *source, gboolean success, gpointer user_data);
+  void (*file_imported)(const char *source, int32_t imgid, gpointer user_data);
   gpointer callback_data;
   GDestroyNotify callback_data_free;
 

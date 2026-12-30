@@ -564,9 +564,11 @@ static int dt_control_merge_hdr_process(dt_imageio_module_data_t *datai, const c
 
 /** Write the merged mosaic of @p d as a DNG next to the first image, named after it with @p suffix, import it
  * and refresh the views. The merges of exposures and of coloured lights end the same way.
+ * With @p destination, the DNG is written there instead and not imported: a folder survey imports it. It is
+ * written under a name no import takes for an image, then renamed, so the survey never sees half a file.
  * @return the name of the file written, without its folder, for the caller to tell; free it. NULL when the file
  * could not be written, which an alert then says. */
-static gchar *dt_control_merge_write_dng(dt_control_merge_hdr_t *d, const char *suffix)
+static gchar *dt_control_merge_write_dng(dt_control_merge_hdr_t *d, const char *suffix, const char *destination)
 {
   // normalize by white level to make clipping at 1.0 work as expected
   __OMP_PARALLEL_FOR__()
@@ -586,18 +588,26 @@ static gchar *dt_control_merge_write_dng(dt_control_merge_hdr_t *d, const char *
   char *c = pathname + safe_strlen(pathname);
   while(*c != '.' && c > pathname) c--;
   g_strlcpy(c, suffix, sizeof(pathname) - (c - pathname));
-  const int failed = dt_imageio_write_dng(pathname,
-                                          d->pixels,
-                                          d->wd,
-                                          d->ht,
-                                          exif,
-                                          exif_len,
-                                          d->first_filter,
-                                          (const uint8_t (*)[6])d->first_xtrans,
-                                          1.0f,
-                                          (const float (*))d->wb_coeffs,
-                                          d->adobe_XYZ_to_CAM);
+  if(destination) g_strlcpy(pathname, destination, sizeof(pathname));
+  gchar *partial = destination ? g_strconcat(destination, ".part", NULL) : NULL;
+  int failed = dt_imageio_write_dng(partial ? partial : pathname,
+                                    d->pixels,
+                                    d->wd,
+                                    d->ht,
+                                    exif,
+                                    exif_len,
+                                    d->first_filter,
+                                    (const uint8_t (*)[6])d->first_xtrans,
+                                    1.0f,
+                                    (const float (*))d->wb_coeffs,
+                                    d->adobe_XYZ_to_CAM);
   dt_free(exif);
+  if(partial)
+  {
+    if(!failed) failed = g_rename(partial, pathname) != 0;
+    if(failed) g_unlink(partial);
+    dt_free(partial);
+  }
   if(failed)
   {
     dt_control_alert(_("File operation failed"), _("The merged raw could not be written."), pathname);
@@ -605,6 +615,7 @@ static gchar *dt_control_merge_write_dng(dt_control_merge_hdr_t *d, const char *
   }
 
   gchar *written = g_path_get_basename(pathname);
+  if(destination) return written;
 
   // import new image
   gchar *directory = g_path_get_dirname((const gchar *)pathname);
@@ -685,7 +696,7 @@ static int32_t dt_control_merge_hdr_job_run(dt_job_t *job)
 
   if(d.abort) goto end;
 
-  gchar *written = dt_control_merge_write_dng(&d, "-hdr.dng");
+  gchar *written = dt_control_merge_write_dng(&d, "-hdr.dng", NULL);
   dt_control_job_set_progress(job, 1.0);
   if(!IS_NULL_PTR(written))
   {
@@ -807,15 +818,19 @@ static int dt_control_merge_rgb_process(dt_imageio_module_data_t *datai,
     return 1;
   }
 
-  // the mean of each colour of the mosaic, over the whole frame
+  // the mean of each colour of the mosaic, over the whole frame, and how many of its photosites
+  // reach the white point, which rawprepare has scaled to 1
   double sum[3] = { 0.0, 0.0, 0.0 };
   size_t count[3] = { 0, 0, 0 };
+  size_t at_white[3] = { 0, 0, 0 };
   for(int y = 0; y < d->ht; y++)
     for(int x = 0; x < d->wd; x++)
     {
       const int c = _merge_cfa_colour(d, x, y);
-      sum[c] += ((const float *)ivoid)[(size_t)y * d->wd + x];
+      const float v = ((const float *)ivoid)[(size_t)y * d->wd + x];
+      sum[c] += v;
       count[c]++;
+      if(v >= 0.99f) at_white[c]++;
     }
 
   double mean[3];
@@ -829,6 +844,19 @@ static int dt_control_merge_rgb_process(dt_imageio_module_data_t *datai,
   // a shot lit by one light has its colour well above the others; white light, or two lights, does not
   if(mean[best] <= 0.0 || mean[best] < 1.5 * second)
   {
+    // a colour clipped at the white point is flattened against the others: more than one
+    // photosite in 1,000 of one colour there is read as an overexposed shot, not as a white light
+    gboolean clipped = FALSE;
+    for(int c = 0; c < 3; c++) clipped |= (at_white[c] * 1000 > count[c]);
+    if(clipped)
+    {
+      dt_control_alert(_("RGB merge failed"),
+                       _("This image is overexposed: its light clips the sensor, so its colour cannot be told. Check "
+                         "the exposure of the camera and the power of the light for this shot."),
+                       fullpath);
+      d->abort = TRUE;
+      return 1;
+    }
     dt_control_alert(_("RGB merge failed"),
                      _("One colour of the sensor does not stand out in this image: it is not lit by a single red, "
                        "green or blue light."),
@@ -925,9 +953,11 @@ static GList *_merge_rgb_sort_by_capture(const GList *imgs)
   return g_list_reverse(sorted);
 }
 
-/** Merge the three shots that start at @p first, the @p index-th group of @p groups, into one raw.
+/** Merge the three shots that start at @p first, the @p index-th group of @p groups, into one raw, written at
+ * @p destination when it is set (see dt_control_merge_write_dng()).
  * @return TRUE once the DNG is written; on any failure an alert lists the file and nothing is written. */
-static gboolean _merge_rgb_three(dt_job_t *job, const GList *first, const int index, const int groups)
+static gboolean _merge_rgb_three(dt_job_t *job, const GList *first, const int index, const int groups,
+                                 const char *destination)
 {
   dt_control_merge_hdr_t d = (dt_control_merge_hdr_t){ .abort = FALSE };
 
@@ -965,7 +995,7 @@ static gboolean _merge_rgb_three(dt_job_t *job, const GList *first, const int in
 
   if(complete)
   {
-    gchar *written = dt_control_merge_write_dng(&d, "-rgb.dng");
+    gchar *written = dt_control_merge_write_dng(&d, "-rgb.dng", destination);
     complete = !IS_NULL_PTR(written);
     if(complete) dt_control_log(_("wrote merged RGB `%s'"), written);
     dt_free(written);
@@ -1006,7 +1036,7 @@ static int32_t dt_control_merge_rgb_job_run(dt_job_t *job)
   {
     if(dt_control_job_get_state(job) == DT_JOB_STATE_CANCELLED) break;
 
-    if(_merge_rgb_three(job, first, index, groups))
+    if(_merge_rgb_three(job, first, index, groups, NULL))
       for(int k = 0; k < 3; k++) merged = g_list_prepend(merged, g_list_nth_data(first, k));
     first = g_list_nth(first, 3);
   }
@@ -1989,6 +2019,50 @@ void dt_control_merge_rgb(GList *imgs, const dt_control_merge_sources_t sources)
   dt_control_add_job(dt_control_get_global(), DT_JOB_QUEUE_USER_FG,
                      _images_job_create_with_list(&dt_control_merge_rgb_job_run, N_("merge rgb shots"),
                                                   sources, NULL, PROGRESS_CANCELLABLE, imgs));
+}
+
+typedef struct dt_control_merge_capture_t
+{
+  GList *imgs;
+  dt_control_merge_sources_t sources;
+  char *destination;
+} dt_control_merge_capture_t;
+
+static void _merge_capture_cleanup(void *p)
+{
+  dt_control_merge_capture_t *params = (dt_control_merge_capture_t *)p;
+  g_list_free(params->imgs);
+  dt_free(params->destination);
+  dt_free(params);
+}
+
+static int32_t _merge_rgb_capture_job_run(dt_job_t *job)
+{
+  dt_control_merge_capture_t *params = dt_control_job_get_params(job);
+  dt_control_job_set_progress_message(job, _("merging a frame from red, green and blue shots"));
+  if(_merge_rgb_three(job, params->imgs, 0, 1, params->destination))
+    _merge_dispose_sources(job, params->imgs, params->sources);
+  dt_control_job_set_progress(job, 1.0);
+  return 0;
+}
+
+void dt_control_merge_rgb_capture(GList *imgs, const dt_control_merge_sources_t sources, const char *destination)
+{
+  dt_job_t *job = g_list_length(imgs) == 3 ? dt_control_job_create(&_merge_rgb_capture_job_run, "%s",
+                                                                    N_("merge rgb shots"))
+                                           : NULL;
+  if(IS_NULL_PTR(job))
+  {
+    g_list_free(imgs);
+    return;
+  }
+  dt_control_merge_capture_t *params = g_new0(dt_control_merge_capture_t, 1);
+  params->imgs = imgs;
+  params->sources = sources;
+  params->destination = g_strdup(destination);
+  dt_control_job_add_progress(job, _("merge rgb shots"), TRUE);
+  dt_control_job_set_params(job, params, _merge_capture_cleanup);
+  dt_control_add_job(dt_control_get_global(), DT_JOB_QUEUE_USER_FG, job);
 }
 
 /* Written once, at startup, before any window can ask for it; read from the GUI thread. */

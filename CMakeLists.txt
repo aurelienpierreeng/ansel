@@ -189,6 +189,15 @@ if(NOT LENSFUN_PROBE_FOUND)
           "this probe fail without ever mentioning lensfun itself.")
 endif()
 
+# Camera control in Studio Capture (common/gphoto.c, libs/studio_camera.c) needs libgphoto2.
+# Probed here, above add_subdirectory(tests), for its unit test to see the result too:
+# src/CMakeLists.txt links PkgConfig::GPHOTO2 and builds the module only where it was found.
+# The code calls gp_camera_get_single_config(), which the first 2.5 releases lack: 2.5.27 is
+# asked, not measured.
+if(USE_GPHOTO2)
+  pkg_check_modules(GPHOTO2 IMPORTED_TARGET libgphoto2>=2.5.27)
+endif()
+
 include(ConfigureChecks.cmake)
 
 include(CheckCCompilerFlag)

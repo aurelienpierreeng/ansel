@@ -41,6 +41,27 @@
  */
 void dt_imageio_trichrome_led_correction(GList *imgs, gchar **calibration_paths);
 
+/**
+ * @brief Measure a raw on a spot: the mean of each sensor colour on a square around a point, whether a
+ * photosite of each reaches white there, and the colour that stands out, as under a single LED.
+ *
+ * @details What the Light module's normalization reads of each of its shots. The means are black
+ * subtracted, as fractions of the range from black to white. The colour that stands out is the
+ * brightest, at least 1.5 times each of the two others, as the calibration shots of the LED correction
+ * read it; a spot too dark has none.
+ *
+ * @param path the raw file, which need not be in the library.
+ * @param x, y the point, in fractions of the raw's visible area from its top left corner: where a
+ * camera's focus point is, on its sensor.
+ * @param size the side of the square, in photosites.
+ * @param mean set to the means of red, green and blue.
+ * @param clipped set to whether a photosite of red, green, blue on the square is at white.
+ * @param colour set to the colour that stands out, 0, 1 or 2, or -1 when none does.
+ * @return NULL, or why the file cannot be measured, translated.
+ */
+const char *dt_imageio_trichrome_measure_spot(const char *path, const double x, const double y, const int size,
+                                              double mean[3], gboolean clipped[3], int *colour);
+
 #endif // DT_IMAGEIO_IMAGEIO_TRICHROME_H
 
 // clang-format off
