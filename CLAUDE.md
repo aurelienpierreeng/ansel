@@ -112,6 +112,19 @@ specifics — lives entirely in `gui/alert.c`; a caller never builds or configur
 remain right for what is fine to miss: progress, confirmation, a passing state.
 → [`doc/pipeline-cache.md`](doc/pipeline-cache.md) (the first user: the memory pressure valve)
 
+### 9. A new IOP module is two files: `<name>.c` and `<name>_gui.c`
+
+`<name>.c` is the operator: params and introspection, `commit_params`, the pipe callbacks,
+`process` and `process_cl`; it names no GTK, GDK, cairo or pango symbol. `<name>_gui.c` is the
+panel: the `gui_data` struct, every `gui_*`, every callback, `post_expose`; it is the second source
+of the module's `add_iop()`. Every existing module is to be split that way (Phase 3 of the GTK
+decoupling); a module written in that shape never has to be, and the `toolkit: iop/` counter, which
+does not count `*_gui.c` under `src/iop`, stays where it is. A helper both halves call is a global
+`dt_iop_<name>_*` declared in `iop/<name>.h`, not a `static`.
+
+Enforced: `tools/check_module_boundaries.sh` (`toolkit: iop/` may not exceed its baseline).
+→ [`doc/gtk-decoupling.md`](doc/gtk-decoupling.md)
+
 ---
 
 ## Where the knowledge is
@@ -172,6 +185,7 @@ remain right for what is fine to miss: progress, confirmation, a passing state.
 | [`doc/removal-undo.md`](doc/removal-undo.md) | how removal is undone |
 | [`doc/export.md`](doc/export.md) | export size resolution |
 | [`doc/trichrome.md`](doc/trichrome.md) | merging red, green and blue shots of a film into raws, and correcting the LED mix of one shot |
+| [`doc/silver-retention.md`](doc/silver-retention.md) | the silver retention module (bleach bypass, ENR, NEC; on the negative or the interpositive, with a flash of the negative): its model, what is physics and what is a look, and how to calibrate it on film |
 
 ### Infrastructure
 | Read this | For |

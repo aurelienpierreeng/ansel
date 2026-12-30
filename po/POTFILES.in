@@ -336,6 +336,8 @@ src/iop/drawlayer/io.c
 src/iop/drawlayer/layers.c
 src/iop/drawlayer/runtime.c
 src/iop/drawlayer/worker.c
+src/iop/silverretention.c
+src/iop/silverretention_gui.c
 src/iop/splittoningrgb.c
 src/external/sentry-native/external/breakpad/src/client/linux/minidump_writer/linux_ptrace_dumper_unittest.cc
 src/external/sentry-native/external/breakpad/src/common/dwarf_cfi_to_module.h
