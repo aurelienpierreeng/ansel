@@ -1645,7 +1645,7 @@ static void _blendop_masks_refresh_lists(dt_iop_module_t *module)
   {
     dt_masks_form_t *mask_form = (dt_masks_form_t *)form_node->data;
     if(IS_NULL_PTR(mask_form)) continue;
-    if(mask_form->type & (DT_MASKS_CLONE | DT_MASKS_NON_CLONE)) continue;
+    if(mask_form->type & DT_MASKS_IS_PRIVATE) continue;
     if(!IS_NULL_PTR(group_form) && mask_form->formid == group_form->formid) continue;
     if(!_blendop_masks_is_group_with_shapes(module->dev, mask_form)) continue;
     // Skip groups containing only a single group
@@ -1669,7 +1669,7 @@ static void _blendop_masks_refresh_lists(dt_iop_module_t *module)
   {
     dt_masks_form_t *mask_form = (dt_masks_form_t *)form_node->data;
     if(IS_NULL_PTR(mask_form)) continue;
-    if(mask_form->type & (DT_MASKS_CLONE | DT_MASKS_NON_CLONE)) continue;
+    if(mask_form->type & DT_MASKS_IS_PRIVATE) continue;
     if(!IS_NULL_PTR(group_form) && mask_form->formid == group_form->formid) continue;
     if(_blendop_masks_is_group_with_shapes(module->dev, mask_form)) continue;
 
@@ -2160,28 +2160,7 @@ static void _blendop_masks_group_selection_changed(GtkTreeSelection *selection, 
   dt_dev_masks_selection_change(module->dev, module, formid, FALSE);
 
   // Mark the selected shape as active in the central mask GUI state.
-  if(module->dev && module->dev->form_gui)
-  {
-    gui = module->dev->form_gui;
-    visible_form = dt_masks_get_visible_form(module->dev);
-    const int selected_index = dt_masks_group_index_from_formid(visible_form, formid);
-    if(selected_index >= 0)
-    {
-      gui->group_selected = selected_index;
-      gui->form_selected = TRUE;
-      gui->border_selected = FALSE;
-      gui->source_selected = FALSE;
-      gui->node_selected = FALSE;
-      gui->handle_selected = FALSE;
-      gui->seg_selected = FALSE;
-      gui->handle_border_selected = FALSE;
-      gui->node_selected_idx = -1;
-      gui->form_dragging = FALSE;
-      gui->source_dragging = FALSE;
-      gui->form_rotating = FALSE;
-      gui->pivot_selected = FALSE;
-    }
-  }
+  dt_masks_gui_select_member(module->dev, formid);
   dt_masks_center_view_on_form(module->dev, mask_form);
 }
 
@@ -3692,18 +3671,6 @@ void dt_iop_gui_init_blendif(GtkBox *blendw, dt_iop_module_t *module, GtkWidget 
   }
 }
 
-void dt_iop_gui_init_contours(GtkBox *blendw, dt_iop_module_t *module)
-{
-  dt_iop_gui_blend_data_t *bd = (dt_iop_gui_blend_data_t *)module->gui->blend_data;
-
-  gtk_box_pack_start(blendw, bd->details_slider, FALSE, FALSE, 0);
-  gtk_box_pack_start(blendw, bd->blur_radius_slider, FALSE, FALSE, 0);
-  gtk_box_pack_start(blendw, bd->masks_feathering_guide_combo, FALSE, FALSE, 0);
-  gtk_box_pack_start(blendw, bd->feathering_radius_slider, FALSE, FALSE, 0);
-  gtk_box_pack_start(blendw, bd->brightness_slider, FALSE, FALSE, 0);
-  gtk_box_pack_start(blendw, bd->contrast_slider, FALSE, FALSE, 0);
-}
-
 void dt_iop_gui_blend_masks_update(dt_iop_module_t *module)
 {
   dt_iop_gui_blend_data_t *bd = module->gui ? (dt_iop_gui_blend_data_t *)module->gui->blend_data : NULL;
@@ -4376,6 +4343,62 @@ static GtkWidget *_combobox_new_from_list(dt_iop_module_t *module, const gchar *
   return combo;
 }
 
+// A slider of the contours, which sets @p field
+static GtkWidget *_contour_slider_new(dt_iop_module_t *module, float *field, const float min, const float max,
+                                      const int digits, const char *label, const char *format, const char *tooltip)
+{
+  GtkWidget *slider = dt_bauhaus_slider_new_with_range(dt_bauhaus_get_global(), DT_GUI_MODULE(module), min, max, 0,
+                                                       0.0, digits);
+  dt_bauhaus_disable_module_list(slider);
+  dt_bauhaus_set_use_default_callback(slider);
+  dt_bauhaus_disable_accels(slider);
+  dt_bauhaus_widget_set_field(slider, field, DT_INTROSPECTION_TYPE_FLOAT);
+  dt_bauhaus_widget_set_label(slider, label);
+  dt_bauhaus_slider_set_format(slider, format);
+  gtk_widget_set_tooltip_text(slider, tooltip);
+  g_object_set_data(G_OBJECT(slider), "dt-blendop-header-update", GINT_TO_POINTER(TRUE));
+  return slider;
+}
+
+void dt_iop_gui_contours_init(dt_iop_module_t *module, const dt_develop_name_value_t *guides, GtkBox *box,
+                              dt_iop_gui_contours_t *contours)
+{
+  dt_develop_blend_params_t *const params = module->blend_params;
+
+  contours->blur_radius = _contour_slider_new(module, &params->blur_radius, 0.0f, 100.0f, 1, N_("blurring radius"),
+                                              " px", _("radius for gaussian blur of blend mask"));
+  contours->feathering_guide = _combobox_new_from_list(module, _("feathering guide"), guides,
+                                                       &params->feathering_guide,
+                                                       _("choose to guide mask by input or output image and"
+                                                         "\nchoose to apply feathering before or after mask blur"));
+  g_object_set_data(G_OBJECT(contours->feathering_guide), "dt-blendop-header-update", GINT_TO_POINTER(TRUE));
+  contours->feathering_radius = _contour_slider_new(module, &params->feathering_radius, 0.0f, 250.0f, 1,
+                                                    N_("feathering radius"), " px",
+                                                    _("spatial radius of feathering"));
+  contours->brightness = _contour_slider_new(module, &params->brightness, -1.0f, 1.0f, 2,
+                                             N_("Feathering mask opacity"), "%",
+                                             _("shifts and tilts the tone curve of the blend mask to adjust its "
+                                               "brightness without affecting fully transparent/fully opaque "
+                                               "regions"));
+  contours->contrast = _contour_slider_new(module, &params->contrast, -1.0f, 1.0f, 2,
+                                           N_("Feathering mask contrast"), "%",
+                                           _("gives the tone curve of the blend mask an s-like shape to "
+                                             "adjust its contrast"));
+
+  GtkWidget *const widgets[] = { contours->blur_radius, contours->feathering_guide, contours->feathering_radius,
+                                 contours->brightness, contours->contrast };
+  for(size_t i = 0; i < G_N_ELEMENTS(widgets); i++) gtk_box_pack_start(box, widgets[i], FALSE, FALSE, 0);
+}
+
+void dt_iop_gui_contours_update(const dt_iop_gui_contours_t *contours, const dt_develop_blend_params_t *params)
+{
+  dt_bauhaus_combobox_set_from_value(contours->feathering_guide, params->feathering_guide);
+  dt_bauhaus_slider_set(contours->feathering_radius, params->feathering_radius);
+  dt_bauhaus_slider_set(contours->blur_radius, params->blur_radius);
+  dt_bauhaus_slider_set(contours->brightness, params->brightness);
+  dt_bauhaus_slider_set(contours->contrast, params->contrast);
+}
+
 static void _notebook_append_full_width_page(GtkWidget *notebook, GtkWidget *page, const gchar *label)
 {
   GtkWidget *tab = gtk_label_new(label);
@@ -4623,12 +4646,7 @@ void dt_iop_gui_update_blending(dt_iop_module_t *module)
   dt_bauhaus_combobox_set_from_value(bd->masks_invert_combo,
                                      module->blend_params->mask_combine & DEVELOP_COMBINE_INV);
   dt_bauhaus_slider_set(bd->opacity_slider, module->blend_params->opacity);
-  dt_bauhaus_combobox_set_from_value(bd->masks_feathering_guide_combo,
-                                     module->blend_params->feathering_guide);
-  dt_bauhaus_slider_set(bd->feathering_radius_slider, module->blend_params->feathering_radius);
-  dt_bauhaus_slider_set(bd->blur_radius_slider, module->blend_params->blur_radius);
-  dt_bauhaus_slider_set(bd->brightness_slider, module->blend_params->brightness);
-  dt_bauhaus_slider_set(bd->contrast_slider, module->blend_params->contrast);
+  dt_iop_gui_contours_update(&bd->contours, module->blend_params);
   dt_bauhaus_slider_set(bd->details_slider, module->blend_params->details);
 
   /* reset all alternative display modes for blendif */
@@ -4711,28 +4729,28 @@ void dt_iop_gui_update_blending(dt_iop_module_t *module)
     gtk_widget_hide(GTK_WIDGET(bd->showmask));
 
     // disable also guided filters on RAW based color space
-    gtk_widget_set_sensitive(bd->masks_feathering_guide_combo, FALSE);
-    gtk_widget_hide(bd->masks_feathering_guide_combo);
-    gtk_widget_set_sensitive(bd->feathering_radius_slider, FALSE);
-    gtk_widget_hide(bd->feathering_radius_slider);
-    gtk_widget_set_sensitive(bd->brightness_slider, FALSE);
-    gtk_widget_hide(bd->brightness_slider);
-    gtk_widget_set_sensitive(bd->contrast_slider, FALSE);
-    gtk_widget_hide(bd->contrast_slider);
+    gtk_widget_set_sensitive(bd->contours.feathering_guide, FALSE);
+    gtk_widget_hide(bd->contours.feathering_guide);
+    gtk_widget_set_sensitive(bd->contours.feathering_radius, FALSE);
+    gtk_widget_hide(bd->contours.feathering_radius);
+    gtk_widget_set_sensitive(bd->contours.brightness, FALSE);
+    gtk_widget_hide(bd->contours.brightness);
+    gtk_widget_set_sensitive(bd->contours.contrast, FALSE);
+    gtk_widget_hide(bd->contours.contrast);
     gtk_widget_set_sensitive(bd->details_slider, FALSE);
     gtk_widget_hide(bd->details_slider);
   }
   else
   {
     gtk_widget_show(GTK_WIDGET(bd->showmask));
-    gtk_widget_set_sensitive(bd->masks_feathering_guide_combo, TRUE);
-    gtk_widget_show(bd->masks_feathering_guide_combo);
-    gtk_widget_set_sensitive(bd->feathering_radius_slider, TRUE);
-    gtk_widget_show(bd->feathering_radius_slider);
-    gtk_widget_set_sensitive(bd->brightness_slider, TRUE);
-    gtk_widget_show(bd->brightness_slider);
-    gtk_widget_set_sensitive(bd->contrast_slider, TRUE);
-    gtk_widget_show(bd->contrast_slider);
+    gtk_widget_set_sensitive(bd->contours.feathering_guide, TRUE);
+    gtk_widget_show(bd->contours.feathering_guide);
+    gtk_widget_set_sensitive(bd->contours.feathering_radius, TRUE);
+    gtk_widget_show(bd->contours.feathering_radius);
+    gtk_widget_set_sensitive(bd->contours.brightness, TRUE);
+    gtk_widget_show(bd->contours.brightness);
+    gtk_widget_set_sensitive(bd->contours.contrast, TRUE);
+    gtk_widget_show(bd->contours.contrast);
     /* show details slider only if it was used in an old edit (non-zero) */
     const gboolean show_details = (module->blend_params->details != 0.0f);
     gtk_widget_set_visible(bd->details_slider, show_details);
@@ -4889,11 +4907,7 @@ void dt_iop_gui_cleanup_blending_body(dt_iop_module_t *module)
   bd->blend_mode_parameter_slider = NULL;
   bd->masks_invert_combo = NULL;
   bd->opacity_slider = NULL;
-  bd->masks_feathering_guide_combo = NULL;
-  bd->feathering_radius_slider = NULL;
-  bd->blur_radius_slider = NULL;
-  bd->contrast_slider = NULL;
-  bd->brightness_slider = NULL;
+  bd->contours = (dt_iop_gui_contours_t){ 0 };
   bd->channel_boost_factor_slider = NULL;
   bd->details_slider = NULL;
   bd->masks_combo = NULL;
@@ -5057,55 +5071,6 @@ void dt_iop_gui_init_blending_body(GtkWidget *container, dt_iop_module_t *module
   g_signal_connect(G_OBJECT(bd->details_slider), "value-changed", G_CALLBACK(_blendop_blendif_details_callback), bd);
   gtk_widget_hide(bd->details_slider);
 
-  bd->blur_radius_slider = dt_bauhaus_slider_new_with_range(dt_bauhaus_get_global(), DT_GUI_MODULE(module), 0.0, 100.0, 0, 0.0, 1);
-  dt_bauhaus_disable_module_list(bd->blur_radius_slider);
-  dt_bauhaus_set_use_default_callback(bd->blur_radius_slider);
-  dt_bauhaus_disable_accels(bd->blur_radius_slider);
-  dt_bauhaus_widget_set_field(bd->blur_radius_slider, &module->blend_params->blur_radius, DT_INTROSPECTION_TYPE_FLOAT);
-  dt_bauhaus_widget_set_label(bd->blur_radius_slider, N_("blurring radius"));
-  dt_bauhaus_slider_set_format(bd->blur_radius_slider, " px");
-  gtk_widget_set_tooltip_text(bd->blur_radius_slider, _("radius for gaussian blur of blend mask"));
-  g_object_set_data(G_OBJECT(bd->blur_radius_slider), "dt-blendop-header-update", GINT_TO_POINTER(TRUE));
-
-  bd->masks_feathering_guide_combo = _combobox_new_from_list(module, _("feathering guide"), dt_develop_feathering_guide_names,
-                                                             &module->blend_params->feathering_guide,
-                                                             _("choose to guide mask by input or output image and"
-                                                               "\nchoose to apply feathering before or after mask blur"));
-  g_object_set_data(G_OBJECT(bd->masks_feathering_guide_combo), "dt-blendop-header-update", GINT_TO_POINTER(TRUE));
-
-  bd->feathering_radius_slider = dt_bauhaus_slider_new_with_range(dt_bauhaus_get_global(), DT_GUI_MODULE(module), 0.0, 250.0, 0, 0.0, 1);
-  dt_bauhaus_disable_module_list(bd->feathering_radius_slider);
-  dt_bauhaus_set_use_default_callback(bd->feathering_radius_slider);
-  dt_bauhaus_disable_accels(bd->feathering_radius_slider);
-  dt_bauhaus_widget_set_field(bd->feathering_radius_slider, &module->blend_params->feathering_radius, DT_INTROSPECTION_TYPE_FLOAT);
-  dt_bauhaus_widget_set_label(bd->feathering_radius_slider, N_("feathering radius"));
-  dt_bauhaus_slider_set_format(bd->feathering_radius_slider, " px");
-  gtk_widget_set_tooltip_text(bd->feathering_radius_slider, _("spatial radius of feathering"));
-  g_object_set_data(G_OBJECT(bd->feathering_radius_slider), "dt-blendop-header-update", GINT_TO_POINTER(TRUE));
-
-  bd->brightness_slider = dt_bauhaus_slider_new_with_range(dt_bauhaus_get_global(), DT_GUI_MODULE(module), -1.0, 1.0, 0, 0.0, 2);
-  dt_bauhaus_disable_module_list(bd->brightness_slider);
-  dt_bauhaus_set_use_default_callback(bd->brightness_slider);
-  dt_bauhaus_disable_accels(bd->brightness_slider);
-  dt_bauhaus_widget_set_field(bd->brightness_slider, &module->blend_params->brightness, DT_INTROSPECTION_TYPE_FLOAT);
-  dt_bauhaus_widget_set_label(bd->brightness_slider, N_("Feathering mask opacity"));
-  dt_bauhaus_slider_set_format(bd->brightness_slider, "%");
-  gtk_widget_set_tooltip_text(bd->brightness_slider, _("shifts and tilts the tone curve of the blend mask to adjust its "
-                                                       "brightness without affecting fully transparent/fully opaque "
-                                                       "regions"));
-  g_object_set_data(G_OBJECT(bd->brightness_slider), "dt-blendop-header-update", GINT_TO_POINTER(TRUE));
-
-  bd->contrast_slider = dt_bauhaus_slider_new_with_range(dt_bauhaus_get_global(), DT_GUI_MODULE(module), -1.0, 1.0, 0, 0.0, 2);
-  dt_bauhaus_disable_module_list(bd->contrast_slider);
-  dt_bauhaus_set_use_default_callback(bd->contrast_slider);
-  dt_bauhaus_disable_accels(bd->contrast_slider);
-  dt_bauhaus_widget_set_field(bd->contrast_slider, &module->blend_params->contrast, DT_INTROSPECTION_TYPE_FLOAT);
-  dt_bauhaus_widget_set_label(bd->contrast_slider, N_("Feathering mask contrast"));
-  dt_bauhaus_slider_set_format(bd->contrast_slider, "%");
-  gtk_widget_set_tooltip_text(bd->contrast_slider, _("gives the tone curve of the blend mask an s-like shape to "
-                                                     "adjust its contrast"));
-  g_object_set_data(G_OBJECT(bd->contrast_slider), "dt-blendop-header-update", GINT_TO_POINTER(TRUE));
-
   /* separator between global blending options and the masking sub-modes notebook */
   GtkWidget *blend_separator = gtk_separator_new(GTK_ORIENTATION_HORIZONTAL);
   gtk_widget_set_name(blend_separator, "blending-separator");
@@ -5144,7 +5109,8 @@ void dt_iop_gui_init_blending_body(GtkWidget *container, dt_iop_module_t *module
 
   /* Contours page */
   _blendop_create_notebook_page(bd->blending_notebook, _("Contours"), dt_get_help_url("masks_refinement"), &bd->contours_content);
-  dt_iop_gui_init_contours(GTK_BOX(bd->contours_content), module);
+  gtk_box_pack_start(GTK_BOX(bd->contours_content), bd->details_slider, FALSE, FALSE, 0);
+  dt_iop_gui_contours_init(module, dt_develop_feathering_guide_names, GTK_BOX(bd->contours_content), &bd->contours);
 
   /* Init all GUI states from module params */
   const unsigned int mask_mode = module->blend_params->mask_mode;

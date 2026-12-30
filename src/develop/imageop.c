@@ -1415,7 +1415,7 @@ static uint64_t _iop_blendop_hash(const dt_iop_module_t *module, const dt_develo
   // Blend params are always inited even when module doesn't support blending
   hash = dt_hash(hash, (const char *)blend_params, sizeof(dt_develop_blend_params_t));
 
-  if(module->flags() & IOP_FLAGS_SUPPORTS_BLENDING)
+  if(module->flags() & (IOP_FLAGS_SUPPORTS_BLENDING | IOP_FLAGS_INTERNAL_MASKS))
   {
     // The caller owns the choice of forms list: a pipe's commit passes the forms the pipe is synced
     // to and renders from (dt_dev_pixelpipe_t.forms), a history item the live dev->forms

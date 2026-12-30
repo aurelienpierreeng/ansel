@@ -119,6 +119,7 @@ typedef struct dt_bauhaus_slider_data_t
   const char *format;   // numeric value is printed with this format
   float factor;         // multiplication factor before printing
   float offset;         // addition before printing
+  char *(*text)(float shown); // the text of the value as shown, after factor and offset; NULL prints it with format
 
   gboolean is_dragging;      // indicates is mouse is dragging slider
 } dt_bauhaus_slider_data_t;
@@ -370,6 +371,9 @@ void dt_bauhaus_slider_reset(GtkWidget *widget);
 void dt_bauhaus_slider_set_format(GtkWidget *w, const char *format);
 void dt_bauhaus_slider_set_factor(GtkWidget *w, float factor);
 void dt_bauhaus_slider_set_offset(GtkWidget *w, float offset);
+// The text a slider shows for its value, after factor and offset, which @p text returns newly allocated; NULL
+// goes back to the number printed with the slider's digits and format.
+void dt_bauhaus_slider_set_text_func(GtkWidget *w, char *(*text)(float shown));
 void dt_bauhaus_slider_set_stop(GtkWidget *widget, float stop, float r, float g, float b);
 void dt_bauhaus_slider_clear_stops(GtkWidget *widget);
 void dt_bauhaus_slider_set_default(GtkWidget *widget, float def);
@@ -410,6 +414,9 @@ void dt_bauhaus_combobox_insert_full(GtkWidget *widget, const char *text, dt_bau
 // Insert before public index pos, or at the end when pos == dt_bauhaus_combobox_length().
 void dt_bauhaus_combobox_insert_separator(GtkWidget *widget, int pos);
 void dt_bauhaus_combobox_insert_separator_with_height(GtkWidget *widget, int pos, float row_height_factor);
+// A section title: a row naming the entries below it, inserted before the entry whose value is `value`. Like a
+// separator, it is never selected and does not count in public indexes. FALSE when no entry has that value.
+gboolean dt_bauhaus_combobox_insert_section(GtkWidget *widget, const char *text, int value);
 int dt_bauhaus_combobox_length(GtkWidget *widget);
 void dt_bauhaus_combobox_set_editable(GtkWidget *w, int editable);
 void dt_bauhaus_combobox_set_selected_text_align(GtkWidget *widget, const dt_bauhaus_combobox_alignment_t text_align);

@@ -1,6 +1,7 @@
 /*
  *    This file is part of Ansel,
  *    Copyright (C) 2026 Aurélien PIERRE.
+ *    Copyright (C) 2026 Guillaume Stutin.
  *
  *    Ansel is free software: you can redistribute it and/or modify
  *    it under the terms of the GNU General Public License as published by
@@ -54,7 +55,9 @@ static void _notebook_size_callback(GtkNotebook *notebook, GdkRectangle *allocat
     for(int i = 0; i < n; i++)
       gtk_widget_set_size_request(sizes[i].data, sizes[i].minimum_size, -1);
 
-    gtk_widget_size_allocate(GTK_WIDGET(notebook), allocation);
+    // Lay the tabs out again in the allocation we were given. gtk_widget_size_allocate() would take the margins
+    // of the notebook off it once more and emit this signal again, without end as the size never settles.
+    GTK_WIDGET_GET_CLASS(notebook)->size_allocate(GTK_WIDGET(notebook), allocation);
 
     for(int i = 0; i < n; i++)
       gtk_widget_set_size_request(sizes[i].data, -1, -1);

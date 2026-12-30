@@ -702,6 +702,67 @@ static void _develop_blend_process_mask_tone_curve(float *const restrict mask, c
   }
 }
 
+int dt_develop_blend_refine_mask(const dt_develop_blend_params_t *const params,
+                                 const dt_dev_pixelpipe_iop_t *const piece, const float *const input,
+                                 const float *const output, const float opacity, float *const mask)
+{
+  _develop_mask_post_processing operations[3];
+  const size_t count = _develop_mask_get_post_operations(params, piece, operations);
+
+  const dt_iop_roi_t *const roi_in = &piece->roi_in;
+  const dt_iop_roi_t *const roi_out = &piece->roi_out;
+  const size_t ch = piece->dsc_in.channels;
+  const int xoffs = roi_out->x - roi_in->x;
+  const int yoffs = roi_out->y - roi_in->y;
+  const int owidth = roi_out->width;
+  const int oheight = roi_out->height;
+  const gboolean rois_equal = roi_in->width == owidth || roi_in->height == oheight || xoffs == 0 || yoffs == 0;
+  // a module that does not blend has no blending colorspace: its input's is the guide's
+  const float guide_weight
+      = dt_iop_colorspace_is_rgb(dt_develop_blend_colorspace(piece, piece->dsc_in.cst)) ? 100.0f : 1.0f;
+
+  // the operations the settings ask for, in their order
+  for(size_t index = 0; index < count; ++index)
+  {
+    if(operations[index] == DEVELOP_MASK_POST_FEATHER_IN && !rois_equal)
+    {
+      // the input reaches beyond the mask: its part under the mask is the guide
+      float *const restrict guide = _develop_blend_process_copy_region(input, ch * roi_in->width, ch * xoffs,
+                                                                       ch * yoffs, ch * owidth, ch * oheight);
+      if(IS_NULL_PTR(guide)) return 1;
+      const int failed = _develop_blend_process_feather(guide, mask, owidth, oheight, ch, guide_weight,
+                                                        params->feathering_radius, roi_out->scale);
+      _develop_blend_process_free_region(guide);
+      if(failed) return 1;
+    }
+    else if(operations[index] == DEVELOP_MASK_POST_FEATHER_IN || operations[index] == DEVELOP_MASK_POST_FEATHER_OUT)
+    {
+      const float *const guide = (operations[index] == DEVELOP_MASK_POST_FEATHER_IN) ? input : output;
+      if(_develop_blend_process_feather(guide, mask, owidth, oheight, ch, guide_weight, params->feathering_radius,
+                                        roi_out->scale)
+         != 0)
+        return 1;
+    }
+    else if(operations[index] == DEVELOP_MASK_POST_BLUR)
+    {
+      const float sigma = params->blur_radius * roi_out->scale;
+      const float mmax[] = { 1.0f };
+      const float mmin[] = { 0.0f };
+
+      dt_gaussian_t *g = dt_gaussian_init(owidth, oheight, 1, mmax, mmin, sigma, 0);
+      if(g)
+      {
+        dt_gaussian_blur(g, mask, mask);
+        dt_gaussian_free(g);
+      }
+    }
+    else if(operations[index] == DEVELOP_MASK_POST_TONE_CURVE)
+      _develop_blend_process_mask_tone_curve(mask, (size_t)owidth * oheight, params->contrast, params->brightness,
+                                             opacity);
+  }
+  return 0;
+}
+
 // Releases the raster mask line a lookup handed back without a buffer. A line created here and left
 // empty is flagged while held, so its release removes it.
 static void _develop_blend_release_mask_entry(dt_pixel_cache_entry_t *mask_entry, const int created)
@@ -760,7 +821,6 @@ int dt_develop_blend_process(struct dt_iop_module_t *self, dt_dev_pixelpipe_t *p
   // blend mask is still the uniform opacity mask written into alpha below.
   const gboolean preview_mask_mode = top_enabled;
 
-  const size_t ch = piece->dsc_in.channels;           // the number of channels in the buffer
   const int xoffs = roi_out->x - roi_in->x;
   const int yoffs = roi_out->y - roi_in->y;
   const int iwidth = roi_in->width;
@@ -770,7 +830,6 @@ int dt_develop_blend_process(struct dt_iop_module_t *self, dt_dev_pixelpipe_t *p
   const size_t buffsize = (size_t)owidth * oheight;
   const float iscale = roi_in->scale;
   const float oscale = roi_out->scale;
-  const gboolean rois_equal = iwidth == owidth || iheight == oheight || xoffs == 0 || yoffs == 0;
 
   // In most cases of blending-enabled modules input and output of the module have
   // the exact same dimensions. Only in very special cases we allow a module's input
@@ -798,11 +857,6 @@ int dt_develop_blend_process(struct dt_iop_module_t *self, dt_dev_pixelpipe_t *p
 
   // get channel max values depending on colorspace
   const dt_develop_blend_colorspace_t blend_csp = d->blend_cst;
-  const dt_iop_colorspace_type_t cst = dt_develop_blend_colorspace(piece, IOP_CS_NONE);
-
-  // obtaining the list of mask operations to perform
-  _develop_mask_post_processing post_operations[3];
-  const size_t post_operations_size = _develop_mask_get_post_operations(d, piece, post_operations);
 
   // get the clipped opacity value  0 - 1
   const float opacity = fminf(fmaxf(d->opacity / 100.0f, 0.0f), 1.0f);
@@ -901,59 +955,10 @@ int dt_develop_blend_process(struct dt_iop_module_t *self, dt_dev_pixelpipe_t *p
     }
 
     // post processing the mask
-    for(size_t index = 0; index < post_operations_size; ++index)
+    if(dt_develop_blend_refine_mask(d, piece, (const float *)ivoid, (const float *)ovoid, opacity, mask) != 0)
     {
-      _develop_mask_post_processing operation = post_operations[index];
-      if(operation == DEVELOP_MASK_POST_FEATHER_IN)
-      {
-        const float guide_weight = dt_iop_colorspace_is_rgb(cst) ? 100.0f : 1.0f;
-        float *restrict guide = (float *restrict)ivoid;
-        if(!rois_equal)
-          guide = _develop_blend_process_copy_region(guide, ch * iwidth, ch * xoffs, ch * yoffs,
-                                                     ch * owidth, ch * oheight);
-        if(!guide)
-        {
-          dt_pixelpipe_cache_free_align(_mask);
-          return 1;
-        }
-        if(_develop_blend_process_feather(guide, mask, owidth, oheight, ch, guide_weight,
-                                          d->feathering_radius, roi_out->scale) != 0)
-        {
-          if(!rois_equal)
-            _develop_blend_process_free_region(guide);
-          dt_pixelpipe_cache_free_align(_mask);
-          return 1;
-        }
-        if(!rois_equal)
-          _develop_blend_process_free_region(guide);
-      }
-      else if(operation == DEVELOP_MASK_POST_FEATHER_OUT)
-      {
-        const float guide_weight = dt_iop_colorspace_is_rgb(cst) ? 100.0f : 1.0f;
-        if(_develop_blend_process_feather((const float *const restrict)ovoid, mask, owidth, oheight, ch,
-                                          guide_weight, d->feathering_radius, roi_out->scale) != 0)
-        {
-          dt_pixelpipe_cache_free_align(_mask);
-          return 1;
-        }
-      }
-      else if(operation == DEVELOP_MASK_POST_BLUR)
-      {
-        const float sigma = d->blur_radius * roi_out->scale;
-        const float mmax[] = { 1.0f };
-        const float mmin[] = { 0.0f };
-
-        dt_gaussian_t *g = dt_gaussian_init(owidth, oheight, 1, mmax, mmin, sigma, 0);
-        if(g)
-        {
-          dt_gaussian_blur(g, mask, mask);
-          dt_gaussian_free(g);
-        }
-      }
-      else if(operation == DEVELOP_MASK_POST_TONE_CURVE)
-      {
-        _develop_blend_process_mask_tone_curve(mask, buffsize, d->contrast, d->brightness, opacity);
-      }
+      dt_pixelpipe_cache_free_align(_mask);
+      return 1;
     }
   }
 

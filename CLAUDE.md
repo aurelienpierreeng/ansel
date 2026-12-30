@@ -112,6 +112,19 @@ specifics — lives entirely in `gui/alert.c`; a caller never builds or configur
 remain right for what is fine to miss: progress, confirmation, a passing state.
 → [`doc/pipeline-cache.md`](doc/pipeline-cache.md) (the first user: the memory pressure valve)
 
+### 9. A new IOP module is two files: `<name>.c` and `<name>_gui.c`
+
+`<name>.c` is the operator: params and introspection, `commit_params`, the pipe callbacks,
+`process` and `process_cl`; it names no GTK, GDK, cairo or pango symbol. `<name>_gui.c` is the
+panel: the `gui_data` struct, every `gui_*`, every callback, `post_expose`; it is the second source
+of the module's `add_iop()`. Every existing module is to be split that way (Phase 3 of the GTK
+decoupling); a module written in that shape never has to be, and the `toolkit: iop/` counter, which
+does not count `*_gui.c` under `src/iop`, stays where it is. A helper both halves call is a global
+`dt_iop_<name>_*` declared in `iop/<name>.h`, not a `static`.
+
+Enforced: `tools/check_module_boundaries.sh` (`toolkit: iop/` may not exceed its baseline).
+→ [`doc/gtk-decoupling.md`](doc/gtk-decoupling.md)
+
 ---
 
 ## Where the knowledge is
@@ -159,6 +172,7 @@ remain right for what is fine to miss: progress, confirmation, a passing state.
 | Read this | For |
 |---|---|
 | [`doc/iop-notes.md`](doc/iop-notes.md) | per-module findings (ashift, retouch, toneequal, …) |
+| [`doc/negadoctor.md`](doc/negadoctor.md) | negadoctor: densities and black points, the wands, the print on a paper, what a scan reads, dodge and burn |
 | [`doc/color-picker.md`](doc/color-picker.md) | what a module picker's min/max are, and where the global picker's lie on the image and the scope; click = point, drag = area; the picking modifier |
 | [`doc/drawlayer.md`](doc/drawlayer.md) | the drawlayer module in full |
 | [`doc/retouch-result-memo.md`](doc/retouch-result-memo.md) | retouch's per-shape memo |

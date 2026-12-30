@@ -470,19 +470,29 @@ fi
 # so a test moving out of src/ lowers it -- but nothing about the module's enclosure changed,
 # and the test still names those types. Lowered because the rule is that a count which falls
 # is written down, not because ground was won here.
-masks_include_baseline=18
+# 18 -> 19 with iop/negadoctor/dodge.c: dodge and burn draws its shapes in negadoctor's own mask group and
+# renders them into its map, through the module's functions, by id and by value. 19 -> 20 when that file was
+# split into its pipeline half, dodge.c, and its tab, dodge_gui.c: both resolve the shapes, one in the run's
+# snapshot and one in the darkroom's forms, so one consumer is now two files.
+masks_include_baseline=20
 # 11 -> 12 when develop/dev_history_gui.c started ending a shape creation session: every widget
 # commit and every history reload goes through it, and it asks dt_masks_form_exit_creation(),
 # naming no masks struct member.
-masks_gui_include_baseline=12
+# 12 -> 13 with iop/negadoctor/dodge.c, for its shape buttons, edit mode and the selection of a shape on the
+# image, which it asks dt_masks_gui_select_member() for.
+masks_gui_include_baseline=13
 masks_types_include_baseline=4
-masks_group_include_baseline=4
+# 4 -> 5 with iop/negadoctor/dodge.c, which reads its shapes through dt_masks_group_copy_members() and
+# dt_masks_form_get_info(): by value, the interface this header is there for. 5 -> 6 when dodge.c was split
+# into dodge.c and dodge_gui.c: the map and the list of shapes both copy the group's members.
+masks_group_include_baseline=6
 # 75 -> 73 when the shape manager's "Add shape ..." menu took a shape's id and kind from
 # dt_masks_form_get_info() instead of reading them off the form. 73 -> 68 when retouch's ROI
 # planning and its CPU/OpenCL shape loops read group members through rt_pipe_member_form() /
-# rt_prepare_shape().
-masks_member_baseline=68
-masks_write_baseline=16
+# rt_prepare_shape(). 68 -> 59, and 16 -> 7 writes, when blend_gui.c selected a shape on the image through
+# dt_masks_gui_select_member() instead of setting the form GUI's selection fields itself.
+masks_member_baseline=59
+masks_write_baseline=7
 masks_alloc_baseline=1
 # 73 -> 67 when the pipe's snapshot release went through dt_masks_forms_snapshot_release() and
 # retouch resolved every pipeline-side shape through dt_masks_get_from_id_in_pipe().
@@ -597,6 +607,13 @@ findings=$((findings + masks_findings))
 # Files, not occurrences: the file is the unit that gets split, and one GtkWidget in a header
 # is as disqualifying as forty in a callback.
 #
+# In src/iop only, a file named *_gui.c is not counted: it is the panel half of a split module,
+# where doc/gtk-decoupling.md (Phase 3) puts the GTK code, so counting it would score a split
+# module the same as an unsplit one. The operator half, <name>.c, is still counted. src/develop
+# keeps counting its *_gui.c files: blend_gui.c, dev_history_gui.c, imageop_gui.c and
+# masks/masks_gui.c sit in the backend directory and are meant to leave it (Phase 4), which is
+# what that baseline measures.
+#
 # KNOWN BLIND SPOT, stated here so this number is not read as more than it is: every src/iop
 # translation unit is compiled with GTK already in scope, because src/iop/CMakeLists.txt:5-6
 # does `add_definitions(-include iop/iop_api.h)` and develop/iop_api.h:44-45 includes
@@ -607,7 +624,7 @@ findings=$((findings + masks_findings))
 # NAMES a toolkit symbol", not "IOP objects no longer link against GTK". Both are worth having;
 # they are not the same claim.
 toolkit_develop_baseline=20
-toolkit_iop_baseline=97
+toolkit_iop_baseline=96
 toolkit_imageio_baseline=12
 toolkit_pixel_baseline=0
 toolkit_caches_baseline=0
@@ -628,8 +645,9 @@ toolkit_math_baseline=0
 # Comments are stripped first: a file that only MENTIONS GTK in prose is toolkit-free, and the
 # doc comments in this tree talk about GTK constantly.
 count_toolkit() {
-  ${PYTHON:-python3} - "$1" <<'PYEOF'
+  ${PYTHON:-python3} - "$1" "$2" <<'PYEOF'
 import os, re, sys
+skip_panels = sys.argv[2] == 'iop'
 ident = re.compile(r'\b(?:Gtk[A-Z]\w*|Gdk[A-Z]\w*|GTK_[A-Z]\w*|GDK_[A-Z]\w*|cairo_[a-z]\w*|PangoLayout\w*)\b')
 inc = re.compile(r'^\s*#\s*include\s*[<"](?:gtk/|gdk/|cairo|pango)', re.M)
 hits = 0
@@ -639,6 +657,8 @@ for root, _, names in os.walk(sys.argv[1]):
         continue
     for n in names:
         if not n.endswith(('.c', '.h', '.cc', '.cpp', '.hpp')):
+            continue
+        if skip_panels and n.endswith('_gui.c'):
             continue
         try:
             text = open(os.path.join(root, n), encoding='utf-8', errors='replace').read()
@@ -657,7 +677,7 @@ for module in develop iop imageio pixel caches database metadata history system 
   # A module that moved would otherwise score 0 here: os.walk on a path that does not exist
   # yields nothing and raises nothing, which is indistinguishable from a clean scan.
   require_path "toolkit counter for ${module}/" "src/${module}" || continue
-  now=$(count_toolkit "src/${module}")
+  now=$(count_toolkit "src/${module}" "${module}")
   eval "base=\${toolkit_${module}_baseline}"
   printf 'toolkit:       %-9s %3d files name a toolkit type (baseline %d).\n' "${module}/" "${now}" "${base}"
   if [ "${now}" -gt "${base}" ]; then

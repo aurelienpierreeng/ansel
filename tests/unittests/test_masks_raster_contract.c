@@ -228,14 +228,22 @@ static void _form_info_describes_a_shape(void **state)
   assert_int_equal(info.formid, 4242);
   assert_int_equal(info.version, 6);
   assert_false(info.is_group);
-  assert_false(info.is_retouch);
+  assert_false(info.is_private);
   assert_int_equal(info.member_count, 0);   // not a group
   assert_string_equal(info.name, "circle #2");
 
   // A clone shape belongs to retouch, and the predicate for that was hand-written in eight files.
   form.type = DT_MASKS_CIRCLE | DT_MASKS_CLONE;
   assert_true(dt_masks_form_get_info(&form, &info));
-  assert_true(info.is_retouch);
+  assert_true(info.is_private);
+  assert_true(dt_masks_form_uses_spot_defaults(&form));
+
+  // A module's own shape is just as private, but is created with the drawn masks' settings: the
+  // two used to be one test, and the wheel then wrote spots/ keys the shape never read.
+  form.type = DT_MASKS_GRADIENT | DT_MASKS_MODULE_OWNED;
+  assert_true(dt_masks_form_get_info(&form, &info));
+  assert_true(info.is_private);
+  assert_false(dt_masks_form_uses_spot_defaults(&form));
 }
 
 static void _form_info_leaves_out_untouched_on_failure(void **state)
