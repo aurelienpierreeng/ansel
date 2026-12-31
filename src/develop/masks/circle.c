@@ -296,6 +296,37 @@ static int _change_size(dt_masks_form_t *form, dt_masks_form_gui_t *gui, struct 
   return 1;
 }
 
+int dt_masks_circle_add(dt_develop_t *dev, struct dt_iop_module_t *module, const float center[2],
+                        const float radius, const float border, const float *source_offset)
+{
+  dt_masks_node_circle_t *circle = (dt_masks_node_circle_t *)malloc(sizeof(dt_masks_node_circle_t));
+  if(IS_NULL_PTR(circle)) return 0;
+
+  // create_ext registers the form in dev->allforms, the creator's claim released at teardown;
+  // dt_masks_gui_form_save_creation() takes dev->forms's own reference
+  const dt_masks_type_t source_type = IS_NULL_PTR(source_offset) ? DT_MASKS_NON_CLONE : DT_MASKS_CLONE;
+  dt_masks_form_t *mask_form = dt_masks_create_ext(dev, DT_MASKS_CIRCLE | source_type);
+  if(IS_NULL_PTR(mask_form))
+  {
+    dt_free(circle);
+    return 0;
+  }
+
+  // the radius is not held to FADING_MIN, two pixels of a 24 Mpx raw: a speck may be smaller, and its source
+  // was chosen for this radius
+  *circle = (dt_masks_node_circle_t){ .center = { center[0], center[1] }, .radius = radius,
+                                      .border = CLAMPF(border, FADING_MIN, FADING_MAX) };
+  mask_form->points = g_list_append(mask_form->points, circle);
+  if(!IS_NULL_PTR(source_offset))
+  {
+    mask_form->source[0] = center[0] + source_offset[0];
+    mask_form->source[1] = center[1] + source_offset[1];
+  }
+
+  dt_masks_gui_form_save_creation(dev, module, mask_form, NULL);
+  return mask_form->formid;
+}
+
 /* Shape handlers receive widget-space coordinates, while normalized output-image
  * coordinates come from `gui->rel_pos` and absolute output-image
  * coordinates come from `gui->pos`. */

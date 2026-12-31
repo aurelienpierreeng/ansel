@@ -186,9 +186,6 @@ typedef struct dt_masks_form_gui_t
   float last_rebuild_pos[2];
   gboolean rebuild_pending;
 
-  // Throttle handle hit-testing when cursor barely moves.
-  float last_hit_test_pos[2];
-
   gboolean creation;
   gboolean creation_closing_form;
   dt_iop_module_t *creation_module;
@@ -300,20 +297,6 @@ static inline float dt_masks_get_form_size_from_nodes(const GList *points)
   }
 
   return fmaxf(max_x - min_x, max_y - min_y);
-}
-
-static inline gboolean dt_masks_gui_should_hit_test(dt_masks_form_gui_t *gui)
-{
-  const float hit_thresh = DT_GUI_MOUSE_EFFECT_RADIUS * 0.5f;
-  const float dx = gui->pos[0] - gui->last_hit_test_pos[0];
-  const float dy = gui->pos[1] - gui->last_hit_test_pos[1];
-  if(gui->last_hit_test_pos[0] < 0.0f || (dx * dx + dy * dy) > (hit_thresh * hit_thresh))
-  {
-    gui->last_hit_test_pos[0] = gui->pos[0];
-    gui->last_hit_test_pos[1] = gui->pos[1];
-    return TRUE;
-  }
-  return FALSE;
 }
 
 // High-level mask event dispatchers cache the current cursor in raw absolute coordinates.
@@ -703,6 +686,71 @@ void dt_masks_gui_form_test_create(dt_masks_form_t *form, dt_masks_form_gui_t *g
  */
 void dt_masks_gui_form_save_creation(dt_develop_t *dev, struct dt_iop_module_t *module, dt_masks_form_t *form,
                                      dt_masks_form_gui_t *gui);
+
+/**
+ * @brief Add to a module's mask group a polygon traced from a closed outline, as if drawn.
+ *
+ * The nodes are smooth (their control points follow the outline) and share one fading width; the
+ * shape is saved and committed as a drawn one is, through dt_masks_gui_form_save_creation().
+ *
+ * @param dev the develop structure
+ * @param module the module owning the mask group
+ * @param points `count` (x, y) pairs in raw-normalized coordinates, in order along the outline
+ * @param count number of nodes, at least 3
+ * @param border fading width of every node, raw-normalized
+ * @param source_offset where the source lies from the outline, raw-normalized, for a clone
+ *                      polygon; NULL for one without a source
+ * @return the id of the new form, 0 if it could not be made
+ */
+int dt_masks_polygon_add(dt_develop_t *dev, struct dt_iop_module_t *module, const float *points, int count,
+                         float border, const float *source_offset);
+
+/**
+ * @brief Add to a module's mask group a brush stroke along a line, as if drawn: dt_masks_polygon_add()
+ * for a thread-like shape.
+ *
+ * @param dev the develop structure
+ * @param module the module owning the mask group
+ * @param points `count` (x, y) pairs in raw-normalized coordinates, in order along the stroke
+ * @param radii the solid radius at each node, as a fraction of the raw's smaller side
+ * @param count number of nodes, at least 2
+ * @param border fading width of every node, outside its radius, in the same unit
+ * @param source_offset where the source lies from the stroke, raw-normalized, for a clone stroke;
+ *                      NULL for one without a source
+ * @return the id of the new form, 0 if it could not be made
+ */
+int dt_masks_brush_add(dt_develop_t *dev, struct dt_iop_module_t *module, const float *points,
+                       const float *radii, int count, float border, const float *source_offset);
+
+/**
+ * @brief Say which points a shape of a module already covers, its fading included.
+ *
+ * Each shape's outline is built as the GUI builds it and tested as the pointer is, its source left
+ * aside.
+ *
+ * @param dev the develop structure
+ * @param module the module owning the mask group
+ * @param points `count` (x, y) pairs in absolute coordinates of the final image
+ * @param count number of points
+ * @param covered `count` bytes, set to 1 on the points a shape covers, left as they are elsewhere
+ */
+void dt_masks_module_covers(dt_develop_t *dev, struct dt_iop_module_t *module, const float *points, int count,
+                            uint8_t *covered);
+
+/**
+ * @brief Add a circle to a module's mask group, as if drawn: dt_masks_polygon_add() for a round shape.
+ *
+ * @param dev the develop structure
+ * @param module the module owning the mask group
+ * @param center its centre, in raw-normalized coordinates
+ * @param radius its radius without the fading, as a fraction of the raw's smaller side
+ * @param border its fading width, in the same unit
+ * @param source_offset where the centre of the source lies from the circle's, raw-normalized, for a
+ *                      clone circle; NULL for one without a source
+ * @return the id of the new form, 0 if it could not be made
+ */
+int dt_masks_circle_add(dt_develop_t *dev, struct dt_iop_module_t *module, const float center[2], float radius,
+                        float border, const float *source_offset);
 void dt_masks_group_ungroup(dt_develop_t *dev, dt_masks_form_t *dest_grp, dt_masks_form_t *grp);
 void dt_masks_group_update_name(dt_iop_module_t *module);
 dt_masks_form_group_t *dt_masks_group_add_form(dt_develop_t *dev, dt_masks_form_t *grp, dt_masks_form_t *form);

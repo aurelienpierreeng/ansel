@@ -876,9 +876,12 @@ static void _print_nan_debug(dt_dev_pixelpipe_t *pipe, void *cl_mem_output, void
   }
 }
 
+/* `gui_target`: the run stops at this node because the GUI asked for its output
+ * (DT_DEV_PIXELPIPE_CACHE_REQUEST_MODULE). The GUI reads it on the CPU, so it goes to RAM whatever the
+ * sealed policy says. */
 static int dt_dev_pixelpipe_process_rec(dt_dev_pixelpipe_t *pipe,
                                         uint64_t *out_hash, const dt_dev_pixelpipe_iop_t **out_piece,
-                                        GList *pieces, int pos)
+                                        GList *pieces, int pos, const gboolean gui_target)
 {
   // The pipeline is executed recursively, from the end. For each module n, starting from the end,
   // if output is cached, take it, else if input is cached, take it, process it and output,
@@ -903,7 +906,7 @@ static int dt_dev_pixelpipe_process_rec(dt_dev_pixelpipe_t *pipe,
 
   // skip this module?
   if(!piece->enabled)
-    return dt_dev_pixelpipe_process_rec(pipe, out_hash, out_piece, g_list_previous(pieces), pos - 1);
+    return dt_dev_pixelpipe_process_rec(pipe, out_hash, out_piece, g_list_previous(pieces), pos - 1, gui_target);
 
   module = piece->module;
 
@@ -948,7 +951,7 @@ static int dt_dev_pixelpipe_process_rec(dt_dev_pixelpipe_t *pipe,
   // 3) now recurse through the pipeline.
   uint64_t input_hash = DT_PIXELPIPE_CACHE_HASH_INVALID;
   const dt_dev_pixelpipe_iop_t *previous_piece = NULL;
-  if(dt_dev_pixelpipe_process_rec(pipe, &input_hash, &previous_piece, g_list_previous(pieces), pos - 1))
+  if(dt_dev_pixelpipe_process_rec(pipe, &input_hash, &previous_piece, g_list_previous(pieces), pos - 1, FALSE))
   {
     /* Child recursion failed before this module acquired any output cache entry.
      * Dropping `hash` here underflows cached exact-hit outputs during shutdown. */
@@ -1038,7 +1041,7 @@ static int dt_dev_pixelpipe_process_rec(dt_dev_pixelpipe_t *pipe,
   // backbuffer and feeds an infinite preview recompute loop.
   const gboolean keep_final_output = (hash == dt_dev_pixelpipe_get_hash(pipe));
   gboolean cache_ram_output
-      = piece->cache_output_on_ram && (!_bypass_cache(pipe, piece) || keep_final_output);
+      = gui_target || (piece->cache_output_on_ram && (!_bypass_cache(pipe, piece) || keep_final_output));
 
   /* `piece->cache_entry` is the writable-reuse hint: the cacheline this piece wrote last time,
    * offered back so the next run rekeys it in place instead of taking a fresh arena slot.
@@ -1111,10 +1114,11 @@ static int dt_dev_pixelpipe_process_rec(dt_dev_pixelpipe_t *pipe,
      * (OpenCL, no RAM copy) back when nothing needed a host copy of it, or rekeyed from another hash
      * and left device-only, its host buffer still holding the old pixels. An exact-hash hit here
      * short-circuits without ever re-running the module, so `cache_ram_output` newly turning TRUE
-     * (e.g. a color picker or histogram just started sampling this piece) would otherwise never take
-     * effect on an already-cached entry. Materialize the host copy now from the device payload we
-     * already own the OpenCL context for, instead of silently leaving GUI host-only consumers
-     * (dt_dev_pixelpipe_cache_peek_gui, preferred_devid = -1) missing this hash forever. */
+     * (e.g. a color picker or histogram just started sampling this piece, or the GUI asked for this
+     * output alone) would otherwise never take effect on an already-cached entry. Materialize the host
+     * copy now from the device payload we already own the OpenCL context for, instead of silently leaving
+     * GUI host-only consumers (dt_dev_pixelpipe_cache_peek_gui, preferred_devid = -1) missing this hash
+     * forever. */
     if(cache_ram_output && IS_NULL_PTR(dt_pixel_cache_entry_get_data(exact_entry)))
     {
       void *restored = NULL;
@@ -1743,7 +1747,7 @@ int dt_dev_pixelpipe_process(dt_dev_pixelpipe_t *pipe, dt_iop_roi_t roi)
     const dt_dev_pixelpipe_iop_t *final_piece = NULL;
     err = dt_dev_pixelpipe_process_rec(pipe, &final_hash, &final_piece,
                                        requested_backbuf ? pieces : requested_pieces,
-                                       requested_backbuf ? pos : requested_pos);
+                                       requested_backbuf ? pos : requested_pos, !requested_backbuf);
     (void)final_piece;
     gchar *msg = g_strdup_printf("[pixelpipe] %s internal pixel pipeline processing", dt_pixelpipe_get_pipe_name(pipe->type));
     dt_show_times(&start, msg);

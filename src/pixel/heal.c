@@ -10,6 +10,7 @@
     Copyright (C) 2022 Martin Bařinka.
     Copyright (C) 2024 Alynx Zhou.
     Copyright (C) 2026 Aurélien PIERRE.
+    Copyright (C) 2026 Guillaume Stutin.
     
     darktable is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -401,6 +402,29 @@ cleanup:
   dt_pixelpipe_cache_free_align(black_runs);
 }
 
+
+void dt_heal_encode(const float *const in, float *const out, const size_t pixels, const dt_heal_domain_t domain)
+{
+  __OMP_PARALLEL_FOR__()
+  for(size_t k = 0; k < 4 * pixels; k++) out[k] = _heal_encode(in[k], k & 3, domain);
+}
+
+void dt_heal_decode_masked(const float *const encoded, float *const dest, const float *const mask,
+                           const size_t pixels, const dt_heal_domain_t domain)
+{
+  // a square root's negative part has no meaning and is dropped
+  const gboolean squared = domain == DT_HEAL_DOMAIN_SQRT;
+  __OMP_PARALLEL_FOR__()
+  for(size_t i = 0; i < pixels; i++)
+  {
+    if(mask[i] == 0.0f) continue;
+    for(size_t c = 0; c < 4; c++)
+    {
+      const float e = encoded[4 * i + c];
+      dest[4 * i + c] = (squared && c < 3) ? fmaxf(e, 0.0f) * fmaxf(e, 0.0f) - DT_HEAL_SQRT_OFFSET : e;
+    }
+  }
+}
 
 /* Original Algorithm Design:
  *

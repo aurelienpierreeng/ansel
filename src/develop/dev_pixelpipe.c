@@ -419,10 +419,10 @@ static gboolean _sync_focused_in_place(dt_dev_pixelpipe_t *pipe, const dt_dev_hi
  * - active GUI editing on the module itself.
  *
  * GUI cache requests are intentionally not turned into eager host retention
- * here. `dt_dev_pixelpipe_cache_peek_gui()` can already reopen a device-only
- * cacheline and materialize RAM on demand, so keeping the one-shot request out
- * of this policy avoids forcing stale module-output cachelines to be published
- * to host just because a transient GUI reader missed once.
+ * here. The one run a request starts leaves the output requested in RAM by itself
+ * (`gui_target` in dt_dev_pixelpipe_process_rec()), so keeping the one-shot request
+ * out of this policy avoids publishing that module's output to host in every later
+ * run just because a transient GUI reader missed once.
  */
 static void _seal_opencl_cache_policy(dt_dev_pixelpipe_t *pipe)
 {
@@ -897,8 +897,9 @@ static gboolean _peek_gui(dt_dev_pixelpipe_t *pipe, const dt_dev_pixelpipe_iop_t
   // dt_dev_pixelpipe_cache_peek() then returns host-resident cachelines directly but refuses to
   // materialize device-only ones from the GPU (which would enqueue hidden GPU work from the GUI thread,
   // racing whichever pipeline thread currently owns the device — the clReleaseEvent crash). A device-only
-  // entry is reported as a miss, so the request below waits for the pipeline to publish a host copy
-  // (modules whose output the GUI samples, e.g. initialscale, already cache to RAM).
+  // entry is reported as a miss, so the request below waits for the pipeline to publish a host copy:
+  // the modules whose output the GUI samples, e.g. initialscale, already cache to RAM, and the run a
+  // module request starts leaves the output requested there, whatever the module.
   //
   // `retain` picks between the two ownership models a GUI consumer can have on a cacheline, and
   // they are not interchangeable. A consumer that merely BORROWS the currently published

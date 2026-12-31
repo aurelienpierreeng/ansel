@@ -1599,6 +1599,38 @@ static dt_masks_form_t *_dt_masks_events_get_dispatch_form(dt_masks_form_t *visi
   return selected_form;
 }
 
+void dt_masks_module_covers(dt_develop_t *dev, struct dt_iop_module_t *module, const float *points,
+                            const int count, uint8_t *covered)
+{
+  dt_masks_form_t *group_form = _group_from_module(dev, module);
+  if(IS_NULL_PTR(group_form)) return;
+
+  // a state of its own: the shapes shown, those of one wavelet scale, are not all of the module's
+  dt_masks_form_gui_t mask_gui;
+  dt_masks_init_form_gui(dev, &mask_gui);
+  int index = 0;
+  for(GList *node = group_form->points; node; node = g_list_next(node))
+  {
+    const dt_masks_form_group_t *entry = (const dt_masks_form_group_t *)node->data;
+    dt_masks_form_t *mask_form = dt_masks_get_from_id(dev, entry->formid);
+    if(IS_NULL_PTR(mask_form) || IS_NULL_PTR(mask_form->functions) || !mask_form->functions->get_distance)
+      continue;
+    dt_masks_gui_form_create(mask_form, &mask_gui, index, module);
+    const int nodes = g_list_length(mask_form->points);
+    for(int k = 0; k < count; k++)
+    {
+      if(covered[k]) continue;
+      int inside = 0, inside_border = 0, near_handle = -1, inside_source = 0;
+      float dist = FLT_MAX;
+      mask_form->functions->get_distance(points[2 * k], points[2 * k + 1], 0.0f, &mask_gui, index, nodes, &inside,
+                                         &inside_border, &near_handle, &inside_source, &dist);
+      covered[k] = inside && !inside_source;
+    }
+    index++;
+  }
+  g_list_free_full(mask_gui.points, dt_masks_form_gui_points_free);
+}
+
 /**
  * @brief Update group selection from the current cached cursor before leaf dispatch.
  *
@@ -1677,9 +1709,17 @@ static gboolean _dt_masks_events_group_update_selection(dt_masks_form_t *group_f
     const gboolean is_selected_form = (prev_group_selected == index);
     const gboolean hit_border = (inside_border || near_handle >= 0);
     const gboolean is_open_shape = (form->type & DT_MASKS_IS_OPEN_SHAPE) != 0;
-    // Only open shapes can be selected via their border when unselected.
+    // Only open shapes can be selected via their border when unselected: a closed one, from within.
+    // Within a small polygon, the border is in reach everywhere: within is asked without the reach, the
+    // shape's own hit test at a radius of 0. A circle's and an ellipse's answer the same either way.
     if(!is_selected_form && hit_border && !is_open_shape)
-      continue;
+    {
+      int within = 0, within_border = 0, within_handle = -1, within_source = 0;
+      float within_dist = FLT_MAX;
+      form->functions->get_distance(cursor_x, cursor_y, 0.0f, mask_gui, index, g_list_length(form->points),
+                                    &within, &within_border, &within_handle, &within_source, &within_dist);
+      if(!within || within_border || within_handle >= 0) continue;
+    }
 
     if(inside || hit_border || inside_source)
     {
@@ -1708,12 +1748,14 @@ static gboolean _dt_masks_events_group_update_selection(dt_masks_form_t *group_f
   return mask_gui->group_selected >= 0;
 }
 
-static gboolean _dt_masks_events_should_update_hover_on_move(dt_masks_form_gui_t *mask_gui)
+/* Every move tests the hover again: it was tested only once the cursor had gone half its reach from
+ * the last test, which left a node shown hovered where the cursor stopped short of that, out of the
+ * node's reach. The test walks the one shape the events go to. */
+static gboolean _dt_masks_events_should_update_hover_on_move(const dt_masks_form_gui_t *mask_gui)
 {
   if(IS_NULL_PTR(mask_gui) || mask_gui->creation) return FALSE;
   if(mask_gui->form_rotating || mask_gui->border_toggling || mask_gui->gradient_toggling) return FALSE;
-  if(dt_masks_gui_is_dragging(mask_gui)) return FALSE;
-  return dt_masks_gui_should_hit_test(mask_gui);
+  return !dt_masks_gui_is_dragging(mask_gui);
 }
 
 static int _dt_masks_events_update_hover(dt_masks_form_t *dispatch_form, dt_masks_form_gui_t *mask_gui,
@@ -1884,7 +1926,6 @@ void dt_masks_init_form_gui(dt_develop_t *dev, dt_masks_form_gui_t *mask_gui)
   mask_gui->last_rebuild_ts = 0.0;
   mask_gui->last_rebuild_pos[0] = mask_gui->last_rebuild_pos[1] = 0.0f;
   mask_gui->rebuild_pending = FALSE;
-  mask_gui->last_hit_test_pos[0] = mask_gui->last_hit_test_pos[1] = -1.0f;
 }
 
 void dt_masks_soft_reset_form_gui(dt_masks_form_gui_t *mask_gui)
@@ -1908,7 +1949,6 @@ void dt_masks_soft_reset_form_gui(dt_masks_form_gui_t *mask_gui)
   mask_gui->last_rebuild_ts = 0.0;
   mask_gui->last_rebuild_pos[0] = mask_gui->last_rebuild_pos[1] = 0.0f;
   mask_gui->rebuild_pending = FALSE;
-  mask_gui->last_hit_test_pos[0] = mask_gui->last_hit_test_pos[1] = -1.0f;
 }
 
 void dt_masks_gui_set_outline_density(dt_masks_form_gui_t *mask_gui, const double image_px_per_device_px)
@@ -2778,7 +2818,8 @@ static void _apply_gui_button_pressed_state(dt_masks_form_gui_t *mask_gui, const
    * one consumer reading both families at once, is where the split shows. */
   // Drag is only allowed when this click happens on a shape that was already selected.
   // We still rebuild the fine-grained selection from the current hover target first, so the
-  // pressed node/handle/segment becomes the active drag target when dragging is allowed.
+  // pressed node/handle/segment becomes the active drag target when dragging is allowed --
+  // except on the left click that selects the shape, below.
   const gboolean prev_node_selected = mask_gui->node_selected;
   const int prev_node_selected_idx = mask_gui->node_selected_idx;
   const gboolean prev_form_selected = mask_gui->form_selected;
@@ -2793,6 +2834,20 @@ static void _apply_gui_button_pressed_state(dt_masks_form_gui_t *mask_gui, const
   mask_gui->form_selected = FALSE;
   mask_gui->border_selected = FALSE;
   mask_gui->source_selected = FALSE;
+
+  /* The left click that selects a shape selects the shape alone: a node, a handle or a segment of
+   * it is the next click's, as a drag is. On a shape narrower than twice the cursor's reach a node
+   * is in reach from all of its inside, and the click meant to select the shape took a node, which
+   * the wheel then edited alone. */
+  if(button == 1 && !shape_was_selected)
+  {
+    const gboolean on_part = mask_gui->node_hovered >= 0 || mask_gui->handle_hovered >= 0
+                             || mask_gui->handle_border_hovered >= 0 || mask_gui->seg_hovered >= 0;
+    mask_gui->form_selected = prev_form_selected || on_part;
+    mask_gui->border_selected = prev_border_selected;
+    mask_gui->source_selected = prev_source_selected;
+    return;
+  }
 
   if(mask_gui->node_hovered >= 0)
   {
@@ -4920,7 +4975,6 @@ void dt_masks_clear_form_gui(dt_develop_t *develop)
   develop->form_gui->last_rebuild_ts = 0.0;
   develop->form_gui->last_rebuild_pos[0] = develop->form_gui->last_rebuild_pos[1] = 0.0f;
   develop->form_gui->rebuild_pending = FALSE;
-  develop->form_gui->last_hit_test_pos[0] = develop->form_gui->last_hit_test_pos[1] = -1.0f;
   // allow to select a shape inside an iop
   dt_masks_select_form(develop, NULL, NULL);
 }
@@ -5534,7 +5588,9 @@ int dt_masks_point_in_form_exact(const float *test_points, int test_point_count,
        * its resume point. Only a skip that moves the walk STRICTLY FORWARD is followed -- a
        * backward one would re-walk the span just left until the cap above fires, which is the
        * cycle the old in-band encoding actually produced once. Such a range is a producer bug:
-       * ignore it and say so. */
+       * ignore it and say so. A range that resumes at the end hides the outline's last samples,
+       * a fold or the stretch that comes back over the first ones: the chord then goes to the
+       * first sample, where the walk wraps anyway, and no other range is followed from there. */
       gboolean jumped = TRUE;
       int hops = 0;
       while(jumped && hops <= skip_count)
@@ -5543,7 +5599,9 @@ int dt_masks_point_in_form_exact(const float *test_points, int test_point_count,
         for(int s = 0; s < skip_count; s++)
         {
           if(next != skips[s].jump_from) continue;
-          if(skips[s].resume_at <= skips[s].jump_from || skips[s].resume_at >= form_points_count)
+          if(skips[s].resume_at == form_points_count)
+            next = start_index;
+          else if(skips[s].resume_at <= skips[s].jump_from || skips[s].resume_at > form_points_count)
           {
             if(!reported_bad_skip)
             {

@@ -153,6 +153,62 @@ handler, and `dt_masks_events_button_pressed()` computes what describes the stat
 `mask_form` again only after a handler that declined the key, and no handler replaces the visible
 form while declining.
 
+## Shapes can be shown without taking the pointer
+
+*Found on top of `758fecc592`, 2026-11-25.*
+
+The darkroom hands a pointer event to the masks before the focused module whenever a form is
+visible (`views/darkroom.c`: motion, press, release, wheel), and the masks take it as soon as the
+pointer is over a shape. A module that paints over the image while its shapes are shown needs the
+event itself: `dt_develop_t.darkroom_skip_mouse_events` makes the four handlers return 0 while the
+overlay still draws the shapes. Retouch's dust brush sets it for as long as it is in hand, with the
+shapes in `DT_MASKS_EDIT_RESTRICTED`, and clears it when it is put down — on the focus going, the
+module on or not, and in `gui_cleanup()` — since nothing else would give the masks their events back.
+
+A module's tool in hand is then what a shape tool in creation is to the darkroom's edge pan
+(`_darkroom_edge_pan_enable_check()`): the view pans as the pointer nears its edge, and not under
+a stroke, which says so with `dt_control_mouse_is_painting()` as a mask brush's does. The rest of
+what a shape tool answers to, the module answers itself: Escape through its `key_pressed()`, which
+the darkroom calls once the masks have declined the key, and a right click with a menu to put the
+tool down.
+
+## A closed shape is selected from within, however small
+
+*Found on top of `758fecc592`, 2026-11-25.*
+
+Among a group's shapes, `_dt_masks_events_group_update_selection()` (`masks_gui.c`) selects an
+unselected closed shape from within, not by its border, so that a click inside one shape near
+another's edge does not take the other. A polygon's border hit is reach-based — any sample of its
+outline within `DT_GUI_MOUSE_EFFECT_RADIUS` (15 device pixels, `dt_dev_update_mouse_effect_radius()`)
+— so inside a polygon narrower than twice that, the border is hit from everywhere. A shape hit on its
+border is therefore asked again at a reach of 0: inside and off the border there, it stays a
+candidate. A click outside a polygon near its outline is not a hit; a circle's and an ellipse's
+border hit is the feathering band, the same at any reach.
+
+The retouch dust brush makes such polygons, of any speck but a roundish one, which gets a circle
+(`dt_dust_make_disc()`), and a scratch or a fibre that one line covers, which gets a brush stroke
+(`dt_dust_centerline()`): of the 20 polygons it traced on one 35 mm scan (6064 × 4040), with round
+specks as polygons too, only one had a bounding box over 30 full-resolution pixels both ways, a
+fibre whose band is a few pixels thick — at 100 %, none had a point out of the outline's reach.
+
+Such a polygon has a node in reach from all of its inside, so
+`_apply_gui_button_pressed_state()` makes the **left click that selects a shape select the shape
+alone**: `form_selected` when the cursor is on a node, a handle or a segment of it, and none of
+those. They are the next click's: a press on a shape not yet selected arms no drag, and a node
+selected with it would take the wheel alone. This is the one left click whose `_selected` flags do
+not name what the cursor is on; the right click rebuilds them from the hover, which the context menu
+reads (see above).
+
+## The hover is tested on every move
+
+*Found on top of `758fecc592`, 2026-11-25.*
+
+`_dt_masks_events_mouse_moved()` tests the hover on every move, unthrottled, so that a node or a
+shape stops showing hovered as soon as the cursor leaves its reach. A move tests the one shape the
+events go to, which `dt_masks_gui_points_reach()` answers in four comparisons when the cursor is far
+from it. Measured with `-d perf` ("[masks] mouse moved") over a scan holding 20 dust polygons: of
+485 moves, 484 took under 0.5 ms and one 1 ms.
+
 ## A creation session ends only when the user ends it
 
 *Found on top of `58765cdb5b`, 2026-11-09.*
