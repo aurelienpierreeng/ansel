@@ -99,6 +99,11 @@ static void _view_print_filmstrip_activate_callback(gpointer instance, int32_t i
 static void _view_print_filmstrip_drag_begin_callback(gpointer instance, int32_t imgid, gpointer user_data)
 {
   if(imgid <= 0) return;
+  dt_view_t *self = (dt_view_t *)user_data;
+  dt_print_t *prt = (dt_print_t *)self->data;
+
+  // the drop places this image: a drag raises no activation that would record it
+  prt->last_selected = imgid;
   dt_selection_select_single(dt_selection_get_global(), imgid);
   dt_control_set_mouse_over_id(imgid);
   dt_control_set_keyboard_over_id(imgid);
