@@ -37,6 +37,7 @@
     Copyright (C) 2020 Hubert Kowalski.
     Copyright (C) 2022 Martin Bařinka.
     Copyright (C) 2024-2026 Guillaume Stutin.
+    Copyright (C) 2026 Roland Sahli.
     
     darktable is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
@@ -86,6 +87,11 @@ void dt_control_get_pointer_input(dt_control_pointer_input_t *input)
   *input = _pointer_input;
 }
 
+static void _on_image_removed(const int32_t imgid)
+{
+  DT_DEBUG_CONTROL_SIGNAL_RAISE(dt_control_signal_get_global(), DT_SIGNAL_IMAGE_REMOVED, imgid);
+}
+
 void dt_control_init(dt_control_t *s)
 {
   // same thread as init
@@ -102,6 +108,7 @@ void dt_control_init(dt_control_t *s)
   dt_pthread_mutex_init(&(s->log_mutex), NULL);
 
   s->toast_pos = s->toast_ack = 0;
+  dt_image_set_removed_handler(_on_image_removed);
   s->toast_busy = 0;
   s->toast_message_timeout_id = 0;
   dt_pthread_mutex_init(&(s->toast_mutex), NULL);

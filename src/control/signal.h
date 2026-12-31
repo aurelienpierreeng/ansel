@@ -25,7 +25,8 @@
     Copyright (C) 2023 Luca Zulberti.
     Copyright (C) 2025 Alynx Zhou.
     Copyright (C) 2026 Guillaume Stutin.
-    
+    Copyright (C) 2026 Roland Sahli.
+
     darktable is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
     the Free Software Foundation, either version 3 of the License, or
@@ -250,6 +251,12 @@ typedef enum dt_signal_t
     no return
     */
   DT_SIGNAL_IMAGE_IMPORT,
+
+  /** \brief This signal is raised when an image is removed from the collection
+    1 int32_t : the removed image id
+    no return
+    */
+  DT_SIGNAL_IMAGE_REMOVED,
 
   /** \brief This signal is raised after an image has been exported
     to a file, but before it is sent to facebook/picasa etc...
